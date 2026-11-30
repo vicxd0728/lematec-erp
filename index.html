@@ -13494,7 +13494,8 @@ const PROGRESS_DUE_BUCKETS=[
 ];
 
 function setProgressCenterView(view){
-  if(!['orders','supply','legacy'].includes(view))return;
+  if(!['orders','supply','legacy','productionQueue'].includes(view))return;
+  if(view==='productionQueue'&&!canViewProductionQueue())return;
   if(view==='supply')supplyOrderContext='';
   progressCenterView=view;
   if(view==='legacy'&&!legacyScheduleLoaded){
@@ -13508,6 +13509,7 @@ function setProgressCenterView(view){
   }
   if(CURRENT_TAB==='schedule')renderTab('schedule');
   if(view==='supply')loadSupplyChain();
+  if(view==='productionQueue')loadProductionQueue();
 }
 
 function setProgressCenterFilter(value){
@@ -13623,11 +13625,118 @@ function renderProgressOrderCharts(summary){
 
 function renderProgressCenter(){
   const tabs=[['orders','📋 訂單進度'],['supply','🔗 供應鏈追蹤'],['legacy','📅 原生產排程']];
+  if(canViewProductionQueue())tabs.push(['productionQueue','待安排生產']);
   const nav=`<div style="display:flex;gap:6px;flex-wrap:wrap;margin:0 0 16px" role="tablist" aria-label="進度中心檢視">${tabs.map(([key,label])=>`<button type="button" class="btn ${progressCenterView===key?'btn-blue':'btn-ghost'} btn-sm" role="tab" aria-selected="${progressCenterView===key}" onclick="setProgressCenterView('${key}')">${label}</button>`).join('')}</div>`;
   const intro=`<div class="info-warn" style="margin-bottom:14px;background:rgba(45,212,191,.07);border-color:rgba(45,212,191,.22);color:var(--text)"><b>進度中心</b>：訂單狀態來自現有訂單；外包流轉與庫存出入是不同紀錄，不能用「加工完成」取代品檢或入庫。</div>`;
+  if(progressCenterView==='productionQueue'&&canViewProductionQueue())return intro+nav+renderProductionQueue();
   if(progressCenterView==='legacy')return intro+nav+renderSchedule();
   if(progressCenterView==='supply')return intro+nav+renderSupplyChainFoundation();
   return intro+nav+renderProgressOrders();
+}
+
+let productionQueue=null;
+function canViewProductionQueue(){
+  return !!TOKEN&&['vic','manager'].includes(ROLE);
+}
+async function readProductionQueuePages(db,filter){
+  const rows=[];
+  const seen=new Set();
+  let cursor;
+  for(let page=0;page<10;page++){
+    const data=await orderTimelineNotion('POST',`databases/${db}/query`,{
+      filter,page_size:100,...(cursor?{start_cursor:cursor}:{})
+    });
+    if(!Array.isArray(data.results))throw Error('資料格式異常');
+    rows.push(...data.results);
+    if(!data.has_more)return rows;
+    cursor=data.next_cursor;
+    if(!cursor||seen.has(cursor))throw Error('資料分頁未完成');
+    seen.add(cursor);
+  }
+  throw Error('資料超過本次讀取範圍');
+}
+function productionQueueRows(orders,schedules,picks){
+  const pickIds=new Set((picks||[]).filter(p=>!ORDER_PICKING_INACTIVE_STATUSES.has(String(p.status||'').trim()))
+    .map(p=>canonicalPageId(p.source_order_notion_page_id)).filter(Boolean));
+  const scheduleRefs=new Set((schedules||[]).flatMap(s=>s.ref.toLowerCase().split(/[\s,，、;；/]+/)).filter(Boolean));
+  const rows=[];
+  for(const order of orders){
+    if(!isSfgProductionOrder(order)|| (order.orderType&&isShopeeProductionOrder(order)))continue;
+    const key=canonicalPageId(order.id);
+    const exactSchedule=key&&(scheduleRefs.has(key)||scheduleRefs.has(String(order.id).toLowerCase()));
+    const legacySchedule=order.no&&scheduleRefs.has(order.no.trim().toLowerCase());
+    let status='待安排',reason='目前來源未查到生產排程或有效領料',next='確認 BOM、物料和開工條件，再安排生產';
+    if(exactSchedule){
+      status='已有排程';reason='已找到原訂單頁 ID 的生產排程';next='檢視現有生產排程';
+    }else if(key&&pickIds.has(key)){
+      status='已有領料紀錄';reason='已找到原訂單頁 ID 的有效領料單';next='核對實際進度，確認是否已開工';
+    }else if(legacySchedule||order.hasMany||!key||!order.productId||!order.orderType||!order.qty||!schedules||!picks){
+      status='待核對';
+      if(!schedules||!picks)reason='排程或領料來源未完整取得';
+      else if(legacySchedule)reason='可能已有排程，舊紀錄只填文字單號';
+      else if(order.hasMany)reason='原單有多個料件關聯，數量歸屬待確認';
+      else reason='原單缺料件、訂單類型或有效數量';
+      next='查看原單與來源，確認後再安排';
+    }
+    rows.push({...order,status,reason,next});
+  }
+  const rank={'待安排':0,'待核對':1,'已有領料紀錄':2,'已有排程':3};
+  return rows.sort((a,b)=>rank[a.status]-rank[b.status]||(a.due||'9999').localeCompare(b.due||'9999')||a.no.localeCompare(b.no));
+}
+async function loadProductionQueue(){
+  if(!canViewProductionQueue()||(productionQueue?.owner===TOKEN&&productionQueue.loading))return;
+  const snapshot={owner:TOKEN,loading:true};
+  productionQueue=snapshot;
+  const redraw=()=>{
+    if(CURRENT_TAB==='schedule'&&progressCenterView==='productionQueue'&&productionQueue===snapshot&&snapshot.owner===TOKEN)renderTab('schedule');
+  };
+  redraw();
+  try{
+    const [ordersRead,scheduleRead,pickRead]=await Promise.allSettled([
+      readProductionQueuePages(DB.orders,{property:'狀態',select:{equals:'待排程'}}),
+      readProductionQueuePages(DB.schedule,{property:'類型',select:{equals:'生產'}}),
+      pickingWorkerRequest('/api/picking/list?limit=5000').then(data=>{
+        if(data.source!=='supabase'||!Array.isArray(data.rows)||data.rows.length>=5000)throw Error('領料清單未完整取得');
+        return data.rows;
+      }),
+    ]);
+    if(ordersRead.status==='rejected')throw Error('訂單清單未完整取得，請稍後重試');
+    const orders=ordersRead.value.filter(page=>!page.archived&&!page.in_trash).map(page=>{
+      const p=page.properties||{}, relation=p['成品']?.relation||[];
+      const qty=p['訂購數量']?.number;
+      return {id:page.id,no:getTitle(p,'訂單號'),orderType:p['訂單類型']?.select?.name||'',
+        productId:relation[0]?.id,
+        hasMany:relation.length>1||p['成品']?.has_more,qty:Number.isSafeInteger(qty)&&qty>0?qty:null,
+        matCode:getRichText(p,'料件編號')||mats.find(m=>m.id===relation[0]?.id)?.code||'',
+        due:p['交期']?.date?.start||''};
+    });
+    const schedules=scheduleRead.status==='fulfilled'?scheduleRead.value.filter(p=>!p.archived&&!p.in_trash)
+      .map(p=>({ref:getRichText(p.properties,'關聯訂單號')})):null;
+    const picks=pickRead.status==='fulfilled'?pickRead.value:null;
+    snapshot.total=orders.length;
+    snapshot.rows=productionQueueRows(orders,schedules,picks);
+    snapshot.missing=[!schedules&&'生產排程',!picks&&'領料'].filter(Boolean);
+    snapshot.readAt=new Date().toLocaleString('zh-TW',{timeZone:'Asia/Taipei',hour12:false});
+  }catch(error){snapshot.error=error.message;}
+  finally{snapshot.loading=false;redraw();}
+}
+function renderProductionQueue(){
+  const state=productionQueue?.owner===TOKEN?productionQueue:null;
+  const header='<section class="module-brief"><div><h2>待安排生產</h2><p>按原訂單逐筆核對組立需求。交期取自原單，開工日須等物料及現場確認。</p></div></section>';
+  const refresh='<button type="button" class="btn btn-ghost btn-sm" onclick="loadProductionQueue()">重新核對來源</button>';
+  if(state?.loading)return header+'<div class="loading-row" role="status">正在讀取訂單、排程與領料…</div>';
+  if(!state||state.error)return header+`<div class="info-warn" role="status">${escapeHtml(state?.error||'尚未讀取來源。')} ${refresh}</div>`;
+  const cards=state.rows.map(row=>`<article class="panel" style="min-width:0;overflow-wrap:anywhere">
+    <h3 style="margin:0 0 8px">${escapeHtml(row.no||'未編號')} · ${escapeHtml(row.matCode||'料號待核對')}</h3>
+    <p><b>${escapeHtml(row.status)}</b> · ${escapeHtml(row.reason)}</p>
+    <p>原單數量 ${row.qty??'待核對'} · 交期 ${escapeHtml(row.due||'未填')}</p>
+    <p>${escapeHtml(row.next)}</p>
+    <a class="btn btn-ghost btn-sm" href="https://www.notion.so/${encodeURIComponent(row.id)}" target="_blank" rel="noopener noreferrer">查看原訂單</a>
+  </article>`).join('');
+  return header+`<div class="panel"><p>待排程來源 ${state.total} 筆 · 組立與待核 ${state.rows.length} 筆 · ${escapeHtml(state.readAt)}</p>${refresh}</div>
+    ${state.missing.length?`<div class="info-warn" role="alert">來源未完整取得 · ${escapeHtml(state.missing.join('、'))}。缺證據的品項保留待核對。</div>`:''}
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:12px;margin-top:12px">${cards}</div>
+    ${!cards?'<p role="status">這批待排程訂單目前沒有符合組立條件的品項。</p>':''}`;
 }
 
 function renderProgressOrders(){

@@ -34,6 +34,9 @@ function setup(orders = []) {
     isViewOnly: () => false,
     isAdminRole: () => false,
     ROLE: 'purchase',
+    TOKEN: 'fixture',
+    canonicalPageId: value => String(value || '').replace(/-/g,'').toLowerCase(),
+    ORDER_PICKING_INACTIVE_STATUSES: new Set(['取消','已沖銷']),
     ROLES: {purchase:{tabs:['orders','qc','schedule']},qc:{tabs:['qc','schedule']},viewer:{tabs:['schedule']}},
   });
   vm.runInContext(moduleCode, ctx);
@@ -603,4 +606,33 @@ test('quality and viewer roles can navigate progress center without supply write
     ctx.ROLE=role;
     assert.equal(ctx.canWriteSupplyChain(),true,`${role} can write supply jobs`);
   }
+});
+
+test('production queue separates exact evidence, legacy matches and unclassified or ambiguous work',()=>{
+  const ctx=setup();
+  const base={id:'A-a',no:'SFG-1',productId:'m1',orderType:'半成品',qty:3,due:'2026-12-01'};
+  const model=(order,schedules=[],picks=[])=>ctx.productionQueueRows([order],schedules,picks)[0]?.status;
+  assert.equal(model(base),'待安排');
+  assert.equal(model(base,[{ref:'aa'}]),'已有排程');
+  assert.equal(model(base,[{ref:'SFG-2、SFG-1'}]),'待核對');
+  assert.equal(model(base,[],[{source_order_notion_page_id:'aa',status:'已領料'}]),'已有領料紀錄');
+  assert.equal(model(base,[],[{source_order_notion_page_id:'aa',status:'已沖銷'}]),'待安排');
+  assert.equal(model(base,null,[]),'待核對');
+  assert.equal(model({...base,hasMany:true}),'待核對');
+  assert.equal(model({...base,orderType:''}),'待核對');
+  assert.equal(model({...base,orderType:'蝦皮'}),undefined);
+  assert.equal(model({...base,orderType:'國內'}),undefined);
+});
+test('production queue tab is visible only to the existing manager and Vic roles',()=>{
+  const ctx=setup();
+  assert.doesNotMatch(ctx.renderProgressCenter(),/待安排生產/);
+  ctx.ROLE='manager';
+  assert.match(ctx.renderProgressCenter(),/待安排生產/);
+  ctx.TOKEN='';
+  assert.doesNotMatch(ctx.renderProgressCenter(),/待安排生產/);
+});
+test('production queue rejects an incomplete source with a repeating pagination cursor',async()=>{
+  const ctx=setup();
+  ctx.orderTimelineNotion=async()=>({results:[],has_more:true,next_cursor:'repeated'});
+  await assert.rejects(ctx.readProductionQueuePages('fixture',{}),/資料分頁未完成/);
 });
