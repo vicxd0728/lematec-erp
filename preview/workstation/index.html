@@ -32,7 +32,7 @@ summary{cursor:pointer;color:var(--dim);padding-top:6px} [hidden]{display:none!i
 <main>
 <header><strong>LEMATEC ERP</strong><span id="role-label"></span><small>版本 __PILOT_VERSION__</small><a id="switch-role"></a></header>
 <h1>組立示範站</h1>
-<p class="muted">僅供測試。請使用合成資料。<a href="/">開啟新的測試工單</a></p>
+<p class="muted">僅供測試。請使用合成資料。<a id="new-demo" href="/">開啟新的測試工單</a></p>
 <p id="job" class="muted">正在讀取測試工單…</p>
 <div class="grid">
   <section class="panel" aria-labelledby="work-title">
@@ -89,6 +89,11 @@ function draw() {
   byId('retry').hidden = !pending;
   byId('retry').disabled = busy || refreshing;
   byId('refresh').disabled = busy || refreshing;
+  for (const [id,href] of [['switch-role',supervisor?demoPath:demoPath+'?role=supervisor'],['new-demo','/']]) {
+    const link=byId(id);
+    if (pending || busy) link.removeAttribute('href');
+    else link.href=href;
+  }
   if (!state) {
     byId('timing').hidden = true;
     byId('operation').replaceChildren();
