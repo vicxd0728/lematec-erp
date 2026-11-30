@@ -197,15 +197,19 @@ function drawPause(container) {
   const form=document.createElement('form');
   form.className='correction';
   const reason=document.createElement('select');
+  reason.id='pause-reason';
   reason.required=true;
   reason.add(new Option('選擇原因',''));
   for (const [code,label] of Object.entries(pauseReasons)) reason.add(new Option(label,code));
   const note=document.createElement('textarea');
+  note.id='pause-note';
   Object.assign(note,{maxLength:160,rows:2});
   const reasonLabel=document.createElement('label');
-  reasonLabel.append('暫停原因',reason);
+  reasonLabel.htmlFor=reason.id;
+  reasonLabel.textContent='暫停原因';
   const noteLabel=document.createElement('label');
-  noteLabel.append('交接說明（「其他」必填）',note);
+  noteLabel.htmlFor=note.id;
+  noteLabel.textContent='交接說明（「其他」必填）';
   reason.value=pauseDraft?.pauseReason??'';
   note.value=pauseDraft?.pauseNote??'';
   const validateNote=()=>{note.required=reason.value==='other'};
@@ -213,7 +217,7 @@ function drawPause(container) {
   validateNote();
   const submit=document.createElement('button');
   submit.textContent='確認暫停';
-  form.append(reasonLabel,noteLabel,submit);
+  form.append(reasonLabel,reason,noteLabel,note,submit);
   form.addEventListener('submit',event=>{
     event.preventDefault();
     pauseDraft={pauseReason:reason.value,pauseNote:note.value};
