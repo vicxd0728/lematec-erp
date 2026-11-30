@@ -24,6 +24,9 @@ button.primary{background:var(--accent);color:#08241d;border-color:var(--accent)
 #history li:last-child{border-bottom:0}.timing{margin-top:16px}.timing dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin:10px 0}.timing dl div{padding:8px;border:1px solid var(--line);border-radius:8px}
 .timing dd{margin:2px 0 0;font-weight:750}.timing dt{color:var(--dim);font-size:.86rem}.timing ol{padding-left:20px}.timing li{margin:6px 0}.timing a{color:var(--accent)}
 .timing p[data-review]{color:var(--warn)}#history li:target{outline:2px solid var(--accent);outline-offset:3px;border-radius:4px}
+.batch-nav{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.batch-card{display:grid;gap:3px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;color:var(--ink);text-decoration:none;min-height:64px}
+.batch-card[aria-current=page]{border-color:var(--accent);color:var(--accent)}.batch-card[href]:hover{background:#1c3543}
 summary{cursor:pointer;color:var(--dim);padding-top:6px} [hidden]{display:none!important}
 @media(max-width:650px){.grid{grid-template-columns:1fr}header{margin-bottom:18px}}
 </style>
@@ -34,6 +37,11 @@ summary{cursor:pointer;color:var(--dim);padding-top:6px} [hidden]{display:none!i
 <h1>組立示範站</h1>
 <p class="muted">僅供測試。請使用合成資料。<a id="new-demo" href="/">開啟新的測試工單</a></p>
 <p id="job" class="muted">正在讀取測試工單…</p>
+<section id="batches" class="panel" aria-labelledby="batch-title" hidden>
+  <h2 id="batch-title">同單批次</h2>
+  <p id="batch-total" class="muted"></p>
+  <nav id="batch-links" class="batch-nav" aria-label="切換作業批次"></nav>
+</section>
 <div class="grid">
   <section class="panel" aria-labelledby="work-title">
     <div class="row"><h2 id="work-title">現場作業</h2><span id="status" class="status"></span></div>
@@ -58,6 +66,7 @@ const labels = {ready:'待開工', running:'作業中', paused:'已暫停', done
 const actions = {start:'開工', pause:'暫停', resume:'復工', report:'回報數量', finish:'登記完工', correct:'更正數量'};
 const session = /*PILOT_SESSION*/null;
 const demoPath = window.location.pathname;
+const orderPath = demoPath.split('/').slice(0,3).join('/');
 const supervisor = session?.role === 'supervisor';
 const key = 'lematec-station-pilot-v1-pending' + demoPath + (supervisor ? '-supervisor' : '');
 let correctionDraft = {};
@@ -96,11 +105,13 @@ function draw() {
   }
   if (!state) {
     byId('timing').hidden = true;
+    byId('batches').hidden = true;
     byId('operation').replaceChildren();
     return;
   }
   const {job, events} = state;
-  byId('job').textContent = job.orderId + '／' + job.lineId + ' · ' + job.sku + ' · ' + job.workUnitId;
+  byId('job').textContent = job.orderId + '／' + job.lineId + ' · ' + job.sku + ' · ' + job.workUnitId + ' · 批次 ' + job.batch;
+  drawBatches(state.batches,job.batch,job.unit);
   byId('status').textContent = labels[state.status];
   byId('count').textContent = state.quantity + ' / ' + job.quantity + ' ' + job.unit;
   byId('progress').max = job.quantity;
@@ -167,6 +178,27 @@ function draw() {
   });
   operation.append(form);
   addButton(operation, 'pause', false);
+}
+function drawBatches(batches,current,unit) {
+  const nav=byId('batch-links');
+  const done=batches.filter(row=>row.status==='done').length;
+  const reported=batches.reduce((total,row)=>total+row.quantity,0);
+  const planned=batches.reduce((total,row)=>total+row.planned,0);
+  byId('batches').hidden=false;
+  byId('batch-total').textContent='全單已回報 '+reported+' / '+planned+' '+unit+' · 已完工 '+done+' / '+batches.length+' 批';
+  nav.replaceChildren();
+  for (const batch of batches) {
+    const card=document.createElement('a');
+    card.className='batch-card';
+    if (batch.batch===current) card.setAttribute('aria-current','page');
+    else if (!pending&&!busy) card.href=orderPath+(batch.key==='b'?'/batch/b':'')+(supervisor?'?role=supervisor':'');
+    const title=document.createElement('strong');
+    title.textContent='批次 '+batch.batch;
+    const detail=document.createElement('small');
+    detail.textContent=labels[batch.status]+' · '+batch.quantity+' / '+batch.planned+' '+unit;
+    card.append(title,detail);
+    nav.append(card);
+  }
 }
 function drawTiming(timing) {
   const panel = byId('timing');
@@ -276,7 +308,10 @@ async function load() {
   try {
     const response = await fetch(demoPath+'/state', {headers:{'X-Pilot-Session':session.token},cache:'no-store', signal:AbortSignal.timeout(6000)});
     if (!response.ok) throw new Error();
-    state = await response.json();
+    const current = await response.json();
+    const expectedBatch = demoPath===orderPath?'A':'B';
+    if (current.job?.batch !== expectedBatch || !Array.isArray(current.batches)) throw new Error();
+    state = current;
     tell(storageAvailable ? (pending ? '上一筆送出結果待確認。請重試原操作。' : '') : '瀏覽器無法保存送出編號，請允許測試網站儲存資料。', !!pending || !storageAvailable);
   } catch {
     state = null;

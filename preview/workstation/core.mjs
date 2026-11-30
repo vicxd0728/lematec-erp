@@ -1,7 +1,11 @@
 const job = {
   organizationId: 'QA-LE', orderId: 'QA-ORDER-001', lineId: 'A',
   workUnitId: 'QA-WU-001', stationId: 'QA-ASSEMBLY',
-  sku: 'QA-FLT', quantity: 100, unit: '件',
+  sku: 'QA-FLT', quantity: 100, unit: '件', batch: 'A',
+};
+export const jobs = {
+  a: job,
+  b: {...job,workUnitId:'QA-WU-002',quantity:60,batch:'B'},
 };
 const actors = {operator:'QA-組立人員', supervisor:'QA-主管'};
 const transitions = {
@@ -11,7 +15,7 @@ const transitions = {
   done: {},
 };
 
-function project(events) {
+function project(events,job) {
   let status = 'ready', quantity = 0, runningSince = null;
   let startEvent = null, finishEvent = null, openSegment = null;
   let activeMs = 0, pausedMs = 0, invalidTimeline = false;
@@ -22,7 +26,7 @@ function project(events) {
     const received = Date.parse(event.receivedAt);
     const next = event.type === 'correct' && ['running','paused'].includes(status)
       ? status : transitions[status]?.[event.type];
-    if (!next || event.from !== status || event.to !== next ||
+    if (!next || event.workUnitId !== job.workUnitId || event.from !== status || event.to !== next ||
         !Number.isFinite(time) || !Number.isFinite(received) || time < previousTime) invalidTimeline = true;
     previousTime = time;
     if (['start','pause','resume','finish'].includes(event.type) &&
@@ -72,7 +76,7 @@ function reject(status, message) {
   throw Object.assign(new Error(message), {status});
 }
 
-export function openLedger(events, append) {
+export function openLedger(events, append, job=jobs.a) {
   function accept(command, now = Date.now(), role = 'operator') {
     if (!command || command.workUnitId !== job.workUnitId) reject(404, '找不到這筆試點工單。');
     const {requestId, expectedVersion, type, occurredAt, quantityDelta: inputDelta,
@@ -100,7 +104,7 @@ export function openLedger(events, append) {
       }
       return {event: prior, duplicate: true};
     }
-    const state = project(events);
+    const state = project(events,job);
     if (state.timing.state === 'invalid') reject(409, '工時紀錄順序異常，請先由主管核對原始事件。');
     if (expectedVersion !== state.version) reject(409, '工單已由另一個畫面更新。請核對最新狀態後再操作。');
     if (correction ? !['running','paused'].includes(state.status) : !Object.hasOwn(transitions[state.status], type)) {
@@ -135,7 +139,7 @@ export function openLedger(events, append) {
     }
 
     const event = {
-      eventId: 'QA-EVT-' + (state.version + 1), requestId, expectedVersion, schemaVersion: 1,
+      eventId: (job.batch==='A'?'QA-EVT-':'QA-B-EVT-') + (state.version + 1), requestId, expectedVersion, schemaVersion: 1,
       organizationId: job.organizationId, orderId: job.orderId, lineId: job.lineId,
       workUnitId: job.workUnitId, stationId: job.stationId, actor:actors[role],
       sourceRef: job.orderId + '/' + job.lineId, type, occurredAt,
@@ -147,5 +151,5 @@ export function openLedger(events, append) {
     events.push(event);
     return {event, duplicate: false};
   }
-  return {accept, state: () => project(events)};
+  return {accept, state: () => project(events,job)};
 }
