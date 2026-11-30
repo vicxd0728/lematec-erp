@@ -1,0 +1,76 @@
+import html from './index.html';
+import {openLedger} from './core.mjs';
+
+const json = (value,status=200) => Response.json(value,{status,headers:{'Cache-Control':'no-store','X-Robots-Tag':'noindex'}});
+const demoPath = /^\/demo\/([a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})(?:\/(state|events))?$/;
+
+function demoToken(env,id,role) {
+  return env.PILOT_STATION.idFromName('session:' + id + ':' + role).toString();
+}
+
+export default {
+  async fetch(request,env) {
+    const url = new URL(request.url);
+    if(request.method==='GET' && url.pathname==='/version'){
+      return json({preview:true, version:env.PILOT_VERSION, sha:env.PILOT_SHA});
+    }
+    if(request.method==='GET' && url.pathname==='/'){
+      return new Response(null,{status:303,headers:{Location:'/demo/'+crypto.randomUUID(),'Cache-Control':'no-store','X-Robots-Tag':'noindex'}});
+    }
+    const route=demoPath.exec(url.pathname);
+    if(!route) return json({error:'找不到測試工單。'},404);
+    const [,id,action]=route;
+    if(!action && request.method==='GET'){
+      const role=url.searchParams.get('role')==='supervisor'?'supervisor':'operator';
+      const session={role,token:demoToken(env,id,role)};
+      return new Response(html.replace('/*PILOT_SESSION*/null',JSON.stringify(session)).replace('__PILOT_VERSION__',env.PILOT_VERSION),
+        {headers:{
+          'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','X-Robots-Tag':'noindex',
+          'Content-Security-Policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+          'Referrer-Policy':'no-referrer',
+        }});
+    }
+    const read=request.method==='GET'&&action==='state';
+    const write=request.method==='POST'&&action==='events';
+    if(!read&&!write) return json({error:'找不到這項操作。'},404);
+    const token=request.headers.get('x-pilot-session');
+    const role=['operator','supervisor'].find(role=>token===demoToken(env,id,role));
+    if(!role) return json({error:'測試工作站已更新。請重開頁面後再續送原操作。'},401);
+    if(write&&(request.headers.get('origin')!==url.origin||request.headers.get('content-type')!=='application/json')){
+      return json({error:'請從測試工單畫面送出。'},403);
+    }
+    if(write&&Number(request.headers.get('content-length'))>4096) return json({error:'操作內容過長。'},413);
+    const body=write?await request.text():undefined;
+    if(body?.length>4096) return json({error:'操作內容過長。'},413);
+    const stub=env.PILOT_STATION.get(env.PILOT_STATION.idFromName('demo:'+id));
+    return stub.fetch('https://pilot.internal/'+action,{method:request.method,headers:{'X-Pilot-Role':role},body});
+  },
+};
+
+export class PilotStation {
+  constructor(ctx) {this.storage=ctx.storage;}
+  async fetch(request) {
+    const role=request.headers.get('x-pilot-role');
+    if(!['supervisor','operator'].includes(role)) return json({error:'測試身分無效。'},403);
+    try{
+      const isWrite=request.method==='POST';
+      const command=isWrite?await request.json():null;
+      return this.storage.transactionSync(()=>{
+        const sql=this.storage.sql;
+        sql.exec('CREATE TABLE IF NOT EXISTS events (sequence INTEGER PRIMARY KEY, body TEXT NOT NULL)');
+        const events=Array.from(sql.exec('SELECT body FROM events ORDER BY sequence'),row=>JSON.parse(row.body));
+        const ledger=openLedger(events,event=>{
+          if(events.length>=40) throw Object.assign(new Error('此合成工單的紀錄已達上限，可另開一張測試工單。'),{status:409});
+          sql.exec('INSERT INTO events (sequence,body) VALUES (?,?)',events.length+1,JSON.stringify(event));
+        });
+        const receipt=isWrite?ledger.accept(command,Date.now(),role):null;
+        const {timing,...other}=ledger.state();
+        const state=role==='supervisor'?{...other,timing}:{...other,activeMs:timing.state==='complete'?other.activeMs:null};
+        return json(receipt?{...receipt,state}:state);
+      });
+    }catch(err){
+      if(err instanceof SyntaxError) return json({error:'操作格式不符。'},400);
+      return json({error:err.status?err.message:'測試服務暫未回執。請使用原操作重試。'},err.status||500);
+    }
+  }
+}

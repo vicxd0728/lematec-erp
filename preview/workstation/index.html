@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>組立示範站｜LEMATEC ERP</title>
+<style>
+:root{color-scheme:dark;font-family:system-ui,"Microsoft JhengHei",sans-serif;--ink:#e8f2f8;--dim:#a7bccb;--panel:#132633;--line:#375161;--accent:#86eece;--warn:#ffd181}
+*{box-sizing:border-box} body{margin:0;background:#0c1b25;color:var(--ink);line-height:1.5}
+main{width:min(100%,1050px);margin:auto;padding:clamp(14px,4vw,40px)}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:24px;border-bottom:1px solid var(--line);padding-bottom:14px}
+header strong{letter-spacing:.1em} header a{color:var(--accent);text-underline-offset:3px}header span,small,.muted{color:var(--dim)} h1{font-size:clamp(26px,5vw,38px);margin:0 0 4px}h2{font-size:19px;margin:0 0 10px}p{margin:0 0 12px}
+.grid{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:16px;align-items:start;margin:18px 0}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:clamp(14px,3vw,22px);min-width:0}
+.row{display:flex;justify-content:space-between;align-items:start;gap:12px;flex-wrap:wrap}.status{color:var(--accent);font-weight:750}
+strong.count{font-size:clamp(26px,6vw,38px);display:block}progress{width:100%;accent-color:var(--accent);margin:4px 0 14px}
+button,input,textarea,select{font:inherit;min-height:46px;border:1px solid var(--line);border-radius:8px;background:#0d1f2d;color:var(--ink);padding:9px 14px}
+button{cursor:pointer;font-weight:700}button:focus-visible,input:focus-visible{outline:3px solid #abddf7;outline-offset:2px}
+button.primary{background:var(--accent);color:#08241d;border-color:var(--accent)}button:disabled{opacity:.5;cursor:default}input{width:100%;min-width:0}
+#operation button:first-child,#retry{width:100%}form{margin:0 0 14px}form div{display:flex;gap:8px;margin-top:4px}form button{flex:none}
+.correction{display:grid;gap:10px;margin:0}.correction label{display:grid;gap:4px}.correction select,.correction textarea{width:100%;min-width:0}.correction textarea{resize:vertical}
+#message{border-radius:8px;padding:10px 12px;background:#172e3c;margin:12px 0;overflow-wrap:anywhere}
+#message[data-tone=warn]{color:var(--warn);border:1px solid #866a3a}#history{list-style:none;padding:0;margin:0}#history li{border-bottom:1px solid var(--line);padding:10px 0}
+#history li:last-child{border-bottom:0}.timing{margin-top:16px}.timing dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin:10px 0}.timing dl div{padding:8px;border:1px solid var(--line);border-radius:8px}
+.timing dd{margin:2px 0 0;font-weight:750}.timing dt{color:var(--dim);font-size:.86rem}.timing ol{padding-left:20px}.timing li{margin:6px 0}.timing a{color:var(--accent)}
+.timing p[data-review]{color:var(--warn)}#history li:target{outline:2px solid var(--accent);outline-offset:3px;border-radius:4px}
+summary{cursor:pointer;color:var(--dim);padding-top:6px} [hidden]{display:none!important}
+@media(max-width:650px){.grid{grid-template-columns:1fr}header{margin-bottom:18px}}
+</style>
+</head>
+<body>
+<main>
+<header><strong>LEMATEC ERP</strong><span id="role-label"></span><small>版本 __PILOT_VERSION__</small><a id="switch-role"></a></header>
+<h1>組立示範站</h1>
+<p class="muted">僅供測試。請使用合成資料。<a href="/">開啟新的測試工單</a></p>
+<p id="job" class="muted">正在讀取測試工單…</p>
+<div class="grid">
+  <section class="panel" aria-labelledby="work-title">
+    <div class="row"><h2 id="work-title">現場作業</h2><span id="status" class="status"></span></div>
+    <span class="muted">已回報數量</span><strong id="count" class="count">—</strong>
+    <progress id="progress" aria-label="已回報數量" max="100" value="0"></progress>
+    <p id="time" class="muted"></p>
+    <div id="message" role="status" aria-live="polite" hidden></div>
+    <button id="retry" type="button" class="primary" hidden>重試原操作</button>
+    <div id="operation"></div>
+  </section>
+  <section class="panel" aria-labelledby="history-title">
+    <div class="row"><h2 id="history-title">操作紀錄</h2><button id="refresh" type="button">重新讀取</button></div>
+    <p id="history-empty" class="muted">尚無操作。</p>
+    <ol id="history" aria-label="最新操作優先"></ol>
+  </section>
+</div>
+<section id="timing" class="panel timing" aria-labelledby="timing-title" hidden></section>
+</main>
+<script>
+'use strict';
+const labels = {ready:'待開工', running:'作業中', paused:'已暫停', done:'已完工'};
+const actions = {start:'開工', pause:'暫停', resume:'復工', report:'回報數量', finish:'登記完工', correct:'更正數量'};
+const session = /*PILOT_SESSION*/null;
+const demoPath = window.location.pathname;
+const supervisor = session?.role === 'supervisor';
+const key = 'lematec-station-pilot-v1-pending' + demoPath + (supervisor ? '-supervisor' : '');
+let correctionDraft = {};
+
+const byId = id => document.getElementById(id);
+byId('role-label').textContent = '線上試點 · 模擬' + (supervisor ? '主管' : '組立人員');
+byId('switch-role').href = supervisor ? demoPath : demoPath+'?role=supervisor';
+byId('switch-role').textContent = supervisor ? '切換組立人員' : '切換主管';
+const date = new Intl.DateTimeFormat('zh-TW',{timeZone:'Asia/Taipei',dateStyle:'short',timeStyle:'medium',hour12:false});
+let state, pending = null, busy = false, refreshing = false, storageAvailable = true;
+try { pending = JSON.parse(localStorage.getItem(key) || 'null'); }
+catch { storageAvailable = false; }
+
+function tell(text, warning = false) {
+  const node = byId('message');
+  node.textContent = text;
+  node.hidden = !text;
+  node.dataset.tone = warning ? 'warn' : '';
+}
+function addButton(parent, action, primary = true) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.textContent = actions[action];
+  if (primary) button.className = 'primary';
+  button.addEventListener('click', () => begin(action));
+  parent.append(button);
+}
+function draw() {
+  byId('retry').hidden = !pending;
+  byId('retry').disabled = busy || refreshing;
+  byId('refresh').disabled = busy || refreshing;
+  if (!state) {
+    byId('timing').hidden = true;
+    byId('operation').replaceChildren();
+    return;
+  }
+  const {job, events} = state;
+  byId('job').textContent = job.orderId + '／' + job.lineId + ' · ' + job.sku + ' · ' + job.workUnitId;
+  byId('status').textContent = labels[state.status];
+  byId('count').textContent = state.quantity + ' / ' + job.quantity + ' ' + job.unit;
+  byId('progress').max = job.quantity;
+  byId('progress').value = state.quantity;
+  byId('time').textContent = !supervisor && state.status === 'done' && state.activeMs !== null
+    ? '作業區段合計 ' + Math.floor(state.activeMs / 60000) + ' 分 ' + Math.floor(state.activeMs / 1000) % 60 + ' 秒（扣除暫停）'
+    : state.status === 'paused' ? '暫停期間不計入作業時間。' : '';
+  const history = byId('history');
+  history.replaceChildren();
+  byId('history-empty').hidden = events.length > 0;
+  for (const event of [...events].reverse()) {
+    const row = document.createElement('li');
+    row.id = event.eventId;
+    const label = document.createElement('strong');
+    label.textContent = actions[event.type] + (event.quantityDelta ? ' ' + (event.quantityDelta > 0 ? '+' : '') + event.quantityDelta + ' ' + job.unit : '');
+    const detail = document.createElement('small');
+    detail.textContent = date.format(new Date(event.occurredAt)) + ' · ' + event.actor;
+    const audit = document.createElement('details');
+    const summary = document.createElement('summary');
+    summary.textContent = '事件 ' + event.eventId;
+    const received = document.createElement('small');
+    received.textContent = '測試服務收件 ' + date.format(new Date(event.receivedAt)) + ' · 送出編號 ' + event.requestId;
+    audit.append(summary, received);
+    row.append(label, document.createElement('br'), detail);
+    if (event.type === 'correct') {
+      const correction = document.createElement('p');
+      correction.textContent = '原回報 ' + event.correctsEventId + ' · ' + event.oldQuantity + ' → ' + event.correctedQuantity + ' 件 · ' + event.reason;
+      row.append(correction);
+    }
+    row.append(audit);
+    history.append(row);
+  }
+
+  drawTiming(state.timing);
+  const operation = byId('operation');
+  operation.replaceChildren();
+  if (pending || busy || refreshing || !storageAvailable) return;
+  if (supervisor) {
+    drawCorrection(operation,events);
+    return;
+  }
+  if (state.status === 'ready') addButton(operation, 'start');
+  if (state.status === 'paused') addButton(operation, 'resume');
+  if (state.status !== 'running') return;
+  if (state.quantity === job.quantity) {
+    addButton(operation, 'finish');
+    return;
+  }
+  const form = document.createElement('form');
+  const label = document.createElement('label');
+  label.htmlFor = 'quantity';
+  label.textContent = '本次完成數量 · 剩餘 ' + (job.quantity - state.quantity) + ' ' + job.unit;
+  const input = document.createElement('input');
+  Object.assign(input, {id:'quantity', type:'number', inputMode:'numeric', min:1, max:job.quantity-state.quantity, step:1, required:true});
+  const submit = document.createElement('button');
+  submit.className = 'primary';
+  submit.textContent = '回報數量';
+  const fields = document.createElement('div');
+  fields.append(input, submit);
+  form.append(label, fields);
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    begin('report', Number(input.value));
+  });
+  operation.append(form);
+  addButton(operation, 'pause', false);
+}
+function drawTiming(timing) {
+  const panel = byId('timing');
+  panel.hidden = !supervisor || !timing;
+  if (panel.hidden) return;
+  panel.replaceChildren();
+  const append = (parent,tag,value) => {
+    const node = document.createElement(tag);
+    if (value !== undefined) node.textContent = value;
+    parent.append(node);
+    return node;
+  };
+  const eventLink = (parent,eventId) => {
+    const link = append(parent,'a',eventId);
+    link.href = '#'+eventId;
+  };
+  const duration = ms => {
+    const sec = Math.floor(ms/1000);
+    return (sec>=3600?Math.floor(sec/3600)+' 小時 ':'')+Math.floor(sec%3600/60)+' 分 '+sec%60+' 秒';
+  };
+  append(panel,'h2','工時核對').id = 'timing-title';
+  append(panel,'p','以工作站開工、暫停、復工與完工事件計算。時區為台北。').className = 'muted';
+  if (timing.state === 'invalid') {
+    append(panel,'p','事件順序或時間不完整，無法計算。請核對原紀錄。').dataset.review = '';
+    return;
+  }
+  if (!timing.startedAt) {
+    append(panel,'p','尚未開工，等待第一筆開工事件。');
+    return;
+  }
+  const started = date.format(new Date(timing.startedAt));
+  const finished = timing.finishedAt ? date.format(new Date(timing.finishedAt)) : '尚未完工';
+  append(panel,'p','開工 '+started+' · 完工 '+finished);
+  if (!timing.finishedAt) append(panel,'p','工單進行中，下方只計已結束的時段。');
+  if (timing.delayedEvents.length) {
+    const warning = append(panel,'p','以下事件的裝置時間與收件時間相差較大，需確認後再用於工時分析。');
+    warning.dataset.review = '';
+    for (const id of timing.delayedEvents) {
+      warning.append(document.createTextNode(' '));
+      eventLink(warning,id);
+    }
+  }
+  const metrics = append(panel,'dl');
+  for (const [caption,ms] of [['開工至完工',timing.elapsedMs],['工作站作業',timing.activeMs],['暫停',timing.pausedMs]]) {
+    const item = append(metrics,'div');
+    append(item,'dt',caption);
+    append(item,'dd',ms===null?'待完工':duration(ms));
+  }
+  if (!timing.segments.length) return;
+  const details = append(panel,'details');
+  append(details,'summary','核對各時段與原事件');
+  const list = append(details,'ol');
+  for (const segment of timing.segments) {
+    const row = append(list,'li',(segment.kind==='work'?'作業':'暫停')+' '+duration(segment.durationMs)+' · '+date.format(new Date(segment.startAt))+' → '+date.format(new Date(segment.endAt))+' · ');
+    eventLink(row,segment.startEventId);
+    row.append(document.createTextNode(' → '));
+    eventLink(row,segment.endEventId);
+  }
+}
+function drawCorrection(container,events) {
+  const reports = events.filter(event => event.type === 'report');
+  const note = document.createElement('p');
+  note.className = 'muted';
+  if (state.status === 'done' || !reports.length) {
+    note.textContent = state.status === 'done' ? '已完工，試點不再接受數量更正。' : '工單有數量回報後可進行更正。';
+    container.append(note);
+    return;
+  }
+  const form = document.createElement('form');
+  form.className = 'correction';
+  const source = document.createElement('select');
+  const quantity = document.createElement('input');
+  Object.assign(quantity,{type:'number',inputMode:'numeric',min:0,max:state.job.quantity,step:1,required:true});
+  const reason = document.createElement('textarea');
+  Object.assign(reason,{maxLength:200,rows:2,required:true});
+  for (const report of reports.slice().reverse()) {
+    const corrected = events.findLast(event => event.correctsEventId === report.eventId);
+    const option = document.createElement('option');
+    option.value = report.eventId;
+    option.textContent = report.eventId + ' · 目前 ' + (corrected?.correctedQuantity ?? report.quantityDelta) + ' 件';
+    source.append(option);
+  }
+  for (const [caption,input] of [['原數量回報',source],['更正後數量',quantity],['更正原因',reason]]) {
+    const label = document.createElement('label');
+    label.append(caption,input);
+    form.append(label);
+  }
+  if (reports.some(event => event.eventId === correctionDraft.correctsEventId)) source.value = correctionDraft.correctsEventId;
+  quantity.value = correctionDraft.correctedQuantity ?? '';
+  reason.value = correctionDraft.reason ?? '';
+  const button = document.createElement('button');
+  button.textContent = '送出更正';
+  button.className = 'primary';
+  form.append(button);
+  form.addEventListener('submit',event => {
+    event.preventDefault();
+    correctionDraft = {correctsEventId:source.value,correctedQuantity:Number(quantity.value),reason:reason.value};
+    begin('correct',0,correctionDraft);
+  });
+  container.append(form);
+}
+async function load() {
+  if (busy || refreshing) return;
+  refreshing = true;
+  byId('refresh').disabled = true;
+  byId('retry').disabled = true;
+  try {
+    const response = await fetch(demoPath+'/state', {headers:{'X-Pilot-Session':session.token},cache:'no-store', signal:AbortSignal.timeout(6000)});
+    if (!response.ok) throw new Error();
+    state = await response.json();
+    tell(storageAvailable ? (pending ? '上一筆送出結果待確認。請重試原操作。' : '') : '瀏覽器無法保存送出編號，請允許測試網站儲存資料。', !!pending || !storageAvailable);
+  } catch {
+    state = null;
+    tell('暫時讀不到工單。請確認測試服務，再按「重新讀取」。', true);
+  } finally {
+    refreshing = false;
+    draw();
+  }
+}
+function begin(type, quantityDelta = 0, details = {}) {
+  if (pending || busy || refreshing || !state || !storageAvailable) return;
+  const command = {type, quantityDelta, workUnitId:state.job.workUnitId, expectedVersion:state.version, occurredAt:new Date().toISOString(), requestId:crypto.randomUUID(),...details};
+  try { localStorage.setItem(key, JSON.stringify(command)); }
+  catch {
+    tell('瀏覽器未能保存操作。請允許測試網站儲存後再試。', true);
+    return;
+  }
+  pending = command;
+  send();
+}
+async function send() {
+  if (!pending || busy || refreshing) return;
+  busy = true;
+  tell('等待測試服務確認…');
+  draw();
+  try {
+    const response = await fetch(demoPath+'/events', {method:'POST',headers:{'Content-Type':'application/json','X-Pilot-Session':session.token},body:JSON.stringify(pending),signal:AbortSignal.timeout(6000)});
+    const data = await response.json();
+    if (response.ok && data.event?.requestId === pending.requestId && data.state) {
+      localStorage.removeItem(key);
+      pending = null;
+      correctionDraft = {};
+      state = data.state;
+      tell((data.duplicate ? '已找回原回執 · ' : '已記錄 · ') + data.event.eventId);
+    } else if (response.status === 401) {
+      tell(data.error, true);
+    } else if ([400,403,404,409,413,415].includes(response.status) && data.error) {
+      localStorage.removeItem(key);
+      pending = null;
+      try {
+        const latest = await fetch(demoPath+'/state',{headers:{'X-Pilot-Session':session.token},cache:'no-store',signal:AbortSignal.timeout(6000)});
+        state = latest.ok ? await latest.json() : null;
+      } catch { state = null; }
+      tell(data.error + (state ? '' : ' 請按「重新讀取」。'), true);
+    } else throw new Error();
+  } catch {
+    tell('結果待確認。請用「重試原操作」，系統會尋找同一筆回執。', true);
+  } finally {
+    busy = false;
+    draw();
+  }
+}
+byId('retry').addEventListener('click',send);
+byId('refresh').addEventListener('click',load);
+load();
+</script>
+</body>
+</html>

@@ -1,0 +1,151 @@
+const job = {
+  organizationId: 'QA-LE', orderId: 'QA-ORDER-001', lineId: 'A',
+  workUnitId: 'QA-WU-001', stationId: 'QA-ASSEMBLY',
+  sku: 'QA-FLT', quantity: 100, unit: '件',
+};
+const actors = {operator:'QA-組立人員', supervisor:'QA-主管'};
+const transitions = {
+  ready: {start: 'running'},
+  running: {pause: 'paused', report: 'running', finish: 'done'},
+  paused: {resume: 'running'},
+  done: {},
+};
+
+function project(events) {
+  let status = 'ready', quantity = 0, runningSince = null;
+  let startEvent = null, finishEvent = null, openSegment = null;
+  let activeMs = 0, pausedMs = 0, invalidTimeline = false;
+  let previousTime = -Infinity;
+  const segments = [], delayedEvents = [];
+  for (const event of events) {
+    const time = Date.parse(event.occurredAt);
+    const received = Date.parse(event.receivedAt);
+    const next = event.type === 'correct' && ['running','paused'].includes(status)
+      ? status : transitions[status]?.[event.type];
+    if (!next || event.from !== status || event.to !== next ||
+        !Number.isFinite(time) || !Number.isFinite(received) || time < previousTime) invalidTimeline = true;
+    previousTime = time;
+    if (['start','pause','resume','finish'].includes(event.type) &&
+        (received - time > 300_000 || time - received > 60_000)) delayedEvents.push(event.eventId);
+
+    if (event.type === 'start') startEvent = event;
+    if (event.type === 'finish') finishEvent = event;
+    if (event.type === 'pause' || event.type === 'resume' || event.type === 'finish') {
+      const kind = event.type === 'resume' ? 'pause' : 'work';
+      if (!openSegment || openSegment.kind !== kind || time < openSegment.time) {
+        invalidTimeline = true;
+      } else {
+        const durationMs = time - openSegment.time;
+        segments.push({kind, durationMs, startAt:openSegment.event.occurredAt, endAt:event.occurredAt,
+          startEventId:openSegment.event.eventId, endEventId:event.eventId});
+        if (kind === 'work') activeMs += durationMs;
+        else pausedMs += durationMs;
+      }
+      openSegment = null;
+      runningSince = null;
+    }
+    if (event.type === 'start' || event.type === 'resume') {
+      openSegment = {kind:'work',time,event};
+      runningSince = time;
+    } else if (event.type === 'pause') openSegment = {kind:'pause',time,event};
+
+    quantity += event.quantityDelta;
+    status = event.to;
+  }
+  const elapsedMs = startEvent && finishEvent
+    ? Date.parse(finishEvent.occurredAt) - Date.parse(startEvent.occurredAt) : null;
+  if (status === 'done' && (elapsedMs === null || elapsedMs !== activeMs + pausedMs)) invalidTimeline = true;
+  const timing = {
+    state: invalidTimeline ? 'invalid' : status==='done' ? (delayedEvents.length ? 'review' : 'complete') : 'pending',
+    startedAt: startEvent?.occurredAt ?? null,
+    finishedAt: !invalidTimeline ? finishEvent?.occurredAt ?? null : null,
+    activeMs: invalidTimeline ? null : activeMs,
+    pausedMs: invalidTimeline ? null : pausedMs,
+    elapsedMs: invalidTimeline ? null : elapsedMs,
+    segments: invalidTimeline ? [] : segments,
+    delayedEvents,
+  };
+  return {job, status, version: events.length, quantity, activeMs:timing.activeMs, runningSince, timing, events};
+}
+
+function reject(status, message) {
+  throw Object.assign(new Error(message), {status});
+}
+
+export function openLedger(events, append) {
+  function accept(command, now = Date.now(), role = 'operator') {
+    if (!command || command.workUnitId !== job.workUnitId) reject(404, '找不到這筆試點工單。');
+    const {requestId, expectedVersion, type, occurredAt, quantityDelta: inputDelta,
+      correctsEventId, correctedQuantity} = command;
+    const reason = typeof command.reason === 'string' ? command.reason.trim() : '';
+    const correction = type === 'correct';
+    if (!Object.hasOwn(actors,role) || (correction ? role !== 'supervisor' : role !== 'operator')) {
+      reject(403, '此測試身分沒有權限執行這個操作。');
+    }
+    let quantityDelta = inputDelta;
+    if (typeof requestId !== 'string' || !/^[a-f0-9-]{36}$/.test(requestId) ||
+        !Number.isSafeInteger(expectedVersion) || !Number.isSafeInteger(quantityDelta) ||
+        typeof occurredAt !== 'string' || !Number.isFinite(Date.parse(occurredAt))) {
+      reject(400, '操作資料不完整。請重新讀取工單後再操作。');
+    }
+    const prior = events.find(event => event.requestId === requestId);
+    if (prior) {
+      const sameDetails = correction
+        ? inputDelta === 0 && prior.correctsEventId === correctsEventId &&
+          prior.correctedQuantity === correctedQuantity && prior.reason === reason
+        : prior.quantityDelta === inputDelta;
+      if (prior.expectedVersion !== expectedVersion || prior.type !== type ||
+          prior.actor !== actors[role] || prior.occurredAt !== occurredAt || !sameDetails) {
+        reject(409, '送出編號已用於另一筆內容。請重新讀取工單。');
+      }
+      return {event: prior, duplicate: true};
+    }
+    const state = project(events);
+    if (state.timing.state === 'invalid') reject(409, '工時紀錄順序異常，請先由主管核對原始事件。');
+    if (expectedVersion !== state.version) reject(409, '工單已由另一個畫面更新。請核對最新狀態後再操作。');
+    if (correction ? !['running','paused'].includes(state.status) : !Object.hasOwn(transitions[state.status], type)) {
+      reject(409, '目前狀態無法執行這個動作。');
+    }
+    const previous = events.at(-1);
+    const time = Date.parse(occurredAt);
+    if (time > now + 60_000 || (previous && time < Date.parse(previous.occurredAt))) {
+      reject(400, '裝置時間早於前一筆操作或明顯超前。請核對裝置時間。');
+    }
+    let correctionDetails = {};
+    if (correction) {
+      const target = events.find(event => event.eventId === correctsEventId && event.type === 'report');
+      if (!target || inputDelta !== 0 || !Number.isSafeInteger(correctedQuantity) ||
+          correctedQuantity < 0 || !reason || reason.length > 200) {
+        reject(400, '請選原回報、填入非負整數及更正原因（最多 200 字）。');
+      }
+      const lastCorrection = events.findLast(event => event.correctsEventId === target.eventId);
+      const oldQuantity = lastCorrection?.correctedQuantity ?? target.quantityDelta;
+      quantityDelta = correctedQuantity - oldQuantity;
+      if (!quantityDelta || state.quantity + quantityDelta < 0 || state.quantity + quantityDelta > job.quantity) {
+        reject(400, '更正後總量須介於 0 與工單數量，且本次數量須有變動。');
+      }
+      correctionDetails = {correctsEventId:target.eventId, oldQuantity, correctedQuantity, reason};
+    } else if (type === 'report') {
+      if (quantityDelta <= 0 || quantityDelta > job.quantity - state.quantity) {
+        reject(400, '回報數量須為正整數，且不可超過剩餘數量。');
+      }
+    } else if (quantityDelta !== 0) reject(400, '請使用「回報數量」登記件數。');
+    if (type === 'finish' && state.quantity !== job.quantity) {
+      reject(400, '請先回報剩餘數量，再登記完工。');
+    }
+
+    const event = {
+      eventId: 'QA-EVT-' + (state.version + 1), requestId, expectedVersion, schemaVersion: 1,
+      organizationId: job.organizationId, orderId: job.orderId, lineId: job.lineId,
+      workUnitId: job.workUnitId, stationId: job.stationId, actor:actors[role],
+      sourceRef: job.orderId + '/' + job.lineId, type, occurredAt,
+      receivedAt: new Date(now).toISOString(), quantityDelta,
+      from: state.status, to: correction ? state.status : transitions[state.status][type],
+      ...correctionDetails,
+    };
+    append(event);
+    events.push(event);
+    return {event, duplicate: false};
+  }
+  return {accept, state: () => project(events)};
+}
