@@ -8108,10 +8108,11 @@ function mapSupabaseInventoryMaterial(row){
     editable:!!notionId,
   };
 }
-async function fetchWorkerInventoryVersions(){
+async function fetchWorkerInventoryVersions({signal}={}){
   const res=await fetch(`${PROXY}/api/inventory/versions`,{
     headers:{Accept:'application/json'},
     cache:'no-store',
+    signal,
   });
   const text=await res.text();
   let data;
@@ -13692,13 +13693,14 @@ async function loadProductionQueue(){
   };
   redraw();
   try{
-    const [ordersRead,scheduleRead,pickRead]=await Promise.allSettled([
+    const [ordersRead,scheduleRead,pickRead,inventoryVersionRead]=await Promise.allSettled([
       readProductionQueuePages(DB.orders,{property:'狀態',select:{equals:'待排程'}}),
       readProductionQueuePages(DB.schedule,{property:'類型',select:{equals:'生產'}}),
       pickingWorkerRequest('/api/picking/list?limit=5000').then(data=>{
         if(data.source!=='supabase'||!Array.isArray(data.rows)||data.rows.length>=5000)throw Error('領料清單未完整取得');
         return data.rows;
       }),
+      fetchWorkerInventoryVersions({signal:AbortSignal.timeout(6000)}),
     ]);
     if(ordersRead.status==='rejected')throw Error('訂單清單未完整取得，請稍後重試');
     const orders=ordersRead.value.filter(page=>!page.archived&&!page.in_trash).map(page=>{
@@ -13716,9 +13718,28 @@ async function loadProductionQueue(){
     snapshot.total=orders.length;
     snapshot.rows=productionQueueRows(orders,schedules,picks);
     snapshot.missing=[!schedules&&'生產排程',!picks&&'領料'].filter(Boolean);
+    snapshot.inventoryVersions=inventoryVersionRead.status==='fulfilled'?inventoryVersionRead.value:null;
     snapshot.readAt=new Date().toLocaleString('zh-TW',{timeZone:'Asia/Taipei',hour12:false});
   }catch(error){snapshot.error=error.message;}
   finally{snapshot.loading=false;redraw();}
+}
+function productionQueueMaterialsCurrent(versions){
+  return !!(versions?.inventory&&versions.bom&&
+    versions.inventory===_coreDataVersions.inventory&&versions.bom===_coreDataVersions.bom&&
+    _bomDataReady&&['supabase','supabase-cache'].includes(_bomDataSource)&&
+    isFresh('core')&&mats.length&&mats.every(mat=>mat.source==='supabase'));
+}
+function renderProductionQueueMaterials(row,current){
+  if(row.status!=='待安排')return '';
+  if(!current)return '<p>物料待核對。請先使用右上角同步，再按「重新核對來源」。</p>';
+  const hint=orderWorkDecision({...row,status:'待排程'});
+  const items=[...hint.items].sort((a,b)=>(b.missing??0)-(a.missing??0));
+  const qty=value=>value?.toLocaleString('zh-TW',{maximumFractionDigits:4})??'待核對';
+  const details=items.length?items.map(item=>`<li><b>${escapeHtml(item.code)}</b> · 需求 ${qty(item.needed)} · 現有 ${qty(item.stock)} · 缺口 ${qty(item.missing)}</li>`).join(''):
+    `<p>${escapeHtml(hint.detail||'請查看原訂單與 BOM。')}</p>`;
+  return `<details class="order-work-hint${hint.blocked?' is-blocked':''}"><summary>物料檢查 · ${escapeHtml(hint.label)}</summary>
+    ${items.length?`<ul>${details}</ul>`:details}
+    <p>依本次核對的正式庫存快照。保留量、品檢隔離與現場條件需另行確認。</p></details>`;
 }
 function renderProductionQueue(){
   const state=productionQueue?.owner===TOKEN?productionQueue:null;
@@ -13726,11 +13747,13 @@ function renderProductionQueue(){
   const refresh='<button type="button" class="btn btn-ghost btn-sm" onclick="loadProductionQueue()">重新核對來源</button>';
   if(state?.loading)return header+'<div class="loading-row" role="status">正在讀取訂單、排程與領料…</div>';
   if(!state||state.error)return header+`<div class="info-warn" role="status">${escapeHtml(state?.error||'尚未讀取來源。')} ${refresh}</div>`;
+  const materialsCurrent=productionQueueMaterialsCurrent(state.inventoryVersions);
   const cards=state.rows.map(row=>`<article class="panel" style="min-width:0;overflow-wrap:anywhere">
     <h3 style="margin:0 0 8px">${escapeHtml(row.no||'未編號')} · ${escapeHtml(row.matCode||'料號待核對')}</h3>
     <p><b>${escapeHtml(row.status)}</b> · ${escapeHtml(row.reason)}</p>
     <p>原單數量 ${row.qty??'待核對'} · 交期 ${escapeHtml(row.due||'未填')}</p>
     <p>${escapeHtml(row.next)}</p>
+    ${renderProductionQueueMaterials(row,materialsCurrent)}
     <a class="btn btn-ghost btn-sm" href="https://www.notion.so/${encodeURIComponent(row.id)}" target="_blank" rel="noopener noreferrer">查看原訂單</a>
   </article>`).join('');
   return header+`<div class="panel"><p>待排程來源 ${state.total} 筆 · 組立與待核 ${state.rows.length} 筆 · ${escapeHtml(state.readAt)}</p>${refresh}</div>

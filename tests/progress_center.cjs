@@ -636,3 +636,33 @@ test('production queue rejects an incomplete source with a repeating pagination 
   ctx.orderTimelineNotion=async()=>({results:[],has_more:true,next_cursor:'repeated'});
   await assert.rejects(ctx.readProductionQueuePages('fixture',{}),/資料分頁未完成/);
 });
+test('production materials use matching official snapshots and suppress hints for protected rows',()=>{
+  const ctx=setup();
+  const versions={inventory:'inv-v1',bom:'bom-v1'};
+  ctx._coreDataVersions=versions;
+  ctx._bomDataSource='supabase';
+  ctx._bomDataReady=true;
+  ctx.mats=[{source:'supabase'}];
+  assert.equal(ctx.productionQueueMaterialsCurrent(versions),true);
+  assert.equal(ctx.productionQueueMaterialsCurrent({inventory:'inv-v2',bom:'bom-v1'}),false);
+  ctx._bomDataSource='notion-fallback';
+  assert.equal(ctx.productionQueueMaterialsCurrent(versions),false);
+  ctx._bomDataSource='supabase';
+  ctx.isFresh=()=>false;
+  assert.equal(ctx.productionQueueMaterialsCurrent(versions),false);
+  assert.match(ctx.renderProductionQueueMaterials({status:'待安排'},false),/物料待核對/);
+  assert.equal(ctx.renderProductionQueueMaterials({status:'已有領料紀錄'},true),'');
+  ctx.orderWorkDecision=order=>{
+    assert.equal(order.status,'待排程');
+    assert.equal(order.productId,'part-1');
+    return {label:'缺料 1 項',blocked:true,items:[
+      {code:'QA-OK',stock:1,needed:1,missing:0},
+      {code:'QA-SHORT',stock:0.002,needed:0.0085,missing:0.0085-0.002},
+    ]};
+  };
+  const rendered=ctx.renderProductionQueueMaterials({status:'待安排',productId:'part-1'},true);
+  assert.match(rendered,/缺料 1 項/);
+  assert.match(rendered,/需求 0\.0085 · 現有 0\.002 · 缺口 0\.0065/);
+  assert.ok(rendered.indexOf('QA-SHORT')<rendered.indexOf('QA-OK'));
+  assert.match(rendered,/保留量、品檢隔離/);
+});
