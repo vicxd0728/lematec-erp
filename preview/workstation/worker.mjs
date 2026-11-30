@@ -1,5 +1,5 @@
 import html from './index.html';
-import {jobs,openLedger} from './core.mjs';
+import {jobs,openLedger,pauseReasons} from './core.mjs';
 
 const json = (value,status=200) => Response.json(value,{status,headers:{'Cache-Control':'no-store','X-Robots-Tag':'noindex'}});
 const demoPath = /^\/demo\/([a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})(?:\/batch\/(b))?(?:\/(state|events))?$/;
@@ -24,7 +24,8 @@ export default {
     if(!action && request.method==='GET'){
       const role=url.searchParams.get('role')==='supervisor'?'supervisor':'operator';
       const session={role,token:demoToken(env,id,batch,role)};
-      return new Response(html.replace('/*PILOT_SESSION*/null',JSON.stringify(session)).replace('__PILOT_VERSION__',env.PILOT_VERSION),
+      return new Response(html.replace('/*PILOT_SESSION*/null',JSON.stringify(session))
+        .replace('/*PILOT_PAUSE_REASONS*/{}',JSON.stringify(pauseReasons)).replace('__PILOT_VERSION__',env.PILOT_VERSION),
         {headers:{
           'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','X-Robots-Tag':'noindex',
           'Content-Security-Policy':"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
@@ -74,8 +75,9 @@ export class PilotStation {
         const {timing,...other}=ledger.state();
         const state=role==='supervisor'?{...other,timing}:{...other,activeMs:timing.state==='complete'?other.activeMs:null};
         state.batches=ledgers.map(([key,ledger])=>{
-          const {job,status,quantity}=ledger.state();
-          return {key,batch:job.batch,planned:job.quantity,status,quantity};
+          const {job,status,quantity,pause}=ledger.state();
+          return {key,batch:job.batch,planned:job.quantity,status,quantity,
+            pause:pause?{reason:pause.reason,startedAt:pause.startedAt}:null};
         });
         return json(receipt?{...receipt,state}:state);
       });

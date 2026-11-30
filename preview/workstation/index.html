@@ -64,12 +64,15 @@ summary{cursor:pointer;color:var(--dim);padding-top:6px} [hidden]{display:none!i
 'use strict';
 const labels = {ready:'待開工', running:'作業中', paused:'已暫停', done:'已完工'};
 const actions = {start:'開工', pause:'暫停', resume:'復工', report:'回報數量', finish:'登記完工', correct:'更正數量'};
+const pauseReasons = /*PILOT_PAUSE_REASONS*/{};
+const pauseLabel = code=>pauseReasons[code]||'原因未記錄';
 const session = /*PILOT_SESSION*/null;
 const demoPath = window.location.pathname;
 const orderPath = demoPath.split('/').slice(0,3).join('/');
 const supervisor = session?.role === 'supervisor';
 const key = 'lematec-station-pilot-v1-pending' + demoPath + (supervisor ? '-supervisor' : '');
 let correctionDraft = {};
+let pauseDraft = null;
 
 const byId = id => document.getElementById(id);
 byId('role-label').textContent = '線上試點 · 模擬' + (supervisor ? '主管' : '組立人員');
@@ -118,7 +121,8 @@ function draw() {
   byId('progress').value = state.quantity;
   byId('time').textContent = !supervisor && state.status === 'done' && state.activeMs !== null
     ? '作業區段合計 ' + Math.floor(state.activeMs / 60000) + ' 分 ' + Math.floor(state.activeMs / 1000) % 60 + ' 秒（扣除暫停）'
-    : state.status === 'paused' ? '暫停期間不計入作業時間。' : '';
+    : state.pause ? '暫停中 · '+pauseLabel(state.pause.reason)+' · '+date.format(new Date(state.pause.startedAt))+
+      (state.pause.note?' · '+state.pause.note:'') : '';
   const history = byId('history');
   history.replaceChildren();
   byId('history-empty').hidden = events.length > 0;
@@ -141,6 +145,11 @@ function draw() {
       correction.textContent = '原回報 ' + event.correctsEventId + ' · ' + event.oldQuantity + ' → ' + event.correctedQuantity + ' 件 · ' + event.reason;
       row.append(correction);
     }
+    if (event.type === 'pause') {
+      const reason = document.createElement('p');
+      reason.textContent = '暫停原因 · '+pauseLabel(event.pauseReason)+(event.pauseNote?' · '+event.pauseNote:'');
+      row.append(reason);
+    }
     row.append(audit);
     history.append(row);
   }
@@ -158,6 +167,7 @@ function draw() {
   if (state.status !== 'running') return;
   if (state.quantity === job.quantity) {
     addButton(operation, 'finish');
+    drawPause(operation);
     return;
   }
   const form = document.createElement('form');
@@ -177,7 +187,40 @@ function draw() {
     begin('report', Number(input.value));
   });
   operation.append(form);
-  addButton(operation, 'pause', false);
+  drawPause(operation);
+}
+function drawPause(container) {
+  const details=document.createElement('details');
+  details.open=!!pauseDraft;
+  const summary=document.createElement('summary');
+  summary.textContent='暫停作業';
+  const form=document.createElement('form');
+  form.className='correction';
+  const reason=document.createElement('select');
+  reason.required=true;
+  reason.add(new Option('選擇原因',''));
+  for (const [code,label] of Object.entries(pauseReasons)) reason.add(new Option(label,code));
+  const note=document.createElement('textarea');
+  Object.assign(note,{maxLength:160,rows:2});
+  const reasonLabel=document.createElement('label');
+  reasonLabel.append('暫停原因',reason);
+  const noteLabel=document.createElement('label');
+  noteLabel.append('交接說明（「其他」必填）',note);
+  reason.value=pauseDraft?.pauseReason??'';
+  note.value=pauseDraft?.pauseNote??'';
+  const validateNote=()=>{note.required=reason.value==='other'};
+  reason.addEventListener('change',validateNote);
+  validateNote();
+  const submit=document.createElement('button');
+  submit.textContent='確認暫停';
+  form.append(reasonLabel,noteLabel,submit);
+  form.addEventListener('submit',event=>{
+    event.preventDefault();
+    pauseDraft={pauseReason:reason.value,pauseNote:note.value};
+    begin('pause',0,pauseDraft);
+  });
+  details.append(summary,form);
+  container.append(details);
 }
 function drawBatches(batches,current,unit) {
   const nav=byId('batch-links');
@@ -197,6 +240,11 @@ function drawBatches(batches,current,unit) {
     const detail=document.createElement('small');
     detail.textContent=labels[batch.status]+' · '+batch.quantity+' / '+batch.planned+' '+unit;
     card.append(title,detail);
+    if(batch.pause){
+      const waiting=document.createElement('small');
+      waiting.textContent=pauseLabel(batch.pause.reason)+' · '+date.format(new Date(batch.pause.startedAt));
+      card.append(waiting);
+    }
     nav.append(card);
   }
 }
@@ -252,7 +300,7 @@ function drawTiming(timing) {
   append(details,'summary','核對各時段與原事件');
   const list = append(details,'ol');
   for (const segment of timing.segments) {
-    const row = append(list,'li',(segment.kind==='work'?'作業':'暫停')+' '+duration(segment.durationMs)+' · '+date.format(new Date(segment.startAt))+' → '+date.format(new Date(segment.endAt))+' · ');
+    const row = append(list,'li',(segment.kind==='work'?'作業':'暫停（'+pauseLabel(segment.pauseReason)+'）')+' '+duration(segment.durationMs)+' · '+date.format(new Date(segment.startAt))+' → '+date.format(new Date(segment.endAt))+' · ');
     eventLink(row,segment.startEventId);
     row.append(document.createTextNode(' → '));
     eventLink(row,segment.endEventId);
@@ -344,6 +392,7 @@ async function send() {
       localStorage.removeItem(key);
       pending = null;
       correctionDraft = {};
+      if (data.event.type==='pause') pauseDraft=null;
       state = data.state;
       tell((data.duplicate ? '已找回原回執 · ' : '已記錄 · ') + data.event.eventId);
     } else if (response.status === 401) {

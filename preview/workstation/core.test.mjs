@@ -52,3 +52,26 @@ test('batch quantities, receipts and audit targets stay with the original work u
   assert.equal(a.state().quantity,30);
   assert.equal(b.state().quantity,60);
 });
+
+test('handoff reasons persist on receipts and ended pause intervals',()=>{
+  const ledger=openLedger([],()=>{});
+  const accept=x=>ledger.accept(x,since+100000);
+  accept(command('start',0,0));
+  const pause=command('pause',1,20,0,{pauseReason:'handoff',pauseNote:'第二班接續'});
+  assert.throws(()=>accept({...pause,pauseReason:'other',pauseNote:''}),{status:400});
+  assert.throws(()=>accept({...pause,pauseReason:['handoff']}),{status:400});
+  const event=accept(pause).event;
+  assert.equal(ledger.state().pause.reason,'handoff');
+  assert.equal(ledger.state().pause.note,'第二班接續');
+  assert.deepEqual(accept(pause),{event,duplicate:true});
+  assert.throws(()=>accept({...pause,pauseReason:'quality'}),{status:409});
+  accept(command('resume',2,40));
+  const state=ledger.state();
+  assert.equal(state.pause,null);
+  assert.equal(state.timing.pausedMs,20000);
+  assert.equal(state.timing.segments[1].pauseReason,'handoff');
+  const oldLedger=openLedger([],()=>{});
+  oldLedger.accept(command('start',0,0),since);
+  oldLedger.accept(command('pause',1,20),since+20000);
+  assert.equal(oldLedger.state().pause.reason,null);
+});

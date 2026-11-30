@@ -7,6 +7,9 @@ export const jobs = {
   a: job,
   b: {...job,workUnitId:'QA-WU-002',quantity:60,batch:'B'},
 };
+export const pauseReasons = {
+  materials:'待料', quality:'待品檢', equipment:'設備處理', handoff:'交班', other:'其他',
+};
 const actors = {operator:'QA-組立人員', supervisor:'QA-主管'};
 const transitions = {
   ready: {start: 'running'},
@@ -41,6 +44,7 @@ function project(events,job) {
       } else {
         const durationMs = time - openSegment.time;
         segments.push({kind, durationMs, startAt:openSegment.event.occurredAt, endAt:event.occurredAt,
+          ...(kind==='pause'?{pauseReason:openSegment.event.pauseReason??null}:{}),
           startEventId:openSegment.event.eventId, endEventId:event.eventId});
         if (kind === 'work') activeMs += durationMs;
         else pausedMs += durationMs;
@@ -69,7 +73,11 @@ function project(events,job) {
     segments: invalidTimeline ? [] : segments,
     delayedEvents,
   };
-  return {job, status, version: events.length, quantity, activeMs:timing.activeMs, runningSince, timing, events};
+  const pause = !invalidTimeline&&status==='paused'&&openSegment?.kind==='pause' ? {
+    reason:openSegment.event.pauseReason??null, note:openSegment.event.pauseNote??'',
+    startedAt:openSegment.event.occurredAt,eventId:openSegment.event.eventId,
+  } : null;
+  return {job, status, version: events.length, quantity, activeMs:timing.activeMs, runningSince, timing, pause, events};
 }
 
 function reject(status, message) {
@@ -82,6 +90,8 @@ export function openLedger(events, append, job=jobs.a) {
     const {requestId, expectedVersion, type, occurredAt, quantityDelta: inputDelta,
       correctsEventId, correctedQuantity} = command;
     const reason = typeof command.reason === 'string' ? command.reason.trim() : '';
+    const pauseReason = command.pauseReason ?? null;
+    const pauseNote = typeof command.pauseNote === 'string' ? command.pauseNote.trim() : '';
     const correction = type === 'correct';
     if (!Object.hasOwn(actors,role) || (correction ? role !== 'supervisor' : role !== 'operator')) {
       reject(403, '此測試身分沒有權限執行這個操作。');
@@ -97,7 +107,8 @@ export function openLedger(events, append, job=jobs.a) {
       const sameDetails = correction
         ? inputDelta === 0 && prior.correctsEventId === correctsEventId &&
           prior.correctedQuantity === correctedQuantity && prior.reason === reason
-        : prior.quantityDelta === inputDelta;
+        : prior.quantityDelta === inputDelta && (type!=='pause' ||
+          ((prior.pauseReason??null)===pauseReason&&(prior.pauseNote??'')===pauseNote));
       if (prior.expectedVersion !== expectedVersion || prior.type !== type ||
           prior.actor !== actors[role] || prior.occurredAt !== occurredAt || !sameDetails) {
         reject(409, '送出編號已用於另一筆內容。請重新讀取工單。');
@@ -115,7 +126,13 @@ export function openLedger(events, append, job=jobs.a) {
     if (time > now + 60_000 || (previous && time < Date.parse(previous.occurredAt))) {
       reject(400, '裝置時間早於前一筆操作或明顯超前。請核對裝置時間。');
     }
-    let correctionDetails = {};
+    let details = {};
+    if (type === 'pause') {
+      if ((pauseReason!==null&&(typeof pauseReason!=='string'||!Object.hasOwn(pauseReasons,pauseReason))) ||
+          pauseNote.length>160 || (!pauseReason&&pauseNote) ||
+          (pauseReason==='other'&&!pauseNote)) reject(400, '請選有效暫停原因。選「其他」時須填說明，最多 160 字。');
+      details = {pauseReason,pauseNote};
+    }
     if (correction) {
       const target = events.find(event => event.eventId === correctsEventId && event.type === 'report');
       if (!target || inputDelta !== 0 || !Number.isSafeInteger(correctedQuantity) ||
@@ -128,7 +145,7 @@ export function openLedger(events, append, job=jobs.a) {
       if (!quantityDelta || state.quantity + quantityDelta < 0 || state.quantity + quantityDelta > job.quantity) {
         reject(400, '更正後總量須介於 0 與工單數量，且本次數量須有變動。');
       }
-      correctionDetails = {correctsEventId:target.eventId, oldQuantity, correctedQuantity, reason};
+      details = {correctsEventId:target.eventId, oldQuantity, correctedQuantity, reason};
     } else if (type === 'report') {
       if (quantityDelta <= 0 || quantityDelta > job.quantity - state.quantity) {
         reject(400, '回報數量須為正整數，且不可超過剩餘數量。');
@@ -145,7 +162,7 @@ export function openLedger(events, append, job=jobs.a) {
       sourceRef: job.orderId + '/' + job.lineId, type, occurredAt,
       receivedAt: new Date(now).toISOString(), quantityDelta,
       from: state.status, to: correction ? state.status : transitions[state.status][type],
-      ...correctionDetails,
+      ...details,
     };
     append(event);
     events.push(event);
