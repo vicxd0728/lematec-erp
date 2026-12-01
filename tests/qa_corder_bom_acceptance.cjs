@@ -10,9 +10,9 @@ async page=>{
   if(!await confirm.isDisabled())throw Error('repeated failure unlocked import');
   await retry.scrollIntoViewIfNeeded();await page.screenshot({path:'output/playwright/corder-bom-failure-'+width+'.png',fullPage:false});
   await page.evaluate(()=>{setFailure(false);holdNextBom()});await retry.click();
-  await page.waitForFunction(()=>window.qaState().requests.length===6);
+  await page.waitForFunction(()=>window.qaState().requests.length===10);
   if(!await retry.isDisabled()||!await confirm.isDisabled())throw Error('in-flight retry permits overlapping actions');
-  await page.evaluate(()=>retryCorderImportPreflight());if(await page.evaluate(()=>qaState().requests.length)!==6)throw Error('double click repeated data fetch');
+  await page.evaluate(()=>retryCorderImportPreflight());if(await page.evaluate(()=>qaState().requests.length)!==10)throw Error('double click repeated data fetch');
   await page.evaluate(()=>releaseBom());await page.waitForFunction(()=>!window._corderImportPreviewBusy&&window._corderImportPreflight?.errors===0);
   if(await confirm.isDisabled()||await page.evaluate(()=>window._corderImportPreflight.rows.length)!==4)throw Error('retry failed to restore all original rows');
   if(!(await page.getByRole('status').innerText()).includes('尚未建單或扣料'))throw Error('successful read implies business execution');

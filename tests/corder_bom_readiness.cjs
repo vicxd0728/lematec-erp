@@ -10,7 +10,7 @@ function setup(){
   _coreDataVersions:{inventory:'v1',bom:'v1'},_supabaseInventoryState:{loaded:true},localStorage:{removeItem(){}},DB:{orders:'orders'},
   normalizeSku:s=>String(s||'').trim().toUpperCase(),window:{corders:[]},CORDER_SEQUENCE_STATE:{next_number:16748},corderSameOrderKey:(s,b)=>s+'|'+b,formatCorderNo:n=>'SHPTW'+n,
   findMatBySku:sku=>c.mats.find(m=>m.code===sku),fetchWorkerInventoryVersions:async()=>({inventory:'v1',bom:'v1'}),
-  fetchWorkerInventoryMaterials:async()=>{reads++;return materials;},fetchWorkerInventoryBomRows:async()=>{reads++;if(fail)throw Error('BOM API 503');return rows;},
+  fetchWorkerInventoryMaterials:async()=>{reads++;return materials;},fetchWorkerInventoryBomRows:async()=>{reads++;if(fail)throw Object.assign(Error('BOM API 503'),{status:503});return rows;},
   dbQueryAll:async()=>{if(orderFailure){await new Promise(r=>release=r);throw Error('B2B order query failed');}return [];},markLoaded(){},readPendingBomNotionMirrors:()=>[],
  });
  vm.runInContext(cut('let _inventoryCoreReadTail=','function setSyncState('),c);
@@ -36,22 +36,39 @@ test('unrelated B2B sync failure cannot strand import: await core then read form
 test('failed BOM read blocks all new rows, retains incoming and can recover without file upload or writes',async()=>{
  const t=ready(),before=JSON.stringify(t.c.boms);t.fail(true);
  const failed=await t.c.prepareCorderImportPreflight(incoming);
- assert.equal(failed.incoming,incoming);assert.equal(failed.errors,4);assert.match(failed.coreReadError,/503/);assert.equal(t.c._bomDataReady,false);assert.equal(JSON.stringify(t.c.boms),before);
+ assert.equal(failed.incoming,incoming);assert.equal(failed.errors,4);assert.match(failed.coreReadError,/503.*自動重試/);assert.equal(t.c._bomDataReady,true);assert.equal(JSON.stringify(t.c.boms),before);
+ assert.equal(failed.stockImpact.length,0);assert.ok(failed.rows.every(row=>row.mat===null));
  t.fail(false);const recovered=await t.c.prepareCorderImportPreflight(failed.incoming);
- assert.equal(recovered.errors,0);assert.equal(recovered.incoming,incoming);assert.equal(t.reads(),4);
+ assert.equal(recovered.errors,0);assert.equal(recovered.incoming,incoming);assert.equal(t.reads(),6);
 });
 test('formal BOM failure is still visible when all input rows already exist',async()=>{
  const t=ready();t.c.window.corders=incoming.map(r=>({...r,matCode:r.sku,status:'出貨中',no:'OLD'}));t.fail(true);
  const report=await t.c.prepareCorderImportPreflight(incoming);assert.equal(report.errors,0);assert.ok(report.coreReadError);assert.equal(report.skippedRows,4);
 });
 test('read timeout stays blocked and names the timeout without losing incoming rows',async()=>{
- const t=ready();let timeout;
- t.c.setTimeout=fn=>{timeout=fn;return 1;};t.c.clearTimeout=()=>{};
+ const t=ready(),timeouts=[];
+ t.c.setTimeout=fn=>{timeouts.push(fn);return timeouts.length;};t.c.clearTimeout=()=>{};
  t.c.fetchWorkerInventoryBomRows=(_r,{signal})=>new Promise((resolve,reject)=>signal.addEventListener('abort',()=>reject(Object.assign(Error('aborted'),{name:'AbortError'}))));
- const waiting=t.c.prepareCorderImportPreflight(incoming);await new Promise(r=>setImmediate(r));timeout();const result=await waiting;
- assert.match(result.coreReadError,/逾時/);assert.equal(result.errors,4);assert.equal(result.incoming,incoming);assert.equal(t.c._bomDataReady,false);
+ const waiting=t.c.prepareCorderImportPreflight(incoming);
+ for(let i=0;i<2;i++){await new Promise(r=>setImmediate(r));timeouts[i]();}
+ const result=await waiting;
+ assert.match(result.coreReadError,/逾時/);assert.equal(result.errors,4);assert.equal(result.incoming,incoming);assert.equal(t.c._bomDataReady,true);
 });
 test('incomplete formal BOM mapping cannot commit a partial snapshot',async()=>{
  const t=ready(),before=JSON.stringify(t.c.boms);t.rows[0].child_notion_page_id='missing';t.rows[0].child_sku='S-MISSING';
  const result=await t.c.prepareCorderImportPreflight(incoming);assert.match(result.coreReadError,/無法安全對應/);assert.equal(JSON.stringify(t.c.boms),before);assert.equal(result.errors,4);
+});
+test('one transient failure retries both formal reads and opens the original preview ready',async()=>{
+ const t=ready();let calls=0;
+ t.c.fetchWorkerInventoryBomRows=async()=>{if(++calls===1)throw Object.assign(Error('BOM API 503'),{status:503});return t.rows;};
+ const report=await t.c.prepareCorderImportPreflight(incoming);
+ assert.equal(calls,2);assert.equal(t.reads(),2);assert.equal(report.coreRead.attempts,2);
+ assert.equal(report.errors,0);assert.equal(report.incoming,incoming);
+});
+test('a definite access error never retries or uses old stock for a new row',async()=>{
+ const t=ready();
+ t.c.fetchWorkerInventoryMaterials=async()=>{throw Object.assign(Error('HTTP 403'),{status:403});};
+ const report=await t.c.prepareCorderImportPreflight(incoming);
+ assert.equal(t.reads(),1);assert.equal(report.errors,4);assert.match(report.coreReadError,/料號.*403/);
+ assert.equal(report.stockImpact.length,0);
 });

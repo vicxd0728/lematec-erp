@@ -8132,8 +8132,9 @@ async function fetchWorkerInventoryMaterials(revision='',{signal}={}){
   const text=await res.text();
   let data;
   try{data=text?JSON.parse(text):null;}catch{data={error:text};}
-  if(!res.ok||data?.error) throw new Error(data?.error||text||`HTTP ${res.status}`);
+  if(!res.ok||data?.error||data?.ok===false) throw Object.assign(new Error(data?.error||`HTTP ${res.status}`),{status:res.status});
   const rows=Array.isArray(data?.materials)?data.materials:[];
+  if(data?.count!=null&&Number(data.count)!==rows.length)throw new Error('Supabase 料號筆數不一致');
   const mapped=rows.map(mapSupabaseInventoryMaterial).filter(m=>m.code||m.name);
   supabaseInventoryMats=mapped.sort((a,b)=>(a.code||a.name).localeCompare(b.code||b.name));
   _supabaseInventoryState={
@@ -8154,7 +8155,7 @@ async function fetchWorkerInventoryBomRows(revision='',{signal}={}){
   const text=await res.text();
   let data;
   try{data=text?JSON.parse(text):null;}catch{data={error:text};}
-  if(!res.ok||data?.error||data?.ok===false) throw new Error(data?.error||text||`HTTP ${res.status}`);
+  if(!res.ok||data?.error||data?.ok===false) throw Object.assign(new Error(data?.error||`HTTP ${res.status}`),{status:res.status});
   const rows=Array.isArray(data?.rows)?data.rows:[];
   if(!rows.length) throw new Error('Supabase BOM 回傳 0 筆，已禁止使用空 BOM');
   if(Number(data?.row_count||rows.length)!==rows.length) throw new Error(`Supabase BOM 筆數不一致：宣告 ${data?.row_count}，實際 ${rows.length}`);
@@ -27485,24 +27486,32 @@ async function submitCorder(){
 
 async function prepareCorderImportPreflight(incoming){
   return queueInventoryCoreRead(async()=>{
-    _bomDataReady=false;_bomDataError='';_bomDataSource='loading';
-    const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),30000);
-    try{
-      // This read-only path deliberately has no B2B-order query, mirror replay or stock action.
-      const [materials,rows]=await Promise.all([fetchWorkerInventoryMaterials('',{signal:controller.signal}),fetchWorkerInventoryBomRows('',{signal:controller.signal})]);
-      if(!materials.length)throw new Error('正式庫存料號回傳空資料');
-      const mapped=mapSupabaseInventoryBomRows(rows,materials);
-      mats=materials;boms=mapped;_bomDataReady=true;_bomDataSource='supabase';_bomDataFallbackReason='';
-      const report=buildCorderImportPreflight(incoming);
-      report.coreRead={source:'supabase',materials:materials.length,bomRows:mapped.length,at:new Date().toISOString()};
-      return report;
-    }catch(e){
-      controller.abort();
-      _bomDataReady=false;_bomDataSource='failed';_bomDataError=e.name==='AbortError'?'正式資料讀取逾時，請在原預覽重新檢查':e.message||String(e);
-      const report=buildCorderImportPreflight(incoming);report.coreReadError=_bomDataError;
-      report.rows.forEach(row=>{if(row.error==='庫存主檔找不到料號'||row.error?.startsWith('BOM 尚未成功載入'))row.error='正式 BOM／料號尚未成功讀取，不能判斷是否缺料；請重新檢查';});
-      return report;
-    }finally{clearTimeout(timeout);}
+    let attempts=0,lastError;
+    while(attempts<2){
+      attempts++;
+      const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),15000);
+      try{
+        // Retry the pair together so BOM and material identities are never mixed across attempts.
+        const options={signal:controller.signal};
+        const [materials,rows]=await Promise.all([
+          fetchWorkerInventoryMaterials('',options).catch(error=>{throw Object.assign(error,{inventorySource:'料號'});}),
+          fetchWorkerInventoryBomRows('',options).catch(error=>{throw Object.assign(error,{inventorySource:'BOM'});}),
+        ]);
+        if(!materials.length)throw new Error('正式庫存料號回傳空資料');
+        const mapped=mapSupabaseInventoryBomRows(rows,materials);
+        mats=materials;boms=mapped;_bomDataReady=true;_bomDataSource='supabase';_bomDataError='';_bomDataFallbackReason='';
+        const report=buildCorderImportPreflight(incoming);
+        report.coreRead={source:'supabase',materials:materials.length,bomRows:mapped.length,attempts,at:new Date().toISOString()};
+        return report;
+      }catch(error){
+        lastError=error;
+        const status=error.status;
+        if(status>=400&&status<500&&status!==408&&status!==429)break;
+      }finally{clearTimeout(timeout);controller.abort();}
+    }
+    const detail=lastError.name==='AbortError'?'讀取逾時':lastError.message||'讀取失敗';
+    const error=`${lastError.inventorySource||'料號／BOM'}：${detail}${attempts>1?'（已自動重試）':''}`;
+    return buildCorderImportPreflight(incoming,{coreReadError:error});
   });
 }
 async function retryCorderImportPreflight(){
@@ -27516,7 +27525,7 @@ async function retryCorderImportPreflight(){
   catch(e){if(status)status.textContent='重新檢查失敗：'+e.message+'；原預覽仍保留，未扣料。';}
   finally{window._corderImportPreviewBusy=false;document.getElementById('corder-preflight-retry')?.removeAttribute('disabled');document.querySelector('#modalInner .form-actions button[onclick="closeModal()"]')?.removeAttribute('disabled');}
 }
-function buildCorderImportPreflight(incoming){
+function buildCorderImportPreflight(incoming,{coreReadError=''}={}){
   const pendingKeys=new Set((window.corders||[]).filter(c=>c.status==='需確認').map(c=>[corderSameOrderKey(c.shopeeNo,c.buyer)||String(c.no||''),normalizeSku(c.matCode||c.matName||'')].join('|')));
   const existingKeys=new Set((window.corders||[]).map(c=>[
     corderSameOrderKey(c.shopeeNo,c.buyer)||String(c.no||''),
@@ -27541,7 +27550,7 @@ function buildCorderImportPreflight(incoming){
       seenNewOrderKeys.add(orderKey);
       newOrderKeys.push(orderKey);
     }
-    const mat=sku?findMatBySku(sku):null;
+    const mat=sku&&!coreReadError?findMatBySku(sku):null;
     const parsedQty=Number(item.qty);
     const qty=Number.isFinite(parsedQty)?parsedQty:0;
     const before=Number(mat?.stock)||0;
@@ -27550,7 +27559,8 @@ function buildCorderImportPreflight(incoming){
     if(!sku) error='商品選項貨號空白';
     else if(!item.buyer) error='買家帳號空白，無法判斷是否沿用同一內部單號';
     else if(!Number.isSafeInteger(qty)||qty<=0) error='數量需為正整數';
-    else if(!mat) error='庫存主檔找不到料號';
+    else if(coreReadError&&!existingKeys.has(pairKey)) error='正式料號或 BOM 暫時無法核對，請在此預覽重新檢查';
+    else if(!coreReadError&&!mat) error='庫存主檔找不到料號';
     if(!error&&existingKeys.has(pairKey)) warn=pendingKeys.has(pairKey)?'原單需確認：將核對原扣庫憑證並續接，不另建單':'ERP 已有相同蝦皮訂單/買家/料號，確認時會略過';
     if(!error&&!warn){
       try{
@@ -27605,7 +27615,7 @@ function buildCorderImportPreflight(incoming){
   return {
     title:'執行前檢查 - C端訂單匯入',
     subtitle:'匯入前預覽、重複判斷、序號區間、庫存影響、錯誤行定位。確認前不會保留 SHPTW 序號。',
-    incoming,rows,newOrderKeys,sequenceRange,duplicateDetails,stockImpact,errors,warnings,existingRows,skippedRows,resumableRows,readyRows,firstErrorRow,
+    incoming,rows,newOrderKeys,sequenceRange,duplicateDetails,stockImpact,errors,warnings,existingRows,skippedRows,resumableRows,readyRows,firstErrorRow,coreReadError,
   };
 }
 function openCorderImportPreflightModal(report){
@@ -27637,7 +27647,7 @@ function openCorderImportPreflightModal(report){
           `需確認原單 ${report.resumableRows||0} 列會核對原憑證續接；舊格式或憑證不符仍會阻擋。`,
           ...duplicateLines.slice(0,8)
         ]},
-        {title:'庫存影響',lines:stockLines.length?stockLines.slice(0,16):['沒有可扣庫存品項']},
+        {title:'庫存影響',lines:report.coreReadError?['正式資料尚未核對，暫無庫存判定']:stockLines.length?stockLines.slice(0,16):['沒有可扣庫存品項']},
       ],
       actions:[
         {title:'確認前',detail:'只做預覽，不保留 SHPTW 序號、不寫 Notion、不扣庫存。'},
@@ -27876,6 +27886,7 @@ async function applyCorderImportPreflight(){
 async function applyCorderImportPreflightOnce(){
   const report=window._corderImportPreflight;
   if(!report?.incoming?.length){showToast('沒有可匯入的 C-order 預覽資料','warn');return;}
+  if(report.coreReadError){showToast('正式資料尚未核對，請在原預覽按「重新讀取 BOM 並檢查」；未建單或扣庫','warn');return;}
   if(report.errors){showToast('仍有錯誤列，請先修正 Excel 後重新匯入','err');return;}
   const freshReport=await prepareCorderImportPreflight(report.incoming);
   if(freshReport.coreReadError||freshReport.errors||JSON.stringify(freshReport.stockImpact)!==JSON.stringify(report.stockImpact)){
@@ -28119,7 +28130,8 @@ async function importShopeeExcel(input){
     showToast('正在讀取正式料號與 BOM，完成後產生原檔預覽；尚未建單或扣料','warn');
     const preflight=await prepareCorderImportPreflight(incoming);
     openCorderImportPreflightModal(preflight);
-    showToast(`已解析 ${incoming.length} 筆，請先確認匯入預覽`,'ok');
+    if(preflight.coreReadError)showToast('正式料號或 BOM 暫時無法核對，原檔已保留，請在預覽重新檢查','warn');
+    else showToast(`已解析 ${incoming.length} 筆，請先確認匯入預覽`,'ok');
 
   }catch(e){
     showToast('❌ 匯入失敗：'+e.message,'err');
