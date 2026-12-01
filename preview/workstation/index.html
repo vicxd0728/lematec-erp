@@ -63,7 +63,7 @@ summary{cursor:pointer;color:var(--dim);padding-top:6px} [hidden]{display:none!i
 <script>
 'use strict';
 const labels = {ready:'待開工', running:'作業中', paused:'已暫停', done:'已完工', shortClosed:'部分結案'};
-const actions = {start:'開工', pause:'暫停', resume:'復工', report:'回報數量', finish:'登記完工', correct:'更正數量', short_close:'部分結案',reopen:'重新開啟'};
+const actions = {start:'開工', pause:'暫停', resume:'復工', report:'回報數量', finish:'登記完工', correct:'更正數量', short_close:'部分結案',reopen:'重新開啟',rework_open:'登記返工',rework_done:'回報返工完成'};
 const pauseReasons = /*PILOT_PAUSE_REASONS*/{};
 const pauseLabel = code=>code==='reopen'?'重開後待接手':pauseReasons[code]||'原因未記錄';
 const session = /*PILOT_SESSION*/null;
@@ -74,6 +74,7 @@ const key = 'lematec-station-pilot-v1-pending' + demoPath + (supervisor ? '-supe
 let correctionDraft = {};
 let pauseDraft = null;
 let batchDecisionDraft = '';
+let reworkDraft = {};
 
 const byId = id => document.getElementById(id);
 byId('role-label').textContent = '線上試點 · 模擬' + (supervisor ? '主管' : '組立人員');
@@ -120,6 +121,9 @@ function draw() {
   byId('count').textContent = state.quantity + ' / ' + job.quantity + ' ' + job.unit;
   byId('progress').max = job.quantity;
   byId('progress').value = state.quantity;
+  if(state.rework){
+    byId('progress').setAttribute('aria-describedby','rework-hint');
+  }else byId('progress').removeAttribute('aria-describedby');
   byId('time').textContent = state.shortClose ? '未完成 '+state.shortClose.remaining+' '+job.unit+' · '+state.shortClose.reason
     : !supervisor && state.status === 'done' && state.activeMs !== null
     ? '作業區段合計 ' + Math.floor(state.activeMs / 60000) + ' 分 ' + Math.floor(state.activeMs / 1000) % 60 + ' 秒（扣除暫停）'
@@ -165,6 +169,18 @@ function draw() {
       reason.append('接續原結案 ',original,' · '+event.reason);
       row.append(reason);
     }
+    if (event.type === 'rework_open'||event.type === 'rework_done') {
+      const info=document.createElement('p');
+      info.textContent=event.reworkQuantity+' '+job.unit;
+      if(event.type==='rework_open') info.append(' · '+event.reason);
+      else{
+        const link=document.createElement('a');
+        link.href='#'+event.reworkEventId;
+        link.textContent=event.reworkEventId;
+        info.append(' · 原返工 ',link);
+      }
+      row.append(info);
+    }
     row.append(audit);
     history.append(row);
   }
@@ -172,15 +188,28 @@ function draw() {
   drawTiming(state.timing);
   const operation = byId('operation');
   operation.replaceChildren();
+  if(state.rework){
+    const hint=document.createElement('p');
+    hint.id='rework-hint';
+    hint.textContent='待返工 '+state.rework.remaining+' '+job.unit+' · '+state.rework.reason;
+    operation.append(hint);
+  }
   if (pending || busy || refreshing || !storageAvailable) return;
   if (supervisor) {
     drawCorrection(operation,events);
-    if (state.shortClose||(['running','paused'].includes(state.status)&&state.quantity>0&&state.quantity<job.quantity)) drawBatchDecision(operation);
+    const working=['running','paused'].includes(state.status)&&state.quantity>0;
+    if(working&&!state.rework)drawRework(operation);
+    if (state.shortClose||(working&&!state.rework&&state.quantity<job.quantity)) drawBatchDecision(operation);
     return;
   }
   if (state.status === 'ready') addButton(operation, 'start');
   if (state.status === 'paused') addButton(operation, 'resume');
   if (state.status !== 'running') return;
+  if(state.rework){
+    drawRework(operation);
+    drawPause(operation);
+    return;
+  }
   if (state.quantity === job.quantity) {
     addButton(operation, 'finish');
     drawPause(operation);
@@ -242,6 +271,41 @@ function drawPause(container) {
   details.append(summary,form);
   container.append(details);
 }
+function drawRework(container) {
+  const action=supervisor?'rework_open':'rework_done';
+  const details=document.createElement('details');
+  details.open=!supervisor||!!reworkDraft.reworkQuantity;
+  const summary=document.createElement('summary');
+  summary.textContent=actions[action];
+  const form=document.createElement('form');
+  form.className='correction';
+  const quantity=document.createElement('input');
+  Object.assign(quantity,{id:'rework-quantity',type:'number',inputMode:'numeric',step:1,min:1,
+    max:supervisor?state.quantity:state.rework.remaining,required:true,value:reworkDraft.reworkQuantity??''});
+  const label=document.createElement('label');
+  label.htmlFor=quantity.id;
+  label.textContent=supervisor?'待返工件數':'本次返工完成件數';
+  form.append(label,quantity);
+  let reason;
+  if(supervisor){
+    reason=document.createElement('textarea');
+    Object.assign(reason,{id:'rework-reason',maxLength:200,rows:2,required:true,value:reworkDraft.reason??''});
+    const reasonLabel=document.createElement('label');
+    reasonLabel.htmlFor=reason.id;
+    reasonLabel.textContent='返工原因';
+    form.append(reasonLabel,reason);
+  }
+  const submit=document.createElement('button');
+  submit.textContent=supervisor?'確認登記返工':'確認返工完成';
+  form.append(submit);
+  form.addEventListener('submit',event=>{
+    event.preventDefault();
+    reworkDraft={reworkQuantity:Number(quantity.value),...(supervisor?{reason:reason.value}:{reworkEventId:state.rework.eventId})};
+    begin(action,0,reworkDraft);
+  });
+  details.append(summary,form);
+  container.append(details);
+}
 function drawBatchDecision(container) {
   const reopening=!!state.shortClose;
   const action=reopening?'reopen':'short_close';
@@ -278,9 +342,11 @@ function drawBatches(batches,current,unit) {
   const planned=batches.reduce((total,row)=>total+row.planned,0);
   const shortfall=batches.reduce((total,row)=>total+(row.shortfall||0),0);
   const partial=batches.filter(row=>row.status==='shortClosed').length;
+  const pendingRework=batches.reduce((total,row)=>total+(row.reworkRemaining||0),0);
   byId('batches').hidden=false;
   byId('batch-total').textContent='全單已回報 '+reported+' / '+planned+' '+unit+' · 已完工 '+done+' / '+batches.length+' 批'+
-    (partial?' · 部分結案 '+partial+' 批 · 結案差額 '+shortfall+' '+unit:'');
+    (partial?' · 部分結案 '+partial+' 批 · 結案差額 '+shortfall+' '+unit:'')+
+    (pendingRework?' · 待返工 '+pendingRework+' '+unit:'');
   nav.replaceChildren();
   for (const batch of batches) {
     const card=document.createElement('a');
@@ -296,6 +362,11 @@ function drawBatches(batches,current,unit) {
       const difference=document.createElement('small');
       difference.textContent='未完成 '+batch.shortfall+' '+unit;
       card.append(difference);
+    }
+    if(batch.reworkRemaining){
+      const rework=document.createElement('small');
+      rework.textContent='待返工 '+batch.reworkRemaining+' '+unit;
+      card.append(rework);
     }
     if(batch.pause){
       const waiting=document.createElement('small');
@@ -455,6 +526,7 @@ async function send() {
       correctionDraft = {};
       if (data.event.type==='pause') pauseDraft=null;
       if (['short_close','reopen'].includes(data.event.type)) batchDecisionDraft='';
+      if (['rework_open','rework_done'].includes(data.event.type)) reworkDraft={};
       state = data.state;
       tell((data.duplicate ? '已找回原回執 · ' : '已記錄 · ') + data.event.eventId);
     } else if (response.status === 401) {

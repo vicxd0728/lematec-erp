@@ -13,8 +13,8 @@ export const pauseReasons = {
 const actors = {operator:'QA-組立人員', supervisor:'QA-主管'};
 const transitions = {
   ready: {start: 'running'},
-  running: {pause: 'paused', report: 'running', finish: 'done',correct:'running',short_close:'shortClosed'},
-  paused: {resume: 'running',correct:'paused',short_close:'shortClosed'},
+  running: {pause: 'paused', report: 'running', finish: 'done',correct:'running',short_close:'shortClosed',rework_open:'running',rework_done:'running'},
+  paused: {resume: 'running',correct:'paused',short_close:'shortClosed',rework_open:'paused'},
   done: {},
   shortClosed: {reopen:'paused'},
 };
@@ -22,6 +22,7 @@ const transitions = {
 function project(events,job) {
   let status = 'ready', quantity = 0, runningSince = null;
   let startEvent = null, finishEvent = null, openSegment = null;
+  let rework = null;
   let activeMs = 0, pausedMs = 0, closedMs = 0, invalidTimeline = false;
   let previousTime = -Infinity;
   const segments = [], delayedEvents = [];
@@ -71,6 +72,19 @@ function project(events,job) {
       openSegment={kind:'pause',time,event,reason:'reopen',note:event.reason};
     }
 
+    if (event.type==='rework_open') {
+      if(rework||!Number.isSafeInteger(event.reworkQuantity)||event.reworkQuantity<=0||event.reworkQuantity>quantity){
+        invalidTimeline=true;
+      } else rework={eventId:event.eventId,required:event.reworkQuantity,remaining:event.reworkQuantity,reason:event.reason};
+    } else if (event.type==='rework_done') {
+      if(!rework||event.reworkEventId!==rework.eventId||!Number.isSafeInteger(event.reworkQuantity)||
+        event.reworkQuantity<=0||event.reworkQuantity>rework.remaining){
+        invalidTimeline=true;
+      } else {
+        rework.remaining-=event.reworkQuantity;
+        if(!rework.remaining)rework=null;
+      }
+    }
     quantity += event.quantityDelta;
     status = event.to;
   }
@@ -95,7 +109,7 @@ function project(events,job) {
   const shortClose = finishEvent?.type==='short_close' ? {
     remaining:finishEvent.remainingQuantity, reason:finishEvent.reason,eventId:finishEvent.eventId,
   } : null;
-  return {job, status, version: events.length, quantity, activeMs:timing.activeMs, runningSince, timing, pause, shortClose, events};
+  return {job, status, version: events.length, quantity, activeMs:timing.activeMs, runningSince, timing, pause, shortClose, rework, events};
 }
 
 function reject(status, message) {
@@ -106,14 +120,15 @@ export function openLedger(events, append, job=jobs.a) {
   function accept(command, now = Date.now(), role = 'operator') {
     if (!command || command.workUnitId !== job.workUnitId) reject(404, '找不到這筆試點工單。');
     const {requestId, expectedVersion, type, occurredAt, quantityDelta: inputDelta,
-      correctsEventId, correctedQuantity,reopensEventId} = command;
+      correctsEventId, correctedQuantity,reopensEventId,reworkQuantity,reworkEventId} = command;
     const reason = typeof command.reason === 'string' ? command.reason.trim() : '';
     const pauseReason = command.pauseReason ?? null;
     const pauseNote = typeof command.pauseNote === 'string' ? command.pauseNote.trim() : '';
     const correction = type === 'correct';
     const partialClose = type === 'short_close';
     const reopen = type === 'reopen';
-    if (!Object.hasOwn(actors,role) || ((correction||partialClose||reopen) ? role !== 'supervisor' : role !== 'operator')) {
+    const openRework=type==='rework_open',finishRework=type==='rework_done';
+    if (!Object.hasOwn(actors,role) || ((correction||partialClose||reopen||openRework) ? role !== 'supervisor' : role !== 'operator')) {
       reject(403, '此測試身分沒有權限執行這個操作。');
     }
     let quantityDelta = inputDelta;
@@ -128,7 +143,9 @@ export function openLedger(events, append, job=jobs.a) {
         ? inputDelta === 0 && prior.correctsEventId === correctsEventId &&
           prior.correctedQuantity === correctedQuantity && prior.reason === reason
         : prior.quantityDelta === inputDelta && (!(partialClose||reopen)||prior.reason===reason) &&
-          (!reopen||prior.reopensEventId===reopensEventId) && (type!=='pause' ||
+          (!reopen||prior.reopensEventId===reopensEventId) &&
+          (!openRework||(prior.reworkQuantity===reworkQuantity&&prior.reason===reason)) &&
+          (!finishRework||(prior.reworkQuantity===reworkQuantity&&prior.reworkEventId===reworkEventId)) && (type!=='pause' ||
           ((prior.pauseReason??null)===pauseReason&&(prior.pauseNote??'')===pauseNote));
       if (prior.expectedVersion !== expectedVersion || prior.type !== type ||
           prior.actor !== actors[role] || prior.occurredAt !== occurredAt || !sameDetails) {
@@ -166,14 +183,35 @@ export function openLedger(events, append, job=jobs.a) {
       if (!quantityDelta || state.quantity + quantityDelta < 0 || state.quantity + quantityDelta > job.quantity) {
         reject(400, '更正後總量須介於 0 與工單數量，且本次數量須有變動。');
       }
+      if (state.rework&&state.quantity+quantityDelta<state.rework.remaining) {
+        reject(409, '更正後回報數量會低於待返工件數，請先核對返工紀錄。');
+      }
       details = {correctsEventId:target.eventId, oldQuantity, correctedQuantity, reason};
     } else if (type === 'report') {
+      if(state.rework) reject(409,'本批有返工待處理，請使用「回報返工完成」。');
       if (quantityDelta <= 0 || quantityDelta > job.quantity - state.quantity) {
         reject(400, '回報數量須為正整數，且不可超過剩餘數量。');
       }
     } else if (quantityDelta !== 0) reject(400, '請使用「回報數量」登記件數。');
     if (type === 'finish' && state.quantity !== job.quantity) {
       reject(400, '請先回報剩餘數量，再登記完工。');
+    }
+    if ((type==='finish'||partialClose)&&state.rework) {
+      reject(409, '本批仍有待返工件數，請先回報返工完成。');
+    }
+    if (openRework) {
+      if(state.rework) reject(409,'本批已有返工待處理，請先完成原返工。');
+      if(!Number.isSafeInteger(reworkQuantity)||reworkQuantity<=0||reworkQuantity>state.quantity||!reason||reason.length>200){
+        reject(400,'請填返工原因與件數。返工件數不得超過本批已回報數量。');
+      }
+      details={reworkQuantity,reason};
+    }
+    if (finishRework) {
+      if(!state.rework||reworkEventId!==state.rework.eventId) reject(409,'原返工紀錄已變更，請重新讀取本批。');
+      if(!Number.isSafeInteger(reworkQuantity)||reworkQuantity<=0||reworkQuantity>state.rework.remaining){
+        reject(400,'返工完成件數須為正整數，且不得超過待返工件數。');
+      }
+      details={reworkQuantity,reworkEventId};
     }
     if (partialClose) {
       if (state.quantity<=0||state.quantity>=job.quantity||!reason||reason.length>200) {

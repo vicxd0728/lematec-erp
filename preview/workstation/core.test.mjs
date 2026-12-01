@@ -130,3 +130,29 @@ test('reopening links to the latest partial close and isolates its elapsed time'
     ['pause','QA-EVT-4','QA-EVT-5'],['work','QA-EVT-5','QA-EVT-7'],
   ]);
 });
+
+test('rework retains the original output, with quantity and closure checks',()=>{
+  const ledger=openLedger([],()=>{});
+  const accept=(c,role='operator')=>ledger.accept(c,since+200000,role);
+  accept(command('start',0,0));
+  const early=accept(command('report',1,10,100)).event;
+  const rework=command('rework_open',2,20,0,{reworkQuantity:8,reason:'檢查試點接合處'});
+  assert.throws(()=>accept(rework),{status:403});
+  assert.throws(()=>accept({...rework,reworkQuantity:101},'supervisor'),{status:400});
+  const original=accept(rework,'supervisor').event;
+  assert.throws(()=>accept(command('finish',3,30)),{status:409});
+  assert.throws(()=>accept(command('short_close',3,30,0,{reason:'試點'}),'supervisor'),{status:409});
+  assert.throws(()=>accept(command('report',3,30,1)),{status:409});
+  const part=command('rework_done',3,40,0,{reworkQuantity:3,reworkEventId:original.eventId});
+  assert.throws(()=>accept({...part,reworkEventId:early.eventId}),{status:409});
+  assert.throws(()=>accept({...part,reworkQuantity:9}),{status:400});
+  const receipt=accept(part).event;
+  assert.deepEqual(accept(part),{event:receipt,duplicate:true});
+  assert.equal(ledger.state().rework.remaining,5);
+  assert.throws(()=>accept(command('correct',4,50,0,{correctsEventId:early.eventId,correctedQuantity:4,reason:'試點'}),'supervisor'),{status:409});
+  accept(command('rework_done',4,60,0,{reworkQuantity:5,reworkEventId:original.eventId}));
+  assert.equal(ledger.state().rework,null);
+  assert.equal(ledger.state().quantity,100);
+  accept(command('finish',5,70));
+  assert.equal(ledger.state().status,'done');
+});
