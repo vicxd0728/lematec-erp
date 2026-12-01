@@ -21,7 +21,7 @@ button.primary{background:var(--accent);color:#08241d;border-color:var(--accent)
 .correction{display:grid;gap:10px;margin:0}.correction label{display:grid;gap:4px}.correction select,.correction textarea{width:100%;min-width:0}.correction textarea{resize:vertical}
 #message{border-radius:8px;padding:10px 12px;background:#172e3c;margin:12px 0;overflow-wrap:anywhere}
 #message[data-tone=warn]{color:var(--warn);border:1px solid #866a3a}#history{list-style:none;padding:0;margin:0}#history li{border-bottom:1px solid var(--line);padding:10px 0}
-#history li:last-child{border-bottom:0}.timing{margin-top:16px}.timing dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin:10px 0}.timing dl div{padding:8px;border:1px solid var(--line);border-radius:8px}
+#history li:last-child{border-bottom:0}#history a{color:var(--accent)}.timing{margin-top:16px}.timing dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin:10px 0}.timing dl div{padding:8px;border:1px solid var(--line);border-radius:8px}
 .timing dd{margin:2px 0 0;font-weight:750}.timing dt{color:var(--dim);font-size:.86rem}.timing ol{padding-left:20px}.timing li{margin:6px 0}.timing a{color:var(--accent)}
 .timing p[data-review]{color:var(--warn)}#history li:target{outline:2px solid var(--accent);outline-offset:3px;border-radius:4px}
 .batch-nav{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
@@ -63,9 +63,9 @@ summary{cursor:pointer;color:var(--dim);padding-top:6px} [hidden]{display:none!i
 <script>
 'use strict';
 const labels = {ready:'待開工', running:'作業中', paused:'已暫停', done:'已完工', shortClosed:'部分結案'};
-const actions = {start:'開工', pause:'暫停', resume:'復工', report:'回報數量', finish:'登記完工', correct:'更正數量', short_close:'部分結案'};
+const actions = {start:'開工', pause:'暫停', resume:'復工', report:'回報數量', finish:'登記完工', correct:'更正數量', short_close:'部分結案',reopen:'重新開啟'};
 const pauseReasons = /*PILOT_PAUSE_REASONS*/{};
-const pauseLabel = code=>pauseReasons[code]||'原因未記錄';
+const pauseLabel = code=>code==='reopen'?'重開後待接手':pauseReasons[code]||'原因未記錄';
 const session = /*PILOT_SESSION*/null;
 const demoPath = window.location.pathname;
 const orderPath = demoPath.split('/').slice(0,3).join('/');
@@ -73,7 +73,7 @@ const supervisor = session?.role === 'supervisor';
 const key = 'lematec-station-pilot-v1-pending' + demoPath + (supervisor ? '-supervisor' : '');
 let correctionDraft = {};
 let pauseDraft = null;
-let shortCloseDraft = '';
+let batchDecisionDraft = '';
 
 const byId = id => document.getElementById(id);
 byId('role-label').textContent = '線上試點 · 模擬' + (supervisor ? '主管' : '組立人員');
@@ -157,6 +157,14 @@ function draw() {
       reason.textContent='結案差額 '+event.remainingQuantity+' '+job.unit+' · '+event.reason;
       row.append(reason);
     }
+    if (event.type === 'reopen') {
+      const reason=document.createElement('p');
+      const original=document.createElement('a');
+      original.href='#'+event.reopensEventId;
+      original.textContent=event.reopensEventId;
+      reason.append('接續原結案 ',original,' · '+event.reason);
+      row.append(reason);
+    }
     row.append(audit);
     history.append(row);
   }
@@ -167,7 +175,7 @@ function draw() {
   if (pending || busy || refreshing || !storageAvailable) return;
   if (supervisor) {
     drawCorrection(operation,events);
-    if (['running','paused'].includes(state.status)&&state.quantity>0&&state.quantity<job.quantity) drawShortClose(operation);
+    if (state.shortClose||(['running','paused'].includes(state.status)&&state.quantity>0&&state.quantity<job.quantity)) drawBatchDecision(operation);
     return;
   }
   if (state.status === 'ready') addButton(operation, 'start');
@@ -234,27 +242,31 @@ function drawPause(container) {
   details.append(summary,form);
   container.append(details);
 }
-function drawShortClose(container) {
+function drawBatchDecision(container) {
+  const reopening=!!state.shortClose;
+  const action=reopening?'reopen':'short_close';
+  const title=actions[action];
   const details=document.createElement('details');
-  details.open=!!shortCloseDraft;
+  details.open=!!batchDecisionDraft;
   const summary=document.createElement('summary');
-  summary.textContent='部分結案';
+  summary.textContent=title;
   const form=document.createElement('form');
   form.className='correction';
   const note=document.createElement('p');
-  note.textContent='保留已回報 '+state.quantity+' '+state.job.unit+'，將剩餘 '+(state.job.quantity-state.quantity)+' '+state.job.unit+' 記為結案差額。';
+  note.textContent=reopening?'接續原結案 '+state.shortClose.eventId+'，剩餘 '+state.shortClose.remaining+' '+state.job.unit+' 交由操作員復工。'
+    :'保留已回報 '+state.quantity+' '+state.job.unit+'，將剩餘 '+(state.job.quantity-state.quantity)+' '+state.job.unit+' 記為結案差額。';
   const label=document.createElement('label');
   const reason=document.createElement('textarea');
-  Object.assign(reason,{id:'short-close-reason',maxLength:200,rows:2,required:true,value:shortCloseDraft});
+  Object.assign(reason,{id:'batch-decision-reason',maxLength:200,rows:2,required:true,value:batchDecisionDraft});
   label.htmlFor=reason.id;
-  label.textContent='部分結案原因';
+  label.textContent=title+'原因';
   const submit=document.createElement('button');
-  submit.textContent='確認部分結案';
+  submit.textContent='確認'+title;
   form.append(note,label,reason,submit);
   form.addEventListener('submit',event=>{
     event.preventDefault();
-    shortCloseDraft=reason.value;
-    begin('short_close',0,{reason:shortCloseDraft});
+    batchDecisionDraft=reason.value;
+    begin(action,0,{reason:batchDecisionDraft,...(reopening?{reopensEventId:state.shortClose.eventId}:{})});
   });
   details.append(summary,form);
   container.append(details);
@@ -336,7 +348,9 @@ function drawTiming(timing) {
     }
   }
   const metrics = append(panel,'dl');
-  for (const [caption,ms] of [['開工至'+endLabel,timing.elapsedMs],['工作站作業',timing.activeMs],['暫停',timing.pausedMs]]) {
+  const measures=[['開工至'+endLabel,timing.elapsedMs],['工作站作業',timing.activeMs],['暫停',timing.pausedMs]];
+  if(timing.segments.some(segment=>segment.kind==='closed'))measures.push(['結案等待',timing.closedMs]);
+  for (const [caption,ms] of measures) {
     const item = append(metrics,'div');
     append(item,'dt',caption);
     append(item,'dd',ms===null?'待完工':duration(ms));
@@ -346,7 +360,8 @@ function drawTiming(timing) {
   append(details,'summary','核對各時段與原事件');
   const list = append(details,'ol');
   for (const segment of timing.segments) {
-    const row = append(list,'li',(segment.kind==='work'?'作業':'暫停（'+pauseLabel(segment.pauseReason)+'）')+' '+duration(segment.durationMs)+' · '+date.format(new Date(segment.startAt))+' → '+date.format(new Date(segment.endAt))+' · ');
+    const label=segment.kind==='work'?'作業':segment.kind==='closed'?'結案等待':'暫停（'+pauseLabel(segment.pauseReason)+'）';
+    const row = append(list,'li',label+' '+duration(segment.durationMs)+' · '+date.format(new Date(segment.startAt))+' → '+date.format(new Date(segment.endAt))+' · ');
     eventLink(row,segment.startEventId);
     row.append(document.createTextNode(' → '));
     eventLink(row,segment.endEventId);
@@ -439,7 +454,7 @@ async function send() {
       pending = null;
       correctionDraft = {};
       if (data.event.type==='pause') pauseDraft=null;
-      if (data.event.type==='short_close') shortCloseDraft='';
+      if (['short_close','reopen'].includes(data.event.type)) batchDecisionDraft='';
       state = data.state;
       tell((data.duplicate ? '已找回原回執 · ' : '已記錄 · ') + data.event.eventId);
     } else if (response.status === 401) {

@@ -100,3 +100,33 @@ test('supervisor can close a partially reported batch without increasing its qua
   assert.equal(state.status,'shortClosed');
   assert.deepEqual([state.timing.activeMs,state.timing.pausedMs,state.timing.elapsedMs],[60000,90000,150000]);
 });
+
+test('reopening links to the latest partial close and isolates its elapsed time',()=>{
+  const ledger=openLedger([],()=>{});
+  const accept=(c,role='operator')=>ledger.accept(c,since+240000,role);
+  accept(command('start',0,0));
+  accept(command('report',1,20,30));
+  const close=accept(command('short_close',2,60,0,{reason:'待確認'}),'supervisor').event;
+  const reopened=command('reopen',3,120,0,{reopensEventId:close.eventId,reason:'主管核准接續'});
+  assert.throws(()=>accept(reopened),{status:403});
+  assert.throws(()=>accept({...reopened,reopensEventId:'QA-EVT-1'},'supervisor'),{status:400});
+  const receipt=accept(reopened,'supervisor').event;
+  assert.deepEqual(accept(reopened,'supervisor'),{event:receipt,duplicate:true});
+  assert.throws(()=>accept({...reopened,reason:'新原因'},'supervisor'),{status:409});
+  assert.equal(ledger.state().status,'paused');
+  assert.equal(ledger.state().quantity,30);
+  assert.equal(ledger.state().shortClose,null);
+  assert.equal(ledger.state().pause.reason,'reopen');
+  assert.equal(ledger.state().timing.finishedAt,null);
+  assert.throws(()=>accept(command('report',4,130,70)),{status:409});
+  accept(command('resume',4,150));
+  accept(command('report',5,180,70));
+  accept(command('finish',6,210));
+  assert.throws(()=>accept(command('reopen',7,220,0,{reopensEventId:close.eventId,reason:'測試'}),'supervisor'),{status:409});
+  const {timing}=ledger.state();
+  assert.deepEqual([timing.activeMs,timing.pausedMs,timing.closedMs,timing.elapsedMs],[120000,30000,60000,210000]);
+  assert.deepEqual(timing.segments.map(s=>[s.kind,s.startEventId,s.endEventId]),[
+    ['work','QA-EVT-1','QA-EVT-3'],['closed','QA-EVT-3','QA-EVT-4'],
+    ['pause','QA-EVT-4','QA-EVT-5'],['work','QA-EVT-5','QA-EVT-7'],
+  ]);
+});

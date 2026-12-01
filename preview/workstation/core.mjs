@@ -16,13 +16,13 @@ const transitions = {
   running: {pause: 'paused', report: 'running', finish: 'done',correct:'running',short_close:'shortClosed'},
   paused: {resume: 'running',correct:'paused',short_close:'shortClosed'},
   done: {},
-  shortClosed: {},
+  shortClosed: {reopen:'paused'},
 };
 
 function project(events,job) {
   let status = 'ready', quantity = 0, runningSince = null;
   let startEvent = null, finishEvent = null, openSegment = null;
-  let activeMs = 0, pausedMs = 0, invalidTimeline = false;
+  let activeMs = 0, pausedMs = 0, closedMs = 0, invalidTimeline = false;
   let previousTime = -Infinity;
   const segments = [], delayedEvents = [];
   for (const event of events) {
@@ -32,7 +32,7 @@ function project(events,job) {
     if (!next || event.workUnitId !== job.workUnitId || event.from !== status || event.to !== next ||
         !Number.isFinite(time) || !Number.isFinite(received) || time < previousTime) invalidTimeline = true;
     previousTime = time;
-    if (['start','pause','resume','finish','short_close'].includes(event.type) &&
+    if (['start','pause','resume','finish','short_close','reopen'].includes(event.type) &&
         (received - time > 300_000 || time - received > 60_000)) delayedEvents.push(event.eventId);
 
     const closing = event.type==='finish'||event.type==='short_close';
@@ -45,7 +45,7 @@ function project(events,job) {
       } else {
         const durationMs = time - openSegment.time;
         segments.push({kind, durationMs, startAt:openSegment.event.occurredAt, endAt:event.occurredAt,
-          ...(kind==='pause'?{pauseReason:openSegment.event.pauseReason??null}:{}),
+          ...(kind==='pause'?{pauseReason:openSegment.reason}:{}),
           startEventId:openSegment.event.eventId, endEventId:event.eventId});
         if (kind === 'work') activeMs += durationMs;
         else pausedMs += durationMs;
@@ -56,26 +56,40 @@ function project(events,job) {
     if (event.type === 'start' || event.type === 'resume') {
       openSegment = {kind:'work',time,event};
       runningSince = time;
-    } else if (event.type === 'pause') openSegment = {kind:'pause',time,event};
+    } else if (event.type === 'pause') {
+      openSegment = {kind:'pause',time,event,reason:event.pauseReason??null,note:event.pauseNote??''};
+    } else if (event.type === 'reopen') {
+      if (finishEvent?.type!=='short_close'||finishEvent.eventId!==event.reopensEventId) {
+        invalidTimeline = true;
+      } else {
+        const durationMs=time-Date.parse(finishEvent.occurredAt);
+        closedMs+=durationMs;
+        segments.push({kind:'closed',durationMs,startAt:finishEvent.occurredAt,endAt:event.occurredAt,
+          startEventId:finishEvent.eventId,endEventId:event.eventId});
+      }
+      finishEvent=null;
+      openSegment={kind:'pause',time,event,reason:'reopen',note:event.reason};
+    }
 
     quantity += event.quantityDelta;
     status = event.to;
   }
   const elapsedMs = startEvent && finishEvent
     ? Date.parse(finishEvent.occurredAt) - Date.parse(startEvent.occurredAt) : null;
-  if (finishEvent && (elapsedMs === null || elapsedMs !== activeMs + pausedMs)) invalidTimeline = true;
+  if (finishEvent && (elapsedMs === null || elapsedMs !== activeMs + pausedMs + closedMs)) invalidTimeline = true;
   const timing = {
     state: invalidTimeline ? 'invalid' : finishEvent ? (delayedEvents.length ? 'review' : 'complete') : 'pending',
     startedAt: startEvent?.occurredAt ?? null,
     finishedAt: !invalidTimeline ? finishEvent?.occurredAt ?? null : null,
     activeMs: invalidTimeline ? null : activeMs,
     pausedMs: invalidTimeline ? null : pausedMs,
+    closedMs: invalidTimeline ? null : closedMs,
     elapsedMs: invalidTimeline ? null : elapsedMs,
     segments: invalidTimeline ? [] : segments,
     delayedEvents,
   };
   const pause = !invalidTimeline&&status==='paused'&&openSegment?.kind==='pause' ? {
-    reason:openSegment.event.pauseReason??null, note:openSegment.event.pauseNote??'',
+    reason:openSegment.reason, note:openSegment.note,
     startedAt:openSegment.event.occurredAt,eventId:openSegment.event.eventId,
   } : null;
   const shortClose = finishEvent?.type==='short_close' ? {
@@ -92,13 +106,14 @@ export function openLedger(events, append, job=jobs.a) {
   function accept(command, now = Date.now(), role = 'operator') {
     if (!command || command.workUnitId !== job.workUnitId) reject(404, '找不到這筆試點工單。');
     const {requestId, expectedVersion, type, occurredAt, quantityDelta: inputDelta,
-      correctsEventId, correctedQuantity} = command;
+      correctsEventId, correctedQuantity,reopensEventId} = command;
     const reason = typeof command.reason === 'string' ? command.reason.trim() : '';
     const pauseReason = command.pauseReason ?? null;
     const pauseNote = typeof command.pauseNote === 'string' ? command.pauseNote.trim() : '';
     const correction = type === 'correct';
     const partialClose = type === 'short_close';
-    if (!Object.hasOwn(actors,role) || ((correction||partialClose) ? role !== 'supervisor' : role !== 'operator')) {
+    const reopen = type === 'reopen';
+    if (!Object.hasOwn(actors,role) || ((correction||partialClose||reopen) ? role !== 'supervisor' : role !== 'operator')) {
       reject(403, '此測試身分沒有權限執行這個操作。');
     }
     let quantityDelta = inputDelta;
@@ -112,7 +127,8 @@ export function openLedger(events, append, job=jobs.a) {
       const sameDetails = correction
         ? inputDelta === 0 && prior.correctsEventId === correctsEventId &&
           prior.correctedQuantity === correctedQuantity && prior.reason === reason
-        : prior.quantityDelta === inputDelta && (!partialClose||prior.reason===reason) && (type!=='pause' ||
+        : prior.quantityDelta === inputDelta && (!(partialClose||reopen)||prior.reason===reason) &&
+          (!reopen||prior.reopensEventId===reopensEventId) && (type!=='pause' ||
           ((prior.pauseReason??null)===pauseReason&&(prior.pauseNote??'')===pauseNote));
       if (prior.expectedVersion !== expectedVersion || prior.type !== type ||
           prior.actor !== actors[role] || prior.occurredAt !== occurredAt || !sameDetails) {
@@ -164,6 +180,12 @@ export function openLedger(events, append, job=jobs.a) {
         reject(400, '部分結案須已有部分回報，並填入原因（最多 200 字）。');
       }
       details={reason,remainingQuantity:job.quantity-state.quantity};
+    }
+    if (reopen) {
+      if (!state.shortClose||reopensEventId!==state.shortClose.eventId||!reason||reason.length>200) {
+        reject(400, '請核對要接續的原結案，並填入重開原因（最多 200 字）。');
+      }
+      details={reason,reopensEventId};
     }
 
     const event = {
