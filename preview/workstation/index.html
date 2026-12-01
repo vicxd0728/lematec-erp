@@ -62,8 +62,8 @@ summary{cursor:pointer;color:var(--dim);padding-top:6px} [hidden]{display:none!i
 </main>
 <script>
 'use strict';
-const labels = {ready:'待開工', running:'作業中', paused:'已暫停', done:'已完工'};
-const actions = {start:'開工', pause:'暫停', resume:'復工', report:'回報數量', finish:'登記完工', correct:'更正數量'};
+const labels = {ready:'待開工', running:'作業中', paused:'已暫停', done:'已完工', shortClosed:'部分結案'};
+const actions = {start:'開工', pause:'暫停', resume:'復工', report:'回報數量', finish:'登記完工', correct:'更正數量', short_close:'部分結案'};
 const pauseReasons = /*PILOT_PAUSE_REASONS*/{};
 const pauseLabel = code=>pauseReasons[code]||'原因未記錄';
 const session = /*PILOT_SESSION*/null;
@@ -73,6 +73,7 @@ const supervisor = session?.role === 'supervisor';
 const key = 'lematec-station-pilot-v1-pending' + demoPath + (supervisor ? '-supervisor' : '');
 let correctionDraft = {};
 let pauseDraft = null;
+let shortCloseDraft = '';
 
 const byId = id => document.getElementById(id);
 byId('role-label').textContent = '線上試點 · 模擬' + (supervisor ? '主管' : '組立人員');
@@ -119,7 +120,8 @@ function draw() {
   byId('count').textContent = state.quantity + ' / ' + job.quantity + ' ' + job.unit;
   byId('progress').max = job.quantity;
   byId('progress').value = state.quantity;
-  byId('time').textContent = !supervisor && state.status === 'done' && state.activeMs !== null
+  byId('time').textContent = state.shortClose ? '未完成 '+state.shortClose.remaining+' '+job.unit+' · '+state.shortClose.reason
+    : !supervisor && state.status === 'done' && state.activeMs !== null
     ? '作業區段合計 ' + Math.floor(state.activeMs / 60000) + ' 分 ' + Math.floor(state.activeMs / 1000) % 60 + ' 秒（扣除暫停）'
     : state.pause ? '暫停中 · '+pauseLabel(state.pause.reason)+' · '+date.format(new Date(state.pause.startedAt))+
       (state.pause.note?' · '+state.pause.note:'') : '';
@@ -150,6 +152,11 @@ function draw() {
       reason.textContent = '暫停原因 · '+pauseLabel(event.pauseReason)+(event.pauseNote?' · '+event.pauseNote:'');
       row.append(reason);
     }
+    if (event.type === 'short_close') {
+      const reason=document.createElement('p');
+      reason.textContent='結案差額 '+event.remainingQuantity+' '+job.unit+' · '+event.reason;
+      row.append(reason);
+    }
     row.append(audit);
     history.append(row);
   }
@@ -160,6 +167,7 @@ function draw() {
   if (pending || busy || refreshing || !storageAvailable) return;
   if (supervisor) {
     drawCorrection(operation,events);
+    if (['running','paused'].includes(state.status)&&state.quantity>0&&state.quantity<job.quantity) drawShortClose(operation);
     return;
   }
   if (state.status === 'ready') addButton(operation, 'start');
@@ -226,13 +234,41 @@ function drawPause(container) {
   details.append(summary,form);
   container.append(details);
 }
+function drawShortClose(container) {
+  const details=document.createElement('details');
+  details.open=!!shortCloseDraft;
+  const summary=document.createElement('summary');
+  summary.textContent='部分結案';
+  const form=document.createElement('form');
+  form.className='correction';
+  const note=document.createElement('p');
+  note.textContent='保留已回報 '+state.quantity+' '+state.job.unit+'，將剩餘 '+(state.job.quantity-state.quantity)+' '+state.job.unit+' 記為結案差額。';
+  const label=document.createElement('label');
+  const reason=document.createElement('textarea');
+  Object.assign(reason,{id:'short-close-reason',maxLength:200,rows:2,required:true,value:shortCloseDraft});
+  label.htmlFor=reason.id;
+  label.textContent='部分結案原因';
+  const submit=document.createElement('button');
+  submit.textContent='確認部分結案';
+  form.append(note,label,reason,submit);
+  form.addEventListener('submit',event=>{
+    event.preventDefault();
+    shortCloseDraft=reason.value;
+    begin('short_close',0,{reason:shortCloseDraft});
+  });
+  details.append(summary,form);
+  container.append(details);
+}
 function drawBatches(batches,current,unit) {
   const nav=byId('batch-links');
   const done=batches.filter(row=>row.status==='done').length;
   const reported=batches.reduce((total,row)=>total+row.quantity,0);
   const planned=batches.reduce((total,row)=>total+row.planned,0);
+  const shortfall=batches.reduce((total,row)=>total+(row.shortfall||0),0);
+  const partial=batches.filter(row=>row.status==='shortClosed').length;
   byId('batches').hidden=false;
-  byId('batch-total').textContent='全單已回報 '+reported+' / '+planned+' '+unit+' · 已完工 '+done+' / '+batches.length+' 批';
+  byId('batch-total').textContent='全單已回報 '+reported+' / '+planned+' '+unit+' · 已完工 '+done+' / '+batches.length+' 批'+
+    (partial?' · 部分結案 '+partial+' 批 · 結案差額 '+shortfall+' '+unit:'');
   nav.replaceChildren();
   for (const batch of batches) {
     const card=document.createElement('a');
@@ -244,6 +280,11 @@ function drawBatches(batches,current,unit) {
     const detail=document.createElement('small');
     detail.textContent=labels[batch.status]+' · '+batch.quantity+' / '+batch.planned+' '+unit;
     card.append(title,detail);
+    if(batch.shortfall){
+      const difference=document.createElement('small');
+      difference.textContent='未完成 '+batch.shortfall+' '+unit;
+      card.append(difference);
+    }
     if(batch.pause){
       const waiting=document.createElement('small');
       waiting.textContent=pauseLabel(batch.pause.reason)+' · '+date.format(new Date(batch.pause.startedAt));
@@ -283,7 +324,8 @@ function drawTiming(timing) {
   }
   const started = date.format(new Date(timing.startedAt));
   const finished = timing.finishedAt ? date.format(new Date(timing.finishedAt)) : '尚未完工';
-  append(panel,'p','開工 '+started+' · 完工 '+finished);
+  const endLabel=state.shortClose?'部分結案':'完工';
+  append(panel,'p','開工 '+started+' · '+endLabel+' '+finished);
   if (!timing.finishedAt) append(panel,'p','工單進行中，下方只計已結束的時段。');
   if (timing.delayedEvents.length) {
     const warning = append(panel,'p','以下事件的裝置時間與收件時間相差較大，需確認後再用於工時分析。');
@@ -294,7 +336,7 @@ function drawTiming(timing) {
     }
   }
   const metrics = append(panel,'dl');
-  for (const [caption,ms] of [['開工至完工',timing.elapsedMs],['工作站作業',timing.activeMs],['暫停',timing.pausedMs]]) {
+  for (const [caption,ms] of [['開工至'+endLabel,timing.elapsedMs],['工作站作業',timing.activeMs],['暫停',timing.pausedMs]]) {
     const item = append(metrics,'div');
     append(item,'dt',caption);
     append(item,'dd',ms===null?'待完工':duration(ms));
@@ -314,8 +356,8 @@ function drawCorrection(container,events) {
   const reports = events.filter(event => event.type === 'report');
   const note = document.createElement('p');
   note.className = 'muted';
-  if (state.status === 'done' || !reports.length) {
-    note.textContent = state.status === 'done' ? '已完工，試點不再接受數量更正。' : '工單有數量回報後可進行更正。';
+  if (['done','shortClosed'].includes(state.status) || !reports.length) {
+    note.textContent = ['done','shortClosed'].includes(state.status) ? '批次已結束，無法更正數量。' : '工單有數量回報後可進行更正。';
     container.append(note);
     return;
   }
@@ -397,6 +439,7 @@ async function send() {
       pending = null;
       correctionDraft = {};
       if (data.event.type==='pause') pauseDraft=null;
+      if (data.event.type==='short_close') shortCloseDraft='';
       state = data.state;
       tell((data.duplicate ? '已找回原回執 · ' : '已記錄 · ') + data.event.eventId);
     } else if (response.status === 401) {

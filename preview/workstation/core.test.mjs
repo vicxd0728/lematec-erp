@@ -75,3 +75,28 @@ test('handoff reasons persist on receipts and ended pause intervals',()=>{
   oldLedger.accept(command('pause',1,20),since+20000);
   assert.equal(oldLedger.state().pause.reason,null);
 });
+
+test('supervisor can close a partially reported batch without increasing its quantity',()=>{
+  const ledger=openLedger([],()=>{},jobs.a);
+  const other=openLedger([],()=>{},jobs.b);
+  const accept=(c,r='operator')=>ledger.accept(c,since+180000,r);
+  accept(command('start',0,0));
+  assert.throws(()=>accept(command('short_close',1,15,0,{reason:'未完成'}),'supervisor'),{status:400});
+  accept(command('report',1,20,30));
+  accept(command('pause',2,60,0,{pauseReason:'materials'}));
+  const close=command('short_close',3,150,0,{reason:'停止後續組立'});
+  assert.throws(()=>accept(close),{status:403});
+  assert.throws(()=>accept({...close,reason:''},'supervisor'),{status:400});
+  const event=accept(close,'supervisor').event;
+  assert.equal(event.remainingQuantity,70);
+  assert.deepEqual(accept(close,'supervisor'),{event,duplicate:true});
+  assert.throws(()=>accept({...close,reason:'不同原因'},'supervisor'),{status:409});
+  assert.throws(()=>accept(command('resume',4,155)),{status:409});
+  assert.throws(()=>accept(command('report',4,155,1)),{status:409});
+  assert.equal(other.state().status,'ready');
+  assert.equal(other.state().quantity,0);
+  const state=ledger.state();
+  assert.equal(state.quantity,30);
+  assert.equal(state.status,'shortClosed');
+  assert.deepEqual([state.timing.activeMs,state.timing.pausedMs,state.timing.elapsedMs],[60000,90000,150000]);
+});

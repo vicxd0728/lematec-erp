@@ -75,9 +75,9 @@ export class PilotStation {
         const {timing,...other}=ledger.state();
         const state=role==='supervisor'?{...other,timing}:{...other,activeMs:timing.state==='complete'?other.activeMs:null};
         state.batches=ledgers.map(([key,ledger])=>{
-          const {job,status,quantity,pause}=ledger.state();
+          const {job,status,quantity,pause,shortClose}=ledger.state();
           return {key,batch:job.batch,planned:job.quantity,status,quantity,
-            pause:pause?{reason:pause.reason,startedAt:pause.startedAt}:null};
+            pause:pause?{reason:pause.reason,startedAt:pause.startedAt}:null,shortfall:shortClose?.remaining??0};
         });
         return json(receipt?{...receipt,state}:state);
       });

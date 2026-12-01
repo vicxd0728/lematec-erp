@@ -13,9 +13,10 @@ export const pauseReasons = {
 const actors = {operator:'QA-組立人員', supervisor:'QA-主管'};
 const transitions = {
   ready: {start: 'running'},
-  running: {pause: 'paused', report: 'running', finish: 'done'},
-  paused: {resume: 'running'},
+  running: {pause: 'paused', report: 'running', finish: 'done',correct:'running',short_close:'shortClosed'},
+  paused: {resume: 'running',correct:'paused',short_close:'shortClosed'},
   done: {},
+  shortClosed: {},
 };
 
 function project(events,job) {
@@ -27,18 +28,18 @@ function project(events,job) {
   for (const event of events) {
     const time = Date.parse(event.occurredAt);
     const received = Date.parse(event.receivedAt);
-    const next = event.type === 'correct' && ['running','paused'].includes(status)
-      ? status : transitions[status]?.[event.type];
+    const next = transitions[status]?.[event.type];
     if (!next || event.workUnitId !== job.workUnitId || event.from !== status || event.to !== next ||
         !Number.isFinite(time) || !Number.isFinite(received) || time < previousTime) invalidTimeline = true;
     previousTime = time;
-    if (['start','pause','resume','finish'].includes(event.type) &&
+    if (['start','pause','resume','finish','short_close'].includes(event.type) &&
         (received - time > 300_000 || time - received > 60_000)) delayedEvents.push(event.eventId);
 
+    const closing = event.type==='finish'||event.type==='short_close';
     if (event.type === 'start') startEvent = event;
-    if (event.type === 'finish') finishEvent = event;
-    if (event.type === 'pause' || event.type === 'resume' || event.type === 'finish') {
-      const kind = event.type === 'resume' ? 'pause' : 'work';
+    if (closing) finishEvent = event;
+    if (event.type === 'pause' || event.type === 'resume' || closing) {
+      const kind = event.type==='resume'||(closing&&status==='paused') ? 'pause' : 'work';
       if (!openSegment || openSegment.kind !== kind || time < openSegment.time) {
         invalidTimeline = true;
       } else {
@@ -62,9 +63,9 @@ function project(events,job) {
   }
   const elapsedMs = startEvent && finishEvent
     ? Date.parse(finishEvent.occurredAt) - Date.parse(startEvent.occurredAt) : null;
-  if (status === 'done' && (elapsedMs === null || elapsedMs !== activeMs + pausedMs)) invalidTimeline = true;
+  if (finishEvent && (elapsedMs === null || elapsedMs !== activeMs + pausedMs)) invalidTimeline = true;
   const timing = {
-    state: invalidTimeline ? 'invalid' : status==='done' ? (delayedEvents.length ? 'review' : 'complete') : 'pending',
+    state: invalidTimeline ? 'invalid' : finishEvent ? (delayedEvents.length ? 'review' : 'complete') : 'pending',
     startedAt: startEvent?.occurredAt ?? null,
     finishedAt: !invalidTimeline ? finishEvent?.occurredAt ?? null : null,
     activeMs: invalidTimeline ? null : activeMs,
@@ -77,7 +78,10 @@ function project(events,job) {
     reason:openSegment.event.pauseReason??null, note:openSegment.event.pauseNote??'',
     startedAt:openSegment.event.occurredAt,eventId:openSegment.event.eventId,
   } : null;
-  return {job, status, version: events.length, quantity, activeMs:timing.activeMs, runningSince, timing, pause, events};
+  const shortClose = finishEvent?.type==='short_close' ? {
+    remaining:finishEvent.remainingQuantity, reason:finishEvent.reason,eventId:finishEvent.eventId,
+  } : null;
+  return {job, status, version: events.length, quantity, activeMs:timing.activeMs, runningSince, timing, pause, shortClose, events};
 }
 
 function reject(status, message) {
@@ -93,7 +97,8 @@ export function openLedger(events, append, job=jobs.a) {
     const pauseReason = command.pauseReason ?? null;
     const pauseNote = typeof command.pauseNote === 'string' ? command.pauseNote.trim() : '';
     const correction = type === 'correct';
-    if (!Object.hasOwn(actors,role) || (correction ? role !== 'supervisor' : role !== 'operator')) {
+    const partialClose = type === 'short_close';
+    if (!Object.hasOwn(actors,role) || ((correction||partialClose) ? role !== 'supervisor' : role !== 'operator')) {
       reject(403, '此測試身分沒有權限執行這個操作。');
     }
     let quantityDelta = inputDelta;
@@ -107,7 +112,7 @@ export function openLedger(events, append, job=jobs.a) {
       const sameDetails = correction
         ? inputDelta === 0 && prior.correctsEventId === correctsEventId &&
           prior.correctedQuantity === correctedQuantity && prior.reason === reason
-        : prior.quantityDelta === inputDelta && (type!=='pause' ||
+        : prior.quantityDelta === inputDelta && (!partialClose||prior.reason===reason) && (type!=='pause' ||
           ((prior.pauseReason??null)===pauseReason&&(prior.pauseNote??'')===pauseNote));
       if (prior.expectedVersion !== expectedVersion || prior.type !== type ||
           prior.actor !== actors[role] || prior.occurredAt !== occurredAt || !sameDetails) {
@@ -118,7 +123,7 @@ export function openLedger(events, append, job=jobs.a) {
     const state = project(events,job);
     if (state.timing.state === 'invalid') reject(409, '工時紀錄順序異常，請先由主管核對原始事件。');
     if (expectedVersion !== state.version) reject(409, '工單已由另一個畫面更新。請核對最新狀態後再操作。');
-    if (correction ? !['running','paused'].includes(state.status) : !Object.hasOwn(transitions[state.status], type)) {
+    if (!Object.hasOwn(transitions[state.status], type)) {
       reject(409, '目前狀態無法執行這個動作。');
     }
     const previous = events.at(-1);
@@ -154,6 +159,12 @@ export function openLedger(events, append, job=jobs.a) {
     if (type === 'finish' && state.quantity !== job.quantity) {
       reject(400, '請先回報剩餘數量，再登記完工。');
     }
+    if (partialClose) {
+      if (state.quantity<=0||state.quantity>=job.quantity||!reason||reason.length>200) {
+        reject(400, '部分結案須已有部分回報，並填入原因（最多 200 字）。');
+      }
+      details={reason,remainingQuantity:job.quantity-state.quantity};
+    }
 
     const event = {
       eventId: (job.batch==='A'?'QA-EVT-':'QA-B-EVT-') + (state.version + 1), requestId, expectedVersion, schemaVersion: 1,
@@ -161,7 +172,7 @@ export function openLedger(events, append, job=jobs.a) {
       workUnitId: job.workUnitId, stationId: job.stationId, actor:actors[role],
       sourceRef: job.orderId + '/' + job.lineId, type, occurredAt,
       receivedAt: new Date(now).toISOString(), quantityDelta,
-      from: state.status, to: correction ? state.status : transitions[state.status][type],
+      from: state.status, to: transitions[state.status][type],
       ...details,
     };
     append(event);
