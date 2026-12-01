@@ -24,6 +24,7 @@ button.primary{background:var(--accent);color:#08241d;border-color:var(--accent)
 #history li:last-child{border-bottom:0}#history a{color:var(--accent)}.timing{margin-top:16px}.timing dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin:10px 0}.timing dl div{padding:8px;border:1px solid var(--line);border-radius:8px}
 .timing dd{margin:2px 0 0;font-weight:750}.timing dt{color:var(--dim);font-size:.86rem}.timing ol{padding-left:20px}.timing li{margin:6px 0}.timing a{color:var(--accent)}
 .timing p[data-review]{color:var(--warn)}#history li:target{outline:2px solid var(--accent);outline-offset:3px;border-radius:4px}
+#rework-report a{color:var(--accent);overflow-wrap:anywhere}#rework-report li{margin:8px 0;overflow-wrap:anywhere}
 .batch-nav{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .batch-card{display:grid;gap:3px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;color:var(--ink);text-decoration:none;min-height:64px}
 .batch-card[aria-current=page]{border-color:var(--accent);color:var(--accent)}.batch-card[href]:hover{background:#1c3543}
@@ -58,6 +59,16 @@ summary{cursor:pointer;color:var(--dim);padding-top:6px} [hidden]{display:none!i
     <ol id="history" aria-label="最新操作優先"></ol>
   </section>
 </div>
+<section id="rework-report" class="panel timing" aria-labelledby="rework-report-title" hidden>
+  <h2 id="rework-report-title">返工總覽</h2>
+  <p id="rework-report-total" aria-live="polite"></p>
+  <p class="muted">全單合計以件次計算，同一件多次返工會分別計入。</p>
+  <ul id="rework-report-batches"></ul>
+  <details id="rework-report-cases">
+    <summary id="rework-report-caption"></summary>
+    <ol id="rework-report-list"></ol>
+  </details>
+</section>
 <section id="timing" class="panel timing" aria-labelledby="timing-title" hidden></section>
 </main>
 <script>
@@ -110,6 +121,7 @@ function draw() {
   }
   if (!state) {
     byId('timing').hidden = true;
+    byId('rework-report').hidden = true;
     byId('batches').hidden = true;
     byId('operation').replaceChildren();
     return;
@@ -186,6 +198,7 @@ function draw() {
   }
 
   drawTiming(state.timing);
+  drawReworkReport(state);
   const operation = byId('operation');
   operation.replaceChildren();
   if(state.rework){
@@ -374,6 +387,49 @@ function drawBatches(batches,current,unit) {
       card.append(waiting);
     }
     nav.append(card);
+  }
+}
+function drawReworkReport({batches,job,reworkReport}) {
+  const panel=byId('rework-report');
+  panel.hidden=!supervisor;
+  if(panel.hidden)return;
+  const totalsText=({registered,completed,remaining})=>'登記 '+registered+' 件次 · 已返工 '+completed+' 件次 · 待返工 '+remaining+' 件次';
+  const reports=batches.map(row=>row.reworkSummary);
+  byId('rework-report-total').textContent=reports.every(Boolean)?'全單 '+totalsText(reports.reduce((sum,row)=>({
+    registered:sum.registered+row.registered,completed:sum.completed+row.completed,remaining:sum.remaining+row.remaining,
+  }),{registered:0,completed:0,remaining:0})):'全單返工數待核對';
+  const summaries=byId('rework-report-batches');
+  summaries.replaceChildren();
+  for(const batch of batches){
+    const row=document.createElement('li');
+    row.textContent='批次 '+batch.batch+' · '+(batch.reworkSummary?totalsText(batch.reworkSummary):'返工紀錄待核對');
+    summaries.append(row);
+  }
+  byId('rework-report-caption').textContent='批次 '+job.batch+' 返工紀錄';
+  const cases=byId('rework-report-list');
+  cases.replaceChildren();
+  if(!reworkReport?.cases.length){
+    const row=document.createElement('li');
+    row.textContent=reworkReport?'本批尚無返工紀錄。':'本批返工紀錄待核對。';
+    cases.append(row);
+    return;
+  }
+  const link=(id,label)=>{
+    const anchor=document.createElement('a');
+    anchor.href='#'+id;
+    anchor.textContent=label;
+    return anchor;
+  };
+  for(const item of [...reworkReport.cases].reverse()){
+    const row=document.createElement('li');
+    const result=document.createElement('strong');
+    result.textContent=(item.remaining?'處理中':'已完成')+' · 返工 '+(item.required-item.remaining)+' / '+item.required+' '+job.unit;
+    const note=document.createElement('p');
+    note.textContent=item.reason+' · 登記 '+date.format(new Date(item.openedAt))+
+      (item.completedAt?' · 完成 '+date.format(new Date(item.completedAt)):'');
+    row.append(result,note,link(item.eventId,'查看登記 '+item.eventId));
+    for(const receipt of item.completionEvents)row.append(' · ',link(receipt.eventId,'查看回報 '+receipt.quantity+' '+job.unit));
+    cases.append(row);
   }
 }
 function drawTiming(timing) {

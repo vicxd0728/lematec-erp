@@ -72,13 +72,16 @@ export class PilotStation {
         });
         const ledger=ledgers.find(([key])=>key===batch)[1];
         const receipt=isWrite?ledger.accept(command,Date.now(),role):null;
-        const {timing,...other}=ledger.state();
-        const state=role==='supervisor'?{...other,timing}:{...other,activeMs:timing.state==='complete'?other.activeMs:null};
+        const current=ledger.state();
+        const {timing,reworkReport,...other}=current;
+        const supervisor=role==='supervisor';
+        const state=supervisor?{...other,timing,reworkReport}:{...other,activeMs:timing.state==='complete'?other.activeMs:null};
         state.batches=ledgers.map(([key,ledger])=>{
-          const {job,status,quantity,pause,shortClose,rework}=ledger.state();
+          const {job,status,quantity,pause,shortClose,rework,reworkReport}=key===batch?current:ledger.state();
+          const report=reworkReport?{registered:reworkReport.registered,completed:reworkReport.completed,remaining:reworkReport.remaining}:null;
           return {key,batch:job.batch,planned:job.quantity,status,quantity,
             pause:pause?{reason:pause.reason,startedAt:pause.startedAt}:null,shortfall:shortClose?.remaining??0,
-            reworkRemaining:rework?.remaining??0};
+            reworkRemaining:rework?.remaining??0,...(supervisor?{reworkSummary:report}:{})};
         });
         return json(receipt?{...receipt,state}:state);
       });

@@ -25,7 +25,7 @@ function project(events,job) {
   let rework = null;
   let activeMs = 0, pausedMs = 0, closedMs = 0, invalidTimeline = false;
   let previousTime = -Infinity;
-  const segments = [], delayedEvents = [];
+  const segments = [], delayedEvents = [], reworkCases = [];
   for (const event of events) {
     const time = Date.parse(event.occurredAt);
     const received = Date.parse(event.receivedAt);
@@ -75,14 +75,22 @@ function project(events,job) {
     if (event.type==='rework_open') {
       if(rework||!Number.isSafeInteger(event.reworkQuantity)||event.reworkQuantity<=0||event.reworkQuantity>quantity){
         invalidTimeline=true;
-      } else rework={eventId:event.eventId,required:event.reworkQuantity,remaining:event.reworkQuantity,reason:event.reason};
+      } else {
+        rework={eventId:event.eventId,required:event.reworkQuantity,remaining:event.reworkQuantity,reason:event.reason,
+          openedAt:event.occurredAt,completedAt:null,completionEvents:[]};
+        reworkCases.push(rework);
+      }
     } else if (event.type==='rework_done') {
       if(!rework||event.reworkEventId!==rework.eventId||!Number.isSafeInteger(event.reworkQuantity)||
         event.reworkQuantity<=0||event.reworkQuantity>rework.remaining){
         invalidTimeline=true;
       } else {
         rework.remaining-=event.reworkQuantity;
-        if(!rework.remaining)rework=null;
+        rework.completionEvents.push({eventId:event.eventId,quantity:event.reworkQuantity});
+        if(!rework.remaining){
+          rework.completedAt=event.occurredAt;
+          rework=null;
+        }
       }
     }
     quantity += event.quantityDelta;
@@ -109,7 +117,15 @@ function project(events,job) {
   const shortClose = finishEvent?.type==='short_close' ? {
     remaining:finishEvent.remainingQuantity, reason:finishEvent.reason,eventId:finishEvent.eventId,
   } : null;
-  return {job, status, version: events.length, quantity, activeMs:timing.activeMs, runningSince, timing, pause, shortClose, rework, events};
+  const reworkReport=invalidTimeline?null:reworkCases.reduce((report,item)=>{
+    report.registered+=item.required;
+    report.completed+=item.required-item.remaining;
+    report.remaining+=item.remaining;
+    return report;
+  },{registered:0,completed:0,remaining:0,cases:reworkCases});
+  const activeRework=rework?{eventId:rework.eventId,required:rework.required,remaining:rework.remaining,reason:rework.reason}:null;
+  return {job, status, version: events.length, quantity, activeMs:timing.activeMs, runningSince, timing, pause, shortClose,
+    rework:activeRework,reworkReport,events};
 }
 
 function reject(status, message) {
