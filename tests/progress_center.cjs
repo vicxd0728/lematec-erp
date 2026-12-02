@@ -688,7 +688,7 @@ function planSetup(role='manager'){
   Object.assign(ctx,{ROLE:role,DB:{schedule:planDb},_notionCacheEpoch:0,CURRENT_TAB:'schedule',
     isAdminRole:()=>['vic','manager'].includes(ctx.ROLE),isViewOnly:()=>['viewer','ai'].includes(ctx.ROLE),
     getTitle:(p,k)=>p?.[k]?.title?.[0]?.text?.content||'',getRichText:(p,k)=>p?.[k]?.rich_text?.[0]?.text?.content||'',
-    document:{getElementById:()=>host},openSharedModal:()=>{},closeModal:()=>{},
+    document:{getElementById:()=>host},openSharedModal:()=>{},isModalOpen:()=>true,closeModal:()=>{},
     showToast:(message)=>messages.push(message),notionAPI:async()=>page,
   });
   vm.runInContext(html.slice(planModuleStart,planModuleEnd),ctx);
@@ -740,7 +740,9 @@ test('editing exposes all planning fields and leaves unchanged status and timest
   assert.equal(write.scope,'production_schedule');
   assert.equal(write.properties['開始日期'],undefined);
   assert.equal(write.properties['狀態'],undefined);
-  assert.equal(write.properties['關聯訂單號'].rich_text[0].text.content,planOrderId);
+  assert.equal(write.properties['關聯訂單號'],undefined);
+  await ctx.saveSchedule(planId,planForm({orderId:''}));
+  assert.equal(write.properties['關聯訂單號'].rich_text.length,0);
   await ctx.saveSchedule(planId,planForm({end:''}));
   assert.equal(write.properties['結束日期'].date,null);
 });
@@ -811,4 +813,85 @@ test('Notion response loss and ambiguous server errors never replay a schedule m
     assert.equal(result.code,'schedule_write_unknown');
   }
   assert.equal(calls,2);
+});
+test('a schedule save starts a fresh read and a late pre-save read cannot overwrite the saved row',async()=>{
+  const {ctx,page,messages}=planSetup();
+  let endFirst;
+  const first=new Promise(resolve=>{endFirst=resolve;});
+  const updated={...page,last_edited_time:'2026-10-02T00:00:01Z',
+    properties:{...page.properties,'負責人':{rich_text:[{text:{content:'甲班'}}]}}};
+  let reads=0;
+  ctx.readProductionQueuePages=async()=>++reads===1?first:[updated];
+  ctx.notionAPI=async(method)=>method==='GET'?page:updated;
+  const originalRead=ctx.loadSchedule();
+  const save=ctx.saveSchedule(planId,planForm());
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(reads,2);
+  endFirst([page]);
+  await Promise.all([originalRead,save]);
+  assert.match(ctx.renderSchedule(),/甲班/);
+  assert(messages.some(message=>message==='排程已儲存'));
+});
+
+test('editing one field omits untouched multi-part text and preserves the existing order UUID spelling',async()=>{
+  const {ctx,page}=planSetup();
+  const compactId=planOrderId.replaceAll('-','');
+  page.properties['關聯訂單號']={rich_text:[{text:{content:compactId}}]};
+  page.properties['備註']={rich_text:[{text:{content:'第一段'}},{text:{content:'第二段'}}]};
+  vm.runInContext('schedules=[parseSchedulePage(page)];',ctx);
+  let patch;
+  ctx.notionAPI=async(method,_endpoint,body)=>{
+    if(method==='GET')return page;
+    patch=body.properties;
+    return page;
+  };
+  ctx.loadSchedule=async()=>true;
+  await ctx.saveSchedule(planId,planForm({person:'甲班',priority:'',note:'第一段'}));
+  assert.deepEqual(Object.keys(patch),['負責人']);
+});
+test('a save of unchanged scheduling fields does not call Notion',async()=>{
+  const {ctx,page}=planSetup();
+  page.properties['排程名稱'].title[0].text.content=' 合成組立 ';
+  vm.runInContext('schedules=[parseSchedulePage(page)];',ctx);
+  let requests=0;
+  ctx.notionAPI=async()=>{requests++;};
+  const form=planForm({person:'',priority:'',note:''});
+  await ctx.saveSchedule(planId,form);
+  assert.equal(requests,0);
+  assert.match(form.feedback.textContent,/沒有變更/);
+});
+
+test('a closed or replaced form still reports unconfirmed writes to the active session',async()=>{
+  for(const disconnected of [false,true]){
+    const {ctx,messages}=planSetup();
+    let isOpen=true,reply;
+    ctx.isModalOpen=()=>isOpen;
+    ctx.notionAPI=()=>new Promise(resolve=>{reply=resolve;});
+    const form=planForm();
+    const save=ctx.saveSchedule('',form);
+    isOpen=false;
+    if(disconnected)form.isConnected=false;
+    reply({object:'error',code:'schedule_write_unknown'});
+    await save;
+    assert(messages.some(text=>/結果尚未確認/.test(text)));
+  }
+});
+
+test('superseded schedule pagination stops before dispatching the next read',async()=>{
+  const {ctx,page}=planSetup();
+  let resolveOldPage;
+  const oldPage=new Promise(resolve=>{resolveOldPage=resolve;});
+  const requests=[];
+  ctx.orderTimelineNotion=async(_method,_endpoint,body)=>{
+    requests.push(body.start_cursor||'first');
+    if(requests.length===1)return oldPage;
+    return {results:[page],has_more:false};
+  };
+  const oldRead=ctx.loadSchedule();
+  const newRead=ctx.loadSchedule({afterSave:true});
+  assert.equal(await newRead,true);
+  resolveOldPage({results:[page],has_more:true,next_cursor:'old-cursor'});
+  assert.equal(await oldRead,false);
+  assert.deepEqual(requests,['first','first']);
+  assert.match(ctx.renderSchedule(),/合成組立/);
 });

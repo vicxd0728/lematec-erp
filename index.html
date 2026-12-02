@@ -13642,7 +13642,7 @@ let productionQueue=null;
 function canViewProductionQueue(){
   return !!TOKEN&&['vic','manager'].includes(ROLE);
 }
-async function readProductionQueuePages(db,filter,maxPages=10){
+async function readProductionQueuePages(db,filter,maxPages=10,stillCurrent=()=>true){
   const rows=[];
   const seen=new Set();
   let cursor;
@@ -13650,6 +13650,7 @@ async function readProductionQueuePages(db,filter,maxPages=10){
     const data=await orderTimelineNotion('POST',`databases/${db}/query`,{
       ...(filter?{filter}:{}),page_size:100,...(cursor?{start_cursor:cursor}:{})
     });
+    if(!stillCurrent())throw Error('資料讀取已由新請求取代');
     if(!Array.isArray(data.results))throw Error('資料格式異常');
     rows.push(...data.results);
     if(!data.has_more)return rows;
@@ -14432,25 +14433,26 @@ function parseSchedulePage(page){
 function renderCurrentSchedule(){
   if(CURRENT_TAB==='schedule'&&progressCenterView==='legacy')renderTab('schedule');
 }
-async function loadSchedule(){
+async function loadSchedule({afterSave=false}={}){
   if(!TOKEN)return false;
   if(!scheduleIsCurrentSession()){
     scheduleOwner={token:TOKEN,role:ROLE};
     schedules=[];scheduleReadAt='';scheduleLoadError='';resetScheduleFilters(false);
   }
-  if(scheduleRequest?.owner===scheduleOwner)return scheduleRequest.promise;
+  if(!afterSave&&scheduleRequest?.owner===scheduleOwner)return scheduleRequest.promise;
   const request={owner:scheduleOwner};
   scheduleRequest=request;
+  const stillCurrent=()=>scheduleRequest===request&&scheduleIsCurrentSession();
   request.promise=(async()=>{
     try{
-      const pages=await readProductionQueuePages(DB.schedule,null,Infinity);
-      if(scheduleRequest!==request||!scheduleIsCurrentSession())return false;
+      const pages=await readProductionQueuePages(DB.schedule,null,Infinity,stillCurrent);
+      if(!stillCurrent())return false;
       schedules=pages.filter(page=>!page.archived&&!page.in_trash).map(parseSchedulePage);
       scheduleReadAt=new Date().toISOString();
       scheduleLoadError='';
       return true;
     }catch(error){
-      if(scheduleRequest===request&&scheduleIsCurrentSession())scheduleLoadError=error?.message||'排程來源暫時無法讀取';
+      if(stillCurrent())scheduleLoadError=error?.message||'排程來源暫時無法讀取';
       return false;
     }finally{
       if(scheduleRequest===request)scheduleRequest=null;
@@ -14662,7 +14664,10 @@ async function saveSchedule(id,form){
   const start=fields.start.value,end=fields.end.value;
   const message=(text,warning=true)=>{
     const feedback=form.querySelector('[data-schedule-feedback]');
-    if(!form.isConnected||!feedback)return;
+    if(!form.isConnected||!isModalOpen()||!feedback){
+      if(warning)showToast(text,'warn');
+      return;
+    }
     feedback.hidden=false;feedback.textContent=text;
     feedback.setAttribute('role',warning?'alert':'status');
   };
@@ -14674,12 +14679,26 @@ async function saveSchedule(id,form){
   }
   const rich=value=>({rich_text:value?[{text:{content:value}}]:[]});
   const pick=value=>({select:value?{name:value}:null});
-  const properties={'排程名稱':{title:[{text:{content:name}}]},'類型':pick(fields.kind.value),'優先級':pick(fields.priority.value),
-    '負責人':rich(fields.person.value.trim()),'關聯訂單號':rich(fields.orderId.value||fields.legacyOrder?.value.trim()||''),
-    '備註':rich(fields.note.value.trim())};
-  if(!original||fields.status.value!==original.status)properties['狀態']=pick(fields.status.value);
-  if(!original||start!==(progressDueDay(original.startDate)||''))properties['開始日期']={date:start?{start}:null};
-  if(!original||end!==(progressDueDay(original.endDate)||''))properties['結束日期']={date:end?{start:end}:null};
+  const date=value=>({date:value?{start:value}:null});
+  const orderRef=fields.orderId.value||fields.legacyOrder?.value.trim()||'';
+  const matchingOrderId=schedulePageId(orderRef);
+  const existingRef=matchingOrderId&&matchingOrderId===schedulePageId(original?.orderRef)?orderRef:original?.orderRef;
+  const properties={};
+  const fieldsToSave=[
+    ['排程名稱',name,original?.name.trim(),value=>({title:[{text:{content:value}}]})],
+    ['類型',fields.kind.value,original?.type,pick],
+    ['優先級',fields.priority.value,original?.priority,pick],
+    ['負責人',fields.person.value.trim(),original?.person,rich],
+    ['關聯訂單號',orderRef,existingRef,rich],
+    ['備註',fields.note.value.trim(),original?.note,rich],
+    ['狀態',fields.status.value,original?.status,pick],
+    ['開始日期',start,progressDueDay(original?.startDate)||'',date],
+    ['結束日期',end,progressDueDay(original?.endDate)||'',date],
+  ];
+  for(const [key,value,previous,encode] of fieldsToSave){
+    if(!original||value!==previous)properties[key]=encode(value);
+  }
+  if(!Object.keys(properties).length){message('排程沒有變更。',false);return;}
 
   scheduleSaving=true;
   const button=form.querySelector('button[type="submit"]');
@@ -14715,13 +14734,15 @@ async function saveSchedule(id,form){
     }
     const saved=parseSchedulePage(result);
     if(scheduleIsCurrentSession())schedules=[...schedules.filter(row=>row.id!==saved.id),saved];
-    if(form.isConnected)closeModal();
-    const updated=await loadSchedule();
+    if(form.isConnected&&isModalOpen())closeModal();
+    // A read started before the write may hold an older snapshot.
+    const updated=await loadSchedule({afterSave:true});
     if(owner.token!==TOKEN||owner.role!==ROLE)return;
     renderCurrentSchedule();
     showToast(updated?'排程已儲存':'排程已儲存，但清單更新失敗，請重新整理',updated?'ok':'warn');
     if(CURRENT_TAB==='schedule'&&progressCenterView==='productionQueue')loadProductionQueue();
   }catch{
+    if(owner.token!==TOKEN||owner.role!==ROLE)return;
     if(sent){
       form.dataset.submitUnknown='true';
       message('排程儲存結果尚未確認。關閉本視窗並重新整理排程清單，核對是否已儲存。');
