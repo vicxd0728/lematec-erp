@@ -1936,6 +1936,45 @@ html[data-theme="warm"] #themePanel{
   .btn,.btn-sm,.btn-xs,.filter-chip,.module-tab,.qc-tab{min-height:44px!important}
   input,select,textarea{font-size:16px!important}
 }
+.production-plan{display:grid;gap:12px;min-width:0}
+.production-plan .module-brief{margin:0}
+.production-plan-source{margin:0;color:var(--text2);font-size:.8rem;line-height:1.55}
+.production-plan-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.production-plan-kpi{padding:12px;text-align:left;color:var(--text);cursor:pointer}
+.production-plan-kpi[aria-pressed=true]{border-color:var(--blue)}
+.production-plan-kpi span{display:block;font-size:.78rem;color:var(--text2)}
+.production-plan-kpi strong{display:block;margin-top:3px;font-size:1.35rem}
+.production-plan-filters,.production-plan-form{display:grid;gap:10px;align-items:end}
+.production-plan-filters{grid-template-columns:minmax(180px,2fr) repeat(3,minmax(100px,1fr)) auto;padding:12px}
+.production-plan-form{grid-template-columns:repeat(2,minmax(0,1fr));margin-top:12px}
+.production-plan-full{grid-column:1/-1}
+.production-plan-filters label,.production-plan-form label{display:grid;gap:5px;min-width:0;color:var(--text2);font-size:.82rem}
+.production-plan-filters .inp,.production-plan-form .inp{width:100%;min-width:0}
+.production-plan-actions,.production-plan-list-head,.production-plan-month-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.production-plan-list-head,.production-plan-month-head{justify-content:space-between}
+.production-plan-list-head>span,.production-plan-month p{color:var(--text2);font-size:.8rem}
+.production-plan-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.production-plan-card{padding:14px;min-width:0;display:grid;gap:10px;align-content:start;overflow-wrap:anywhere}
+.production-plan-card-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.production-plan-card h3{margin:0;font-size:1rem;line-height:1.35}
+.production-plan-card h3+p{margin:4px 0 0;color:var(--text2);font-size:.82rem}
+.production-plan-state{display:flex;align-items:center;gap:5px;flex-wrap:wrap;font-size:.76rem;color:var(--text2)}
+.production-plan-late{color:var(--red)}
+.production-plan-fields{margin:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.production-plan-fields dt{color:var(--text2);font-size:.72rem}
+.production-plan-fields dd{margin:4px 0 0;font-size:.85rem;line-height:1.5}
+.production-plan-note{border-top:1px solid var(--border);padding-top:8px;color:var(--text2);font-size:.82rem}
+.production-plan-note p{margin-bottom:0;white-space:pre-wrap}
+.production-plan-month{padding:12px}
+.production-plan-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;margin-top:8px}
+.production-plan-weekday{text-align:center;color:var(--text2);font-size:.76rem}
+.production-plan-day{min-height:42px;padding:3px;display:flex;align-items:center;justify-content:space-evenly;gap:2px;border:1px solid var(--border);border-radius:6px;background:var(--bg2);color:var(--text);cursor:pointer}
+.production-plan-day b{padding:1px 3px;border-radius:5px;background:var(--bg3);color:var(--cyan2);font-size:.72rem}
+.production-plan-day[aria-pressed=true]{border-color:var(--blue);background:var(--bg3)}
+.production-plan-day[aria-current=date]>span{font-weight:800;color:var(--cyan2)}
+.production-plan-form [data-schedule-feedback]{margin:0}
+@media(max-width:1050px){.production-plan-filters{grid-template-columns:repeat(2,minmax(0,1fr))}.production-plan-filters label:first-child{grid-column:1/-1}}
+@media(max-width:680px){.production-plan-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.production-plan-list{grid-template-columns:1fr}.production-plan-filters select,.production-plan-form .inp,.production-plan-actions .btn{min-height:42px}.production-plan-day{min-height:44px;flex-direction:column;justify-content:center}}
 .order-deadline-workbench{max-width:1200px;margin:0 auto}
 .order-deadline-setting,.order-deadline-toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px}
 .order-deadline-setting{padding:12px;background:var(--bg3);border:1px solid var(--border);border-radius:10px}
@@ -6356,32 +6395,6 @@ async function deleteAnnounce(id){
   }catch(e){showToast('❌ '+e.message,'err');}
 }
 
-async function saveSchedule(id){
-  const name=(document.getElementById('sc_name')?.value||'').trim();
-  const start=document.getElementById('sc_start')?.value||'';
-  const end=document.getElementById('sc_end')?.value||'';
-  const note=(document.getElementById('sc_note')?.value||'').trim();
-  if(!name){showToast('請填寫排程名稱','warn');return;}
-  if(start&&end&&end<start){showToast('排程結束日期不能早於開始日期','warn');return;}
-  showToast('排程儲存中...','warn');
-  const props={
-    '排程名稱':{title:[{text:{content:name}}]},
-    '備註':{rich_text:[{text:{content:note}}]},
-  };
-  if(!id)props['狀態']={select:{name:'待開始'}};
-  if(start) props['開始日期']={date:{start}};
-  if(end) props['結束日期']={date:{start:end}};
-  try{
-    if(id) await updatePage(id,props);
-    else await createPage(DB.schedule,props);
-    closeModal();
-    try{
-      await loadSchedule(); renderTab('schedule');
-      showToast('✅ 排程已儲存','ok');
-    }catch(refreshError){showToast('⚠️ 排程已儲存，但清單更新失敗，請重新整理','warn');}
-  }catch(e){showToast('❌ '+e.message,'err');}
-}
-
 function openModal(type,data){
   if(!type){openSharedModal();return;}
   if(isViewOnly()&&type!=='help'&&!(ROLE==='ai'&&(type==='newNote'||type==='editNote'))){
@@ -6837,19 +6850,8 @@ function openModal(type,data){
 
   // ── 排程新增/編輯 ──
   if(type==='newSchedule'||type==='editSchedule'){
-    const d=data||{};
-    mi.innerHTML=`<h3>${d.id?'✏️ 編輯排程':'＋ 新增排程'}</h3>
-    <div style="margin-bottom:10px"><label style="font-size:0.625rem;color:var(--text2);display:block;margin-bottom:4px">排程名稱 *</label><input class="inp" id="sc_name" value="${escapeHtml(d.name||'')}" placeholder="排程名稱"></div>
-    <div style="display:flex;gap:8px;margin-bottom:10px">
-      <div style="flex:1"><label style="font-size:0.625rem;color:var(--text2);display:block;margin-bottom:4px">開始日期</label><input class="inp" type="date" id="sc_start" value="${escapeHtml(d.startDate||d.start||'')}"></div>
-      <div style="flex:1"><label style="font-size:0.625rem;color:var(--text2);display:block;margin-bottom:4px">結束日期</label><input class="inp" type="date" id="sc_end" value="${escapeHtml(d.endDate||d.end||'')}"></div>
-    </div>
-    <div style="margin-bottom:12px"><label style="font-size:0.625rem;color:var(--text2);display:block;margin-bottom:4px">備註</label><input class="inp" id="sc_note" value="${escapeHtml(d.note||'')}" placeholder="備註"></div>
-    <div class="form-actions">
-      <button class="btn btn-ghost" onclick="closeModal()">取消</button>
-      <button class="btn btn-blue" onclick="saveSchedule('${d.id||''}')">${d.id?'💾 更新':'＋ 新增'}</button>
-    </div>`;
-    openModal(); return;
+    if(scheduleCanEdit())openScheduleForm(data||{});
+    return;
   }
 
   if(!document.getElementById('modalBg').classList.contains('open')){
@@ -6885,17 +6887,22 @@ function notionRetryDelay(attempt){
 }
 async function notionProxyRequest(payload,actionLabel='Notion API'){
   let lastData=null,lastText='';
+  const scheduleScope=payload.scope==='production_schedule';
+  const scheduleWrite=scheduleScope&&isMutatingNotionCall(payload.method,payload.endpoint);
+  const uncertainSchedule=()=>({object:'error',status:0,code:'schedule_write_unknown',message:'排程儲存結果尚未確認。請先重新核對排程資料，避免重送。'});
   for(let attempt=0;attempt<=NOTION_MAX_RETRIES;attempt++){
     await waitNotionTurn();
     let res,text,data;
     try{
-      res=await fetch(PROXY,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+      res=await fetch(PROXY,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),
+        ...(scheduleScope?{signal:AbortSignal.timeout(12000)}:{})});
       text=await res.text();
       lastText=text;
       try{data=JSON.parse(text);}catch{data={object:'error',status:res.status,code:'parse_error',message:'解析失敗: '+text.slice(0,100)};}
       lastData=data;
     }catch(e){
       lastData={object:'error',status:0,code:'network_error',message:e.message||String(e)};
+      if(scheduleWrite)return uncertainSchedule();
       // Creating a C-order page has no request idempotency key. A lost response
       // may mean the page already exists; never replay this POST blindly.
       if(String(payload?.method||'').toUpperCase()==='POST'&&payload?.endpoint==='pages'&&
@@ -6908,6 +6915,7 @@ async function notionProxyRequest(payload,actionLabel='Notion API'){
       }
       return lastData;
     }
+    if(scheduleWrite&&(res.status>=500||data?.code==='parse_error'))return uncertainSchedule();
     if(isNotionRateLimit(res,data)&&attempt<NOTION_MAX_RETRIES){
       const wait=notionRetryDelay(attempt);
       if(attempt===0) showToast(`⏳ Notion 忙碌，正在自動重試 ${actionLabel}...`,'warn',6000);
@@ -13484,7 +13492,6 @@ let progressCenterFilter='all';
 let progressCenterSearch='';
 let progressCenterSearchDraft='';
 let progressOrderVisibleLimit=40;
-let legacyScheduleLoaded=false;
 const PROGRESS_ORDER_STAGES=['待排程','生產中','待檢驗','品檢異常','待出貨'];
 const PROGRESS_DUE_BUCKETS=[
   ['overdue','已逾期','var(--red)'],
@@ -13500,13 +13507,8 @@ function setProgressCenterView(view){
   if(view==='productionQueue'&&!canViewProductionQueue())return;
   if(view==='supply')supplyOrderContext='';
   progressCenterView=view;
-  if(view==='legacy'&&!legacyScheduleLoaded){
-    const host=document.getElementById('mainContent');
-    if(host)host.innerHTML='<div class="loading-row"><div class="spin"></div>載入原生產排程...</div>';
-    loadSchedule().then(()=>{
-      legacyScheduleLoaded=true;
-      if(CURRENT_TAB==='schedule'&&progressCenterView==='legacy')renderTab('schedule');
-    });
+  if(view==='legacy'&&(!scheduleIsCurrentSession()||!scheduleReadAt)){
+    refreshProductionSchedule();
     return;
   }
   if(CURRENT_TAB==='schedule')renderTab('schedule');
@@ -13626,12 +13628,12 @@ function renderProgressOrderCharts(summary){
 }
 
 function renderProgressCenter(){
-  const tabs=[['orders','📋 訂單進度'],['supply','🔗 供應鏈追蹤'],['legacy','📅 原生產排程']];
+  const tabs=[['orders','📋 訂單進度'],['supply','🔗 供應鏈追蹤'],['legacy','📅 生產排程']];
   if(canViewProductionQueue())tabs.push(['productionQueue','待安排生產']);
   const nav=`<div style="display:flex;gap:6px;flex-wrap:wrap;margin:0 0 16px" role="tablist" aria-label="進度中心檢視">${tabs.map(([key,label])=>`<button type="button" class="btn ${progressCenterView===key?'btn-blue':'btn-ghost'} btn-sm" role="tab" aria-selected="${progressCenterView===key}" onclick="setProgressCenterView('${key}')">${label}</button>`).join('')}</div>`;
   const intro=`<div class="info-warn" style="margin-bottom:14px;background:rgba(45,212,191,.07);border-color:rgba(45,212,191,.22);color:var(--text)"><b>進度中心</b>：訂單狀態來自現有訂單；外包流轉與庫存出入是不同紀錄，不能用「加工完成」取代品檢或入庫。</div>`;
   if(progressCenterView==='productionQueue'&&canViewProductionQueue())return intro+nav+renderProductionQueue();
-  if(progressCenterView==='legacy')return intro+nav+renderSchedule();
+  if(progressCenterView==='legacy')return nav+renderSchedule();
   if(progressCenterView==='supply')return intro+nav+renderSupplyChainFoundation();
   return intro+nav+renderProgressOrders();
 }
@@ -13640,13 +13642,13 @@ let productionQueue=null;
 function canViewProductionQueue(){
   return !!TOKEN&&['vic','manager'].includes(ROLE);
 }
-async function readProductionQueuePages(db,filter){
+async function readProductionQueuePages(db,filter,maxPages=10){
   const rows=[];
   const seen=new Set();
   let cursor;
-  for(let page=0;page<10;page++){
+  for(let page=0;page<maxPages;page++){
     const data=await orderTimelineNotion('POST',`databases/${db}/query`,{
-      filter,page_size:100,...(cursor?{start_cursor:cursor}:{})
+      ...(filter?{filter}:{}),page_size:100,...(cursor?{start_cursor:cursor}:{})
     });
     if(!Array.isArray(data.results))throw Error('資料格式異常');
     rows.push(...data.results);
@@ -13755,6 +13757,7 @@ function renderProductionQueue(){
     <p>原單數量 ${row.qty??'待核對'} · 交期 ${escapeHtml(row.due||'未填')}</p>
     <p>${escapeHtml(row.next)}</p>
     ${renderProductionQueueMaterials(row,materialsCurrent)}
+    ${row.status==='待安排'&&scheduleCanEdit()? `<button type="button" class="btn btn-blue btn-sm" data-order-id="${escapeHtml(row.id)}" onclick="scheduleOpenQueueOrder(this.dataset.orderId)">安排生產</button>`:''}
     <a class="btn btn-ghost btn-sm" href="https://www.notion.so/${encodeURIComponent(row.id)}" target="_blank" rel="noopener noreferrer">查看原訂單</a>
   </article>`).join('');
   return header+`<div class="panel"><p>待排程來源 ${state.total} 筆 · 組立與待核 ${state.rows.length} 筆 · ${escapeHtml(state.readAt)}</p>${refresh}</div>
@@ -14400,200 +14403,335 @@ async function supplySaveTemplate(id){
 }
 
 let schedules = [];
-let scheduleLoadError='';
+const SCHEDULE_TYPES=['生產','交貨','採購入料','品管','維護','其他'];
+const SCHEDULE_STATES=['待開始','進行中','已完成','延期'];
+const SCHEDULE_PRIORITIES=['🔴 緊急','🟡 一般','🟢 低優先'];
+const scheduleFilters={view:'list',type:'all',status:'all',person:'',q:'',focus:'all',month:'',day:'',limit:40};
+let scheduleReadAt='',scheduleLoadError='',scheduleRequest=null,scheduleOwner=null,scheduleSaving=false,scheduleSearchDraft='';
 
-async function loadSchedule(){
-  try{
-    const r = await dbQueryAll(DB.schedule);
-    schedules = r.map(p=>({
-      id: p.id,
-      name: getTitle(p.properties,'排程名稱'),
-      type: p.properties?.['類型']?.select?.name||'',
-      person: getRichText(p.properties,'負責人'),
-      startDate: p.properties?.['開始日期']?.date?.start||'',
-      endDate: p.properties?.['結束日期']?.date?.start||'',
-      orderRef: getRichText(p.properties,'關聯訂單號'),
-      priority: p.properties?.['優先級']?.select?.name||'',
-      status: p.properties?.['狀態']?.select?.name||'待開始',
-      note: getRichText(p.properties,'備註'),
-    })).sort((a,b)=>a.startDate.localeCompare(b.startDate));
-    scheduleLoadError='';
-  }catch(e){ console.warn('loadSchedule:',e); scheduleLoadError=e?.message||String(e); }
+function scheduleCanEdit(){
+  return !!TOKEN&&!isViewOnly()&&(isAdminRole()||ROLE==='warehouse');
 }
-
-function renderSchedule(){
-  const _notionBar='<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px;padding:5px 10px;background:rgba(255,255,255,.03);border-radius:7px;border:1px solid var(--border)"><span style="font-size:0.625rem;color:var(--text3)">📌 Notion：</span><a href="https://www.notion.so/c66f324d59c64276bdc5b0ec915c9c20" target="_blank" style="display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border-radius:6px;font-size:0.6875rem;background:rgba(255,255,255,.07);border:1px solid var(--border);color:var(--text2);text-decoration:none">📅 生產排程</a><a href="https://www.notion.so/50b7ce68437e431f9a4fa0d0d65a7b25" target="_blank" style="display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border-radius:6px;font-size:0.6875rem;background:rgba(255,255,255,.07);border:1px solid var(--border);color:var(--text2);text-decoration:none">📋 ERP 客戶訂單</a></div>';;
-  const canEdit = !isViewOnly()&&(isAdminRole()||ROLE==='warehouse');
-  const today = todayStr();
-  const filters=window._SCHEDULE_FILTERS||(window._SCHEDULE_FILTERS={view:'list',type:'all',status:'all'});
-  const viewVal=filters.view,typeVal=filters.type,statusVal=filters.status;
-
-  let data = [...schedules];
-  if(typeVal!=='all') data=data.filter(s=>s.type===typeVal);
-  if(statusVal!=='all') data=data.filter(s=>s.status===statusVal);
-
-  // 統計
-  const urgent = schedules.filter(s=>s.priority==='🔴 緊急'&&s.status!=='已完成').length;
-  const overdue = schedules.filter(s=>s.endDate&&s.endDate<today&&s.status!=='已完成').length;
-  const inProgress = schedules.filter(s=>s.status==='進行中').length;
-  const thisWeek = schedules.filter(s=>{
-    const d=new Date(); d.setDate(d.getDate()+7);
-    return s.startDate<=taipeiDateKey(d)&&s.startDate>=today&&s.status!=='已完成';
-  }).length;
-
-  const typeColors={'生產':'var(--blue)','交貨':'var(--green)','採購入料':'var(--amber)','品管':'var(--yellow)','維護':'var(--text3)','其他':'var(--purple)'};
-  const statusColors={'待開始':'var(--text3)','進行中':'var(--blue)','已完成':'var(--green)','延期':'var(--red)'};
-  const priorityIcon={'🔴 緊急':'🔴','🟡 一般':'🟡','🟢 低優先':'🟢'};
-
-  // 月曆生成
-  function renderCalendar(){
-    const now=new Date();
-    const yr=now.getFullYear(), mo=now.getMonth();
-    const firstDay=new Date(yr,mo,1).getDay();
-    const daysInMonth=new Date(yr,mo+1,0).getDate();
-    const monthStr=`${yr}-${String(mo+1).padStart(2,'0')}`;
-    const days=['日','一','二','三','四','五','六'];
-    let cal=`<div style="background:var(--bg2);border:1px solid var(--border);border-radius:12px;overflow:hidden">
-      <div style="padding:14px 16px;background:var(--bg3);border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between">
-        <span style="font-weight:700;font-size:0.9375rem">${yr}年${mo+1}月</span>
-        <span style="font-size:0.6875rem;color:var(--text3)">${data.filter(s=>s.startDate.startsWith(monthStr)).length} 項排程</span>
-      </div>
-      <div style="display:grid;grid-template-columns:repeat(7,1fr)">
-        ${days.map(d=>`<div style="text-align:center;padding:8px;font-size:0.6875rem;font-weight:700;color:var(--text3);border-bottom:1px solid var(--border)">${d}</div>`).join('')}`;
-    let cellIdx=0;
-    for(let i=0;i<firstDay;i++){cal+=`<div style="padding:8px;border:1px solid var(--border);min-height:64px;background:var(--bg3)"></div>`;cellIdx++;}
-    for(let d=1;d<=daysInMonth;d++){
-      const dateStr=`${yr}-${String(mo+1).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
-      const isToday=dateStr===today;
-      const daySchedules=data.filter(s=>s.startDate===dateStr||s.endDate===dateStr||(s.startDate<=dateStr&&s.endDate>=dateStr));
-      cal+=`<div style="padding:5px;border:1px solid var(--border);min-height:64px;background:${isToday?'rgba(59,130,246,.08)':'var(--bg2)'}">
-        <div style="font-size:0.6875rem;font-weight:${isToday?800:400};color:${isToday?'var(--blue)':'var(--text2)'};margin-bottom:3px">${d}</div>
-        ${daySchedules.slice(0,2).map(s=>`<div style="font-size:0.5625rem;background:${typeColors[s.type]||'var(--bg4)'}22;color:${typeColors[s.type]||'var(--text2)'};border-radius:3px;padding:1px 4px;margin-bottom:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(s.name)}</div>`).join('')}
-        ${daySchedules.length>2?`<div style="font-size:0.5625rem;color:var(--text3)">+${daySchedules.length-2} 更多</div>`:''}
-      </div>`;
-      cellIdx++;
-      if(cellIdx%7===0&&d<daysInMonth) cal+=``;
-    }
-    cal+=`</div></div>`;
-    return cal;
+function scheduleIsCurrentSession(){
+  return !!scheduleOwner&&scheduleOwner.token===TOKEN&&scheduleOwner.role===ROLE;
+}
+function schedulePageId(value){
+  const id=canonicalPageId(String(value||'').trim());
+  return /^[a-f0-9]{32}$/.test(id)?id:'';
+}
+function schedulePageMatches(page){
+  return page?.object==='page'&&!page.archived&&!page.in_trash&&
+    schedulePageId(page.parent?.database_id||page.parent?.data_source_id)===schedulePageId(DB.schedule);
+}
+function parseSchedulePage(page){
+  const p=page.properties||{};
+  return {id:page.id,name:getTitle(p,'排程名稱'),type:p['類型']?.select?.name||'',person:getRichText(p,'負責人'),
+    startDate:p['開始日期']?.date?.start||'',endDate:p['結束日期']?.date?.start||'',orderRef:getRichText(p,'關聯訂單號'),
+    priority:p['優先級']?.select?.name||'',status:p['狀態']?.select?.name||'',note:getRichText(p,'備註'),lastEdited:page.last_edited_time||''};
+}
+function renderCurrentSchedule(){
+  if(CURRENT_TAB==='schedule'&&progressCenterView==='legacy')renderTab('schedule');
+}
+async function loadSchedule(){
+  if(!TOKEN)return false;
+  if(!scheduleIsCurrentSession()){
+    scheduleOwner={token:TOKEN,role:ROLE};
+    schedules=[];scheduleReadAt='';scheduleLoadError='';resetScheduleFilters(false);
   }
-
-  return _notionBar + `${scheduleLoadError?`<div class="info-warn" role="alert">排程資料暫時無法更新，以下為上次載入的資料。${escapeHtml(scheduleLoadError)}</div>`:''}
-  <!-- 統計列 -->
-  <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:14px">
-    ${[
-      {label:'進行中',val:inProgress,color:'var(--blue)',icon:'▶'},
-      {label:'本週開始',val:thisWeek,color:'var(--cyan2)',icon:'📅'},
-      {label:'🔴 緊急',val:urgent,color:'var(--red)',icon:'🚨'},
-      {label:'逾期未完',val:overdue,color:'var(--amber)',icon:'⚠'},
-    ].map(c=>`<div style="background:var(--bg2);border:1px solid ${overdue>0&&c.label==='逾期未完'?'rgba(245,158,11,.3)':'var(--border)'};border-radius:10px;padding:12px;text-align:center">
-      <div style="font-size:1.25rem;margin-bottom:2px">${c.icon}</div>
-      <div style="font-size:1.5rem;font-weight:800;color:${c.color};font-family:monospace">${c.val}</div>
-      <div style="font-size:0.625rem;color:var(--text3)">${c.label}</div>
-    </div>`).join('')}
-  </div>
-
-  <!-- 篩選列 -->
-  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px">
-    <select class="inp" id="schView" style="width:100px;padding:5px 8px;font-size:0.75rem" onchange="updateScheduleFilter('view',this.value)">
-      <option value="list" ${viewVal==='list'?'selected':''}>📋 列表</option>
-      <option value="calendar" ${viewVal==='calendar'?'selected':''}>📅 月曆</option>
-    </select>
-    <select class="inp" id="schType" style="width:100px;padding:5px 8px;font-size:0.75rem" onchange="updateScheduleFilter('type',this.value)">
-      <option value="all" ${typeVal==='all'?'selected':''}>全部類型</option>
-      ${['生產','交貨','採購入料','品管','維護','其他'].map(t=>`<option value="${t}" ${typeVal===t?'selected':''}>${t}</option>`).join('')}
-    </select>
-    <select class="inp" id="schStatus" style="width:100px;padding:5px 8px;font-size:0.75rem" onchange="updateScheduleFilter('status',this.value)">
-      <option value="all" ${statusVal==='all'?'selected':''}>全部狀態</option>
-      ${['待開始','進行中','已完成','延期'].map(s=>`<option value="${s}" ${statusVal===s?'selected':''}>${s}</option>`).join('')}
-    </select>
-    <span style="font-size:0.6875rem;color:var(--text3);margin-left:auto">共 <b style="color:var(--text)">${data.length}</b> 筆</span>
-    ${canEdit?`<button class="btn btn-blue btn-sm" onclick="openModal('newSchedule')">＋ 新增排程</button>`:''}
-  </div>
-
-  ${viewVal==='calendar'?renderCalendar():`
-  <!-- 列表視圖 -->
-  <div class="panel">
-    <div class="panel-hdr"><span class="panel-title">生產排程 <span class="badge">${data.length}</span></span></div>
-    ${!data.length?'<div style="padding:28px;text-align:center;color:var(--text3)">尚無排程資料</div>':
-    `<div class="table-wrap"><table>
-      <tr><th>排程名稱</th><th>類型</th><th>開始</th><th>結束</th><th class="hide-m">負責人</th><th>狀態</th><th class="hide-m">優先</th>${canEdit?'<th>操作</th>':''}</tr>
-      ${data.map(s=>{
-        const isOverdue=s.endDate&&s.endDate<today&&s.status!=='已完成';
-        return`<tr style="${isOverdue?'background:rgba(245,101,101,.05)':''}">
-          <td style="font-weight:600">${escapeHtml(s.name)}${s.orderRef?`<div style="font-size:0.625rem;color:var(--cyan2);font-family:monospace">${escapeHtml(s.orderRef)}</div>`:''}</td>
-          <td><span class="pill" style="background:${typeColors[s.type]||'var(--bg4)'}22;color:${typeColors[s.type]||'var(--text2)'}">${escapeHtml(s.type||'—')}</span></td>
-          <td style="font-family:monospace;font-size:0.6875rem">${escapeHtml(s.startDate||'—')}</td>
-          <td style="font-family:monospace;font-size:0.6875rem;color:${isOverdue?'var(--red)':'var(--text2)'}">${escapeHtml(s.endDate||'—')}${isOverdue?' ⚠':''}</td>
-          <td class="hide-m" style="font-size:0.75rem">${escapeHtml(s.person||'—')}</td>
-          <td><span class="pill" style="background:${statusColors[s.status]||'var(--bg4)'}22;color:${statusColors[s.status]||'var(--text2)'}">${escapeHtml(s.status||'—')}</span></td>
-          <td class="hide-m" style="font-size:0.75rem">${priorityIcon[s.priority]||'—'}</td>
-          ${canEdit?`<td style="white-space:nowrap">
-            <button class="btn btn-ghost btn-sm" onclick="openEditSchedule('${s.id}')">✏</button>
-            <button class="btn btn-green btn-sm" onclick="doScheduleStatus('${s.id}','已完成')" title="標記完成">✓</button>
-          </td>`:''}
-        </tr>`;
-      }).join('')}
-    </table></div>`}
-  </div>`}`;
+  if(scheduleRequest?.owner===scheduleOwner)return scheduleRequest.promise;
+  const request={owner:scheduleOwner};
+  scheduleRequest=request;
+  request.promise=(async()=>{
+    try{
+      const pages=await readProductionQueuePages(DB.schedule,null,Infinity);
+      if(scheduleRequest!==request||!scheduleIsCurrentSession())return false;
+      schedules=pages.filter(page=>!page.archived&&!page.in_trash).map(parseSchedulePage);
+      scheduleReadAt=new Date().toISOString();
+      scheduleLoadError='';
+      return true;
+    }catch(error){
+      if(scheduleRequest===request&&scheduleIsCurrentSession())scheduleLoadError=error?.message||'排程來源暫時無法讀取';
+      return false;
+    }finally{
+      if(scheduleRequest===request)scheduleRequest=null;
+    }
+  })();
+  return request.promise;
+}
+async function refreshProductionSchedule(){
+  const pending=loadSchedule();
+  renderCurrentSchedule();
+  try{await pending;}finally{renderCurrentSchedule();}
+}
+function scheduleDateShift(day,offset){
+  const date=new Date(day+'T00:00:00Z');
+  date.setUTCDate(date.getUTCDate()+offset);
+  return date.toISOString().slice(0,10);
+}
+function scheduleOrderIndex(data){
+  const byId=new Map();
+  for(const order of data){
+    const id=schedulePageId(order.id);
+    if(id)byId.set(id,order);
+  }
+  return byId;
+}
+function scheduleWorkRows(data,filters,orderIndex,today){
+  const through=scheduleDateShift(today,7);
+  const q=filters.q.toLocaleLowerCase();
+  return data.map(schedule=>{
+    const order=orderIndex.get(schedulePageId(schedule.orderRef));
+    const start=progressDueDay(schedule.startDate),end=progressDueDay(schedule.endDate);
+    const invalid=start===null||end===null||!!(start&&end&&end<start);
+    const open=schedule.status!=='已完成'&&schedule.status!=='取消'&&schedule.status!=='已取消';
+    const flags={
+      late:open&&!invalid&&!!end&&end<today,
+      running:open&&schedule.status==='進行中',
+      upcoming:open&&!invalid&&!!start&&start>=today&&start<=through,
+      needsDates:open&&(invalid||!start||!end),
+    };
+    return {schedule,order,start,end,invalid,open,flags};
+  }).filter(({schedule,order})=>
+    (filters.type==='all'||filters.type===schedule.type)&&
+    (filters.status==='all'||filters.status===schedule.status)&&
+    (!filters.person||schedule.person===filters.person)&&
+    (!q||[schedule.name,schedule.person,schedule.orderRef,order?.no,order?.matCode,order?.product,schedule.note]
+      .some(value=>String(value||'').toLocaleLowerCase().includes(q)))
+  ).sort((a,b)=>Number(b.flags.late)-Number(a.flags.late)||Number(b.open)-Number(a.open)||
+    Number(b.schedule.priority===SCHEDULE_PRIORITIES[0])-Number(a.schedule.priority===SCHEDULE_PRIORITIES[0])||
+    (a.start||a.end||'9999').localeCompare(b.start||b.end||'9999')||a.schedule.name.localeCompare(b.schedule.name,'zh-TW'));
+}
+function scheduleCoversDay(row,day){
+  if(row.invalid||(!row.start&&!row.end))return false;
+  return (row.start||row.end)<=day&&(row.end||row.start)>=day;
+}
+function scheduleOption(value,label,active){
+  return `<option value="${escapeHtml(value)}"${value===active?' selected':''}>${escapeHtml(label||value)}</option>`;
+}
+function scheduleDayLabel(value){
+  return value?value.replaceAll('-','/'): '—';
+}
+function renderScheduleCard(row,canEdit,orderFresh){
+  const {schedule:s,order,start,end,invalid,flags}=row;
+  const orderNumber=order?.no||(!schedulePageId(s.orderRef)?s.orderRef:'');
+  const linkState=order?'已配對原訂單':s.orderRef?'原單待核對':'未關聯訂單';
+  const label=order?.matCode||order?.product||'';
+  const dateText=invalid?'日期有誤':(start||end)?`${scheduleDayLabel(start)}～${scheduleDayLabel(end)}`:'日期待補';
+  return `<article class="panel production-plan-card">
+    <div class="production-plan-card-head"><div>
+      <h3>${escapeHtml(s.name||'未命名排程')}</h3>
+      <p>${escapeHtml(s.type||'未分類')} · ${escapeHtml(s.person||'未指派')} ${s.priority===SCHEDULE_PRIORITIES[0]?' · <b>緊急</b>':''}</p>
+    </div><div class="production-plan-state"><span>計畫</span> ${pill(s.status||'待確認')}${flags.late?'<b class="production-plan-late">逾期未結束</b>':''}</div></div>
+    <dl class="production-plan-fields">
+      <div><dt>計畫起訖</dt><dd>${escapeHtml(dateText)}</dd></div>
+      <div><dt>ERP 訂單</dt><dd>${escapeHtml(orderNumber||linkState)}${orderNumber&&!order?` <small>· ${linkState}</small>`:''}${order?` · <strong>${escapeHtml(order.status||'狀態待查')}</strong>${orderFresh?'':' <small>（快照）</small>'}`:''}</dd></div>
+      ${order?`<div><dt>原訂單交期</dt><dd>${escapeHtml(progressDueDay(order.deadline)||'未填')}</dd></div><div><dt>品項／訂購量</dt><dd>${escapeHtml(label||'品項待查')}${Number.isFinite(order.qty)?` × ${order.qty}`:''}</dd></div>`:''}
+    </dl>
+    ${s.note?`<details class="production-plan-note"><summary>排程備註</summary><p>${escapeHtml(s.note)}</p></details>`:''}
+    ${order||canEdit?`<div class="production-plan-actions">
+      ${order?`<button type="button" class="btn btn-ghost btn-sm" data-order-id="${escapeHtml(order.id)}" onclick="openOrderTimeline(this.dataset.orderId)">查看訂單完整進度</button>`:''}
+      ${canEdit?`<button type="button" class="btn btn-ghost btn-sm" data-schedule-id="${escapeHtml(s.id)}" onclick="openEditSchedule(this.dataset.scheduleId)">編輯排程</button>`:''}
+    </div>`:''}
+  </article>`;
+}
+function renderScheduleCalendar(rows,today){
+  const month=scheduleFilters.month||today.slice(0,7);
+  const [year,number]=month.split('-').map(Number);
+  const dayCount=new Date(Date.UTC(year,number,0)).getUTCDate();
+  const start=new Date(Date.UTC(year,number-1,1)).getUTCDay();
+  const current=scheduleFilters.day.startsWith(month)?scheduleFilters.day:(today.startsWith(month)?today:month+'-01');
+  const monthEnd=month+'-'+String(dayCount).padStart(2,'0');
+  const monthRows=rows.filter(row=>!row.invalid&&(row.start||row.end)&&(row.start||row.end)<=monthEnd&&(row.end||row.start)>=month+'-01');
+  const cells=Array.from({length:dayCount},(_,i)=>{
+    const date=month+'-'+String(i+1).padStart(2,'0');
+    const entries=monthRows.filter(row=>scheduleCoversDay(row,date));
+    return `<button type="button" class="production-plan-day" data-day="${date}" aria-label="${date}，${entries.length} 筆排程" ${date===today?'aria-current="date"':''} aria-pressed="${date===current}" onclick="updateScheduleFilter('day',this.dataset.day)"><span>${i+1}</span>${entries.length?`<b>${entries.length}</b>`:''}</button>`;
+  }).join('');
+  return {rows:monthRows.filter(row=>scheduleCoversDay(row,current)),calendar:`<section class="panel production-plan-month" aria-label="排程月曆">
+    <div class="production-plan-month-head"><button type="button" class="btn btn-ghost btn-sm" onclick="moveScheduleMonth(-1)">上個月</button><strong>${year} 年 ${number} 月</strong><button type="button" class="btn btn-ghost btn-sm" onclick="moveScheduleMonth(1)">下個月</button><button type="button" class="btn btn-ghost btn-sm" onclick="moveScheduleMonth(0)">本月</button></div>
+    <div class="production-plan-grid">${['日','一','二','三','四','五','六'].map(label=>`<span class="production-plan-weekday">${label}</span>`).join('')}${'<span aria-hidden="true"></span>'.repeat(start)}${cells}</div>
+    <p>${scheduleDayLabel(current)} · 當日排程明細如下</p>
+  </section>`};
+}
+function moveScheduleMonth(delta){
+  const [year,month]=(scheduleFilters.month||todayStr().slice(0,7)).split('-').map(Number);
+  scheduleFilters.month=delta?new Date(Date.UTC(year,month-1+delta,1)).toISOString().slice(0,7):'';
+  scheduleFilters.day='';scheduleFilters.limit=40;
+  renderCurrentSchedule();
+}
+function renderSchedule(){
+  const own=scheduleIsCurrentSession(),loading=own&&scheduleRequest?.owner===scheduleOwner;
+  const ready=own&&!!scheduleReadAt;
+  const canEdit=scheduleCanEdit()&&ready&&!scheduleLoadError&&!loading;
+  const error=own&&scheduleLoadError;
+  const filters=scheduleFilters,today=todayStr();
+  const all=ready?schedules:[];
+  const orderFresh=typeof isFresh==='function'&&isFresh('core');
+  const base=scheduleWorkRows(all,filters,scheduleOrderIndex(orders),today);
+  const active=base.filter(row=>filters.focus==='all'||row.flags[filters.focus]);
+  const monthly=filters.view==='calendar'?renderScheduleCalendar(active,today):null;
+  const rows=monthly?.rows||active;
+  const types=[...new Set([...SCHEDULE_TYPES,...all.map(s=>s.type).filter(Boolean)])];
+  const statuses=[...new Set([...SCHEDULE_STATES,...all.map(s=>s.status).filter(Boolean)])];
+  const people=[...new Set(all.map(s=>s.person).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'zh-TW'));
+  const summary=[['late','逾期未結束'],['needsDates','日期待補'],['running','計畫進行中'],['upcoming','7 天內開始']];
+  return `<section class="production-plan" aria-label="生產排程工作台">
+    <section class="module-brief"><div><h2>生產排程</h2><p>安排工作、確認負責人與計畫日期，從原訂單查看領料、品檢與出貨紀錄。</p></div>
+      <div class="module-brief-actions">
+        ${canEdit?'<button type="button" class="btn btn-blue" onclick="openModal(\'newSchedule\')">新增排程</button>':''}
+        <button type="button" class="btn btn-ghost btn-sm" onclick="refreshProductionSchedule()" ${loading?'disabled':''}>${loading?'讀取排程中…':'重新整理'}</button>
+        <a class="btn btn-ghost btn-sm" href="https://www.notion.so/c66f324d59c64276bdc5b0ec915c9c20" target="_blank" rel="noopener noreferrer">Notion 排程 ↗</a>
+      </div></section>
+    ${error?`<div class="info-warn" role="alert">${ready?'排程未更新，目前顯示上次讀回的紀錄。':'排程暫時無法讀取。'} 請重新整理後再編輯。</div>`:''}
+    ${!ready?`<p role="status">${loading?'正在讀取排程…':error?'等待重新讀取。':'排程尚未讀取。'}</p>`:`
+      <p class="production-plan-source">排程讀回 ${escapeHtml(new Date(scheduleReadAt).toLocaleString('zh-TW',{timeZone:'Asia/Taipei',hour12:false}))} · 台北時間 ${orderFresh?'':' · ERP 訂單快照可能較舊'}</p>
+      <div class="production-plan-kpis">${summary.map(([key,label])=>`<button type="button" class="panel production-plan-kpi" aria-pressed="${filters.focus===key}" data-focus="${key}" onclick="updateScheduleFilter('focus',this.getAttribute('aria-pressed')==='true'?'all':this.dataset.focus)"><span>${label}</span><strong>${base.filter(row=>row.flags[key]).length}</strong></button>`).join('')}</div>
+      <form class="production-plan-filters panel" onsubmit="event.preventDefault();updateScheduleFilter('q',this.elements.search.value)">
+        <label>搜尋<input class="inp" name="search" type="search" placeholder="單號、料號、工作或人員" value="${escapeHtml(scheduleSearchDraft)}" oninput="scheduleSearchDraft=this.value" oncompositionstart="this._composing=true" oncompositionend="this._composing=false;scheduleSearchDraft=this.value" onkeydown="if(event.key==='Enter'&&(event.isComposing||this._composing))event.preventDefault()"></label>
+        <label>類型<select class="inp" onchange="updateScheduleFilter('type',this.value)">${scheduleOption('all','全部類型',filters.type)}${types.map(type=>scheduleOption(type,type,filters.type)).join('')}</select></label>
+        <label>計畫狀態<select class="inp" onchange="updateScheduleFilter('status',this.value)">${scheduleOption('all','全部狀態',filters.status)}${statuses.map(status=>scheduleOption(status,status,filters.status)).join('')}</select></label>
+        <label>負責人<select class="inp" onchange="updateScheduleFilter('person',this.value)">${scheduleOption('','全部人員',filters.person)}${people.map(person=>scheduleOption(person,person,filters.person)).join('')}</select></label>
+        <div class="production-plan-actions"><button class="btn btn-ghost btn-sm" type="submit">搜尋</button><button class="btn btn-ghost btn-sm" type="button" onclick="resetScheduleFilters()">清除篩選</button></div>
+      </form>
+      <div class="production-plan-list-head"><div class="production-plan-actions" aria-label="排程檢視">
+        <button type="button" class="btn ${filters.view==='list'?'btn-blue':'btn-ghost'} btn-sm" aria-pressed="${filters.view==='list'}" onclick="updateScheduleFilter('view','list')">工作清單</button>
+        <button type="button" class="btn ${filters.view==='calendar'?'btn-blue':'btn-ghost'} btn-sm" aria-pressed="${filters.view==='calendar'}" onclick="updateScheduleFilter('view','calendar')">月曆</button>
+      </div><span role="status">${monthly?'選取日 ':''}${rows.length} 筆 · 已讀取 ${all.length} 筆</span></div>
+      ${monthly?.calendar||''}
+      <div class="production-plan-list">${rows.slice(0,filters.limit).map(row=>renderScheduleCard(row,canEdit,orderFresh)).join('')}</div>
+      ${!rows.length?`<p class="empty-row">${!all.length?'目前尚無排程。':monthly?'所選日期沒有符合的排程。':'目前篩選沒有符合的排程。'}</p>`:''}
+      ${rows.length>filters.limit?'<button type="button" class="btn btn-ghost" onclick="updateScheduleFilter(\'limit\',scheduleFilters.limit+40)">顯示更多排程</button>':''}
+    `}</section>`;
 }
 function updateScheduleFilter(key,value){
-  const filters=window._SCHEDULE_FILTERS||(window._SCHEDULE_FILTERS={view:'list',type:'all',status:'all'});
-  filters[key]=value;
-  renderTab('schedule');
+  if(!Object.hasOwn(scheduleFilters,key))return;
+  scheduleFilters[key]=typeof value==='string'?value.trim():value;
+  if(key!=='limit')scheduleFilters.limit=40;
+  if(key==='q')scheduleSearchDraft=scheduleFilters.q;
+  renderCurrentSchedule();
+  if(key==='day')document.querySelector(`[data-day="${CSS.escape(value)}"]`)?.focus();
 }
-
-async function submitSchedule(existId){
-  const name=document.getElementById('sch_name').value.trim();
-  const type=document.getElementById('sch_type').value;
-  const pri=document.getElementById('sch_pri').value;
-  const start=document.getElementById('sch_start').value;
-  const end=document.getElementById('sch_end').value;
-  const person=document.getElementById('sch_person').value.trim();
-  const order=document.getElementById('sch_order').value.trim();
-  const note=document.getElementById('sch_note').value.trim();
-  const status=document.getElementById('sch_status')?.value||'待開始';
-  if(!name){showToast('請填入排程名稱','warn');return;}
-  if(start&&end&&end<start){showToast('排程結束日期不能早於開始日期','warn');return;}
-  showToast('儲存中...','warn');
-  try{
-    const props={
-      '排程名稱':{title:[{text:{content:name}}]},
-      '類型':{select:{name:type}},
-      '優先級':{select:{name:pri}},
-      '負責人':{rich_text:[{text:{content:person}}]},
-      '關聯訂單號':{rich_text:[{text:{content:order}}]},
-      '備註':{rich_text:[{text:{content:note}}]},
-      '狀態':{select:{name:status}},
-    };
-    if(start)props['開始日期']={date:{start}};
-    if(end)props['結束日期']={date:{start:end}};
-    if(existId){
-      assertNotionPage(await notionAPI('PATCH','pages/'+existId,{properties:props}),'更新排程');
-      showToast('✅ 排程已更新','ok');
-    }else{
-      assertNotionPage(await notionAPI('POST','pages',{parent:{database_id:DB.schedule},properties:props}),'建立排程');
-      showToast('✅ 排程已建立','ok');
-    }
-    closeModal();
-    try{await loadSchedule();renderTab('schedule');}
-    catch(refreshError){showToast('⚠️ 排程已儲存，但清單更新失敗，請重新整理','warn');}
-  }catch(e){showToast('❌ '+e.message,'err');}
+function resetScheduleFilters(redraw=true){
+  scheduleSearchDraft='';
+  Object.assign(scheduleFilters,{q:'',type:'all',status:'all',person:'',focus:'all',limit:40});
+  if(redraw)renderCurrentSchedule();
 }
-
-async function doScheduleStatus(id, status){
-  const s=schedules.find(x=>x.id===id);
-  try{
-    assertNotionPage(await updatePage(id,{'狀態':{select:{name:status}}}),'更新排程狀態');
-    if(s){s.status=status;renderTab('schedule');}
-    showToast('✅ 已更新排程狀態','ok');
-    setTimeout(()=>loadSchedule().then(()=>renderTab('schedule')).catch(()=>showToast('⚠️ 狀態已更新，但清單重載失敗，請重新整理','warn')),1500);
-  }catch(e){showToast('❌ '+e.message,'err');}
+function scheduleOpenQueueOrder(id){
+  if(!scheduleCanEdit()||productionQueue?.owner!==TOKEN)return;
+  const row=productionQueue.rows?.find(row=>row.id===id&&row.status==='待安排');
+  if(!row||!schedulePageId(row.id))return;
+  openModal('newSchedule',{name:[row.no,row.matCode].filter(Boolean).join(' · '),type:'生產',
+    orderRef:row.id,orderLabel:row.no||'原訂單'});
 }
-
 function openEditSchedule(id){
-  const s=schedules.find(x=>x.id===id);if(!s)return;
-  openModal('editSchedule',s);
+  if(!scheduleCanEdit()||!scheduleIsCurrentSession()||!scheduleReadAt||scheduleLoadError)return;
+  const schedule=schedules.find(row=>row.id===id);
+  if(schedule)openModal('editSchedule',schedule);
+}
+function openScheduleForm(data){
+  const id=data.id||'';
+  const currentOrder=schedulePageId(data.orderRef);
+  const orderChoices=orders.filter(order=>schedulePageId(order.id)&&
+    (schedulePageId(order.id)===currentOrder||(!isShopeeProductionOrder(order)&&!['取消','已取消','已完成'].includes(order.status))));
+  const selected=orderChoices.find(order=>currentOrder&&schedulePageId(order.id)===currentOrder)?.id||(currentOrder?data.orderRef:'');
+  const date=value=>progressDueDay(value)||'';
+  const options=(values,selected,emptyLabel)=>[...new Set(['',...values,...(selected?[selected]:[])])]
+    .map(value=>scheduleOption(value,value||emptyLabel,selected||'')).join('');
+  const host=document.getElementById('modalInner');
+  host.innerHTML=`<h3>${id?'編輯排程':'新增排程'}</h3><p class="production-plan-source">編輯計畫與負責人。領料、品檢和現場回報有各自的作業紀錄。</p>
+    <form class="production-plan-form" data-schedule-id="${escapeHtml(id)}" data-schedule-version="${escapeHtml(data.lastEdited||'')}" onsubmit="event.preventDefault();saveSchedule(this.dataset.scheduleId,this)">
+      <label class="production-plan-full">排程名稱<input class="inp" name="title" required maxlength="160" value="${escapeHtml(data.name||'')}"></label>
+      <label>類型<select class="inp" name="kind">${options(SCHEDULE_TYPES,id?data.type:(data.type||'生產'),'未分類')}</select></label>
+      <label>優先級<select class="inp" name="priority">${options(SCHEDULE_PRIORITIES,id?data.priority:SCHEDULE_PRIORITIES[1],'未設定')}</select></label>
+      <label>計畫開始<input class="inp" type="date" name="start" value="${escapeHtml(date(data.startDate))}"></label>
+      <label>計畫結束<input class="inp" type="date" name="end" value="${escapeHtml(date(data.endDate))}"></label>
+      <label>負責人<input class="inp" name="person" maxlength="120" value="${escapeHtml(data.person||'')}"></label>
+      <label>計畫狀態<select class="inp" name="status">${options(SCHEDULE_STATES,id?data.status:'待開始','待確認')}</select></label>
+      <label class="production-plan-full">關聯 ERP 訂單<select class="inp" name="orderId">${scheduleOption('','未選訂單',selected)}${orderChoices.map(order=>scheduleOption(order.id,[order.no||'未編號',order.matCode||order.product||'',order.customer||order.cust||'',order.deadline||''].filter(Boolean).join(' · '),selected)).join('')}${selected&&!orderChoices.some(order=>order.id===selected)?scheduleOption(selected,data.orderLabel||'保留現有原訂單關聯',selected):''}</select></label>
+      ${data.orderRef&&!currentOrder?`<label class="production-plan-full">舊單號（待核對）<input class="inp" name="legacyOrder" value="${escapeHtml(data.orderRef)}"></label>`:''}
+      <label class="production-plan-full">備註<textarea class="inp" name="note" rows="3" maxlength="1800">${escapeHtml(data.note||'')}</textarea></label>
+      <p class="production-plan-full info-warn" data-schedule-feedback role="status" hidden></p>
+      <div class="form-actions production-plan-full"><button type="button" class="btn btn-ghost" onclick="closeModal()">關閉</button><button type="submit" class="btn btn-blue">儲存排程</button></div>
+    </form>`;
+  openSharedModal();
+}
+async function saveSchedule(id,form){
+  if(!scheduleCanEdit()||scheduleSaving||form.dataset.submitUnknown==='true')return;
+  const fields=form.elements;
+  const name=fields.title.value.trim();
+  const start=fields.start.value,end=fields.end.value;
+  const message=(text,warning=true)=>{
+    const feedback=form.querySelector('[data-schedule-feedback]');
+    if(!form.isConnected||!feedback)return;
+    feedback.hidden=false;feedback.textContent=text;
+    feedback.setAttribute('role',warning?'alert':'status');
+  };
+  if(!name){message('請填寫排程名稱。');return;}
+  if(start&&end&&end<start){message('計畫結束不能早於開始日期。');return;}
+  const original=id&&scheduleIsCurrentSession()?schedules.find(row=>row.id===id):null;
+  if(id&&(!original?.lastEdited||original.lastEdited!==form.dataset.scheduleVersion)){
+    message('排程資料已更新。請重新整理後開啟這筆排程。');return;
+  }
+  const rich=value=>({rich_text:value?[{text:{content:value}}]:[]});
+  const pick=value=>({select:value?{name:value}:null});
+  const properties={'排程名稱':{title:[{text:{content:name}}]},'類型':pick(fields.kind.value),'優先級':pick(fields.priority.value),
+    '負責人':rich(fields.person.value.trim()),'關聯訂單號':rich(fields.orderId.value||fields.legacyOrder?.value.trim()||''),
+    '備註':rich(fields.note.value.trim())};
+  if(!original||fields.status.value!==original.status)properties['狀態']=pick(fields.status.value);
+  if(!original||start!==(progressDueDay(original.startDate)||''))properties['開始日期']={date:start?{start}:null};
+  if(!original||end!==(progressDueDay(original.endDate)||''))properties['結束日期']={date:end?{start:end}:null};
+
+  scheduleSaving=true;
+  const button=form.querySelector('button[type="submit"]');
+  button.disabled=true;message('正在儲存排程…',false);
+  const owner={token:TOKEN,role:ROLE};
+  let sent=false;
+  try{
+    if(original){
+      _notionCacheEpoch++;
+      const current=await notionAPI('GET',`pages/${id}`,null,'production_schedule');
+      if(!schedulePageMatches(current)||current.last_edited_time!==original.lastEdited){
+        message('來源排程已變更或暫時無法核對。請先重新整理，再編輯最新資料。');return;
+      }
+    }
+    if(owner.token!==TOKEN||owner.role!==ROLE||!form.isConnected)return;
+    sent=true;
+    const result=await notionAPI(id?'PATCH':'POST',id?`pages/${id}`:'pages',
+      id?{properties}:{parent:{database_id:DB.schedule},properties},'production_schedule');
+    if(owner.token!==TOKEN||owner.role!==ROLE)return;
+    if(result?.code==='schedule_write_unknown'||(!result?.id&&result?.object!=='error')){
+      form.dataset.submitUnknown='true';
+      message('排程儲存結果尚未確認。關閉本視窗並重新整理排程清單，核對是否已儲存。');return;
+    }
+    if(result?.object==='error'){
+      const status=result.status;
+      message(status===403||status===401?'目前帳號無法儲存排程。請確認登入和權限。':
+        status===429?'排程來源忙碌。請稍候再儲存。':'排程未能儲存。請確認欄位或重新整理後再試。');
+      return;
+    }
+    if(!schedulePageMatches(result)||(id&&schedulePageId(result.id)!==schedulePageId(id))){
+      form.dataset.submitUnknown='true';
+      message('收到的排程回覆無法和原紀錄核對。請關閉視窗並重新整理清單。');return;
+    }
+    const saved=parseSchedulePage(result);
+    if(scheduleIsCurrentSession())schedules=[...schedules.filter(row=>row.id!==saved.id),saved];
+    if(form.isConnected)closeModal();
+    const updated=await loadSchedule();
+    if(owner.token!==TOKEN||owner.role!==ROLE)return;
+    renderCurrentSchedule();
+    showToast(updated?'排程已儲存':'排程已儲存，但清單更新失敗，請重新整理',updated?'ok':'warn');
+    if(CURRENT_TAB==='schedule'&&progressCenterView==='productionQueue')loadProductionQueue();
+  }catch{
+    if(sent){
+      form.dataset.submitUnknown='true';
+      message('排程儲存結果尚未確認。關閉本視窗並重新整理排程清單，核對是否已儲存。');
+    }else{
+      message('暫時無法核對排程。請重新整理清單，確認結果。');
+    }
+  }finally{
+    scheduleSaving=false;
+    if(form.isConnected&&form.dataset.submitUnknown!=='true')button.disabled=false;
+  }
 }
 
 // ══════════════════════════════════════════════

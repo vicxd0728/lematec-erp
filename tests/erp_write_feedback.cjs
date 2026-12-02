@@ -48,26 +48,6 @@ test('failed order status write leaves the local order unchanged',async()=>{
   assert.equal(renders,0);
 });
 
-test('schedule editing preserves its status and blocks reversed dates',async()=>{
-  const fields={sc_name:'維修',sc_start:'2026-10-01',sc_end:'2026-10-03',sc_note:'保持原狀態'};
-  let saved=null,closed=0;
-  const toasts=[];
-  const ctx=vm.createContext({
-    document:{getElementById:id=>({value:fields[id]})},DB:{schedule:'schedule'},
-    showToast:message=>toasts.push(message),closeModal:()=>closed++,
-    updatePage:async(_id,props)=>{saved=props;return {object:'page'};},
-    createPage:async()=>{},loadSchedule:async()=>{},renderTab:()=>{},
-  });
-  vm.runInContext(section('async function saveSchedule(','function openModal('),ctx);
-  await ctx.saveSchedule('existing');
-  assert.equal(saved['狀態'],undefined);
-  assert.equal(closed,1);
-  fields.sc_end='2026-09-30';saved=null;
-  await ctx.saveSchedule('existing');
-  assert.equal(saved,null);
-  assert(toasts.some(message=>message.includes('不能早於')));
-});
-
 test('announcement write failure keeps input open; refresh failure is labeled after acceptance',async()=>{
   const fields={ann_title:{value:'重要公告'},ann_body:{value:'內容'},ann_date:{value:'2026-10-01'},ann_status:{value:'已發佈'},ann_order:{value:'1'},ann_pin:{checked:false}};
   let closed=0,shouldFail=true;
@@ -101,7 +81,7 @@ test('announcement content remains text and edit controls do not embed record JS
   assert.doesNotMatch(markup,/openModal\('newAnnounce',\{/);
 });
 
-test('edit forms restore announcement content and schedule dates',()=>{
+test('edit form restores announcement content',()=>{
   const modal={innerHTML:''};
   const ctx=vm.createContext({
     document:{getElementById:()=>modal},isViewOnly:()=>false,
@@ -116,9 +96,6 @@ test('edit forms restore announcement content and schedule dates',()=>{
   assert.match(modal.innerHTML,/<option selected>已發佈<\/option>/);
   ctx.openModal('newAnnounce',{id:'id',title:'公告',status:'發佈'});
   assert.match(modal.innerHTML,/<option selected>已發佈<\/option>/);
-  ctx.openModal('editSchedule',{id:'id',name:'維修',startDate:'2026-10-02',endDate:'2026-10-03'});
-  assert.match(modal.innerHTML,/id="sc_start" value="2026-10-02"/);
-  assert.match(modal.innerHTML,/id="sc_end" value="2026-10-03"/);
 });
 
 test('shipment completion rejects orders that are not ready to ship',async()=>{

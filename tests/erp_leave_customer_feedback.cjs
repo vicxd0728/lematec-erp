@@ -79,17 +79,3 @@ test('customer creation preserves form on write failure and distinguishes refres
   assert.equal(closed,1);
   assert(toasts.some(message=>message.includes('已建立，但清單更新失敗')));
 });
-
-test('schedule save distinguishes accepted write from failed reload',async()=>{
-  let closed=0;
-  const toasts=[];
-  const ctx=vm.createContext({document:fields({sc_name:'工作',sc_start:'2026-10-01',sc_end:'2026-10-02',sc_note:''}),DB:{schedule:'schedule'},
-    showToast:message=>toasts.push(message),closeModal:()=>closed++,
-    createPage:async()=>({object:'page'}),loadSchedule:async()=>{throw Error('讀取失敗');},renderTab:()=>{},
-  });
-  vm.runInContext(section('async function saveSchedule(','function openModal('),ctx);
-  await ctx.saveSchedule('');
-  assert.equal(closed,1);
-  assert(toasts.some(message=>message.includes('已儲存，但清單更新失敗')));
-  assert(!toasts.some(message=>message.startsWith('❌')));
-});

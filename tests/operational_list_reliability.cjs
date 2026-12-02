@@ -97,19 +97,3 @@ test('picking date choice persists and long lists keep their total while paging'
   markup=ctx.renderPicking();
   assert.match(markup,/P-100(?:<div|<\/td>)/);
 });
-
-test('schedule save errors keep the edit open and never announce success',async()=>{
-  const values={sch_name:'組立',sch_type:'生產',sch_pri:'一般',sch_start:'2026-10-01',sch_end:'2026-10-02',sch_person:'Vic',sch_order:'O-1',sch_note:'',sch_status:'待開始'};
-  const toasts=[];let closed=0;
-  const ctx=vm.createContext({
-    document:{getElementById:id=>({value:values[id]})},DB:{schedule:'schedule'},
-    notionAPI:async()=>({object:'error',message:'寫入失敗'}),
-    showToast:(message)=>toasts.push(message),closeModal:()=>closed++,
-    loadSchedule:async()=>{},renderTab:()=>{},
-  });
-  vm.runInContext(section(html,'function assertNotionPage(','async function updatePage(')+section(html,'async function submitSchedule(','function openEditSchedule('),ctx);
-  await ctx.submitSchedule('');
-  assert.equal(closed,0);
-  assert(toasts.some(message=>message.includes('寫入失敗')));
-  assert(!toasts.some(message=>message.includes('已建立')));
-});

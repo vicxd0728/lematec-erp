@@ -666,3 +666,149 @@ test('production materials use matching official snapshots and suppress hints fo
   assert.ok(rendered.indexOf('QA-SHORT')<rendered.indexOf('QA-OK'));
   assert.match(rendered,/保留量、品檢隔離/);
 });
+
+const planModuleStart=html.indexOf('let schedules = [];',end);
+const planModuleEnd=html.indexOf('// 📝 共用記事 / 行事曆',planModuleStart);
+const planDb='22222222-2222-4222-8222-222222222222';
+const planId='33333333-3333-4333-8333-333333333333';
+const planOrderId='44444444-4444-4444-8444-444444444444';
+const planUpdated='2026-10-01T00:00:00.000Z';
+
+function planSetup(role='manager'){
+  const ctx=setup([{id:planOrderId,no:'ORD-100',matCode:'Z-100',qty:8,status:'生產中',deadline:'2026-10-05'}]);
+  const messages=[];
+  const host={innerHTML:''};
+  const page={id:planId,object:'page',parent:{database_id:planDb},last_edited_time:planUpdated,
+    properties:{
+      '排程名稱':{title:[{text:{content:'合成組立'}}]},'類型':{select:{name:'生產'}},
+      '開始日期':{date:{start:'2026-09-30T09:00:00+08:00'}},'結束日期':{date:{start:'2026-10-03'}},
+      '狀態':{select:{name:'進行中'}},'關聯訂單號':{rich_text:[{text:{content:planOrderId}}]},
+    },
+  };
+  Object.assign(ctx,{ROLE:role,DB:{schedule:planDb},_notionCacheEpoch:0,CURRENT_TAB:'schedule',
+    isAdminRole:()=>['vic','manager'].includes(ctx.ROLE),isViewOnly:()=>['viewer','ai'].includes(ctx.ROLE),
+    getTitle:(p,k)=>p?.[k]?.title?.[0]?.text?.content||'',getRichText:(p,k)=>p?.[k]?.rich_text?.[0]?.text?.content||'',
+    document:{getElementById:()=>host},openSharedModal:()=>{},closeModal:()=>{},
+    showToast:(message)=>messages.push(message),notionAPI:async()=>page,
+  });
+  vm.runInContext(html.slice(planModuleStart,planModuleEnd),ctx);
+  ctx.page=page;
+  vm.runInContext("scheduleOwner={token:TOKEN,role:ROLE};scheduleReadAt='2026-10-02T00:00:00Z';schedules=[parseSchedulePage(page)];progressCenterView='legacy';",ctx);
+  return {ctx,messages,host,page};
+}
+
+function planForm(overrides={}){
+  const feedback={setAttribute(){}};
+  const button={disabled:false};
+  const values={title:'合成組立',kind:'生產',priority:'🟡 一般',start:'2026-09-30',end:'2026-10-03',person:'甲班',status:'進行中',orderId:planOrderId,note:'測試',...overrides};
+  return {feedback,button,dataset:{scheduleVersion:planUpdated},isConnected:true,
+    elements:Object.fromEntries(Object.entries(values).map(([key,value])=>[key,{value}])),
+    querySelector:selector=>selector.startsWith('button')?button:feedback};
+}
+
+test('schedule cards link by stable ID and preserve cross-month entries and unresolved text references',()=>{
+  const {ctx}=planSetup();
+  const result=ctx.renderSchedule();
+  assert.match(result,/ORD-100[\s\S]*生產中/);
+  assert.match(result,/查看訂單完整進度/);
+  const row=vm.runInContext("scheduleWorkRows(schedules,scheduleFilters,scheduleOrderIndex(orders),'2026-10-02')[0]",ctx);
+  assert(ctx.scheduleCoversDay(row,'2026-10-01'));
+  assert(!ctx.scheduleCoversDay(row,'2026-10-04'));
+  vm.runInContext("schedules[0].orderRef='ORD-100';",ctx);
+  assert.match(ctx.renderSchedule(),/ORD-100[\s\S]*原單待核對/);
+  assert.doesNotMatch(ctx.renderSchedule(),/查看訂單完整進度/);
+});
+
+test('editing exposes all planning fields and leaves unchanged status and timestamps intact',async()=>{
+  const {ctx,host,page}=planSetup();
+  ctx.openScheduleForm(vm.runInContext('schedules[0]',ctx));
+  for(const field of ['title','kind','priority','start','end','person','status','orderId','note'])assert.match(host.innerHTML,new RegExp('name="'+field+'"'));
+  assert.match(host.innerHTML,/2026-09-30/);
+  assert.match(host.innerHTML,/2026-10-03/);
+  let write=null;
+  ctx.notionAPI=async(method,_endpoint,body,scope)=>{
+    if(method==='GET')return page;
+    write={properties:body.properties,scope};
+    return page;
+  };
+  ctx.loadSchedule=async()=>true;
+  const reversed=planForm({end:'2026-09-20'});
+  await ctx.saveSchedule(planId,reversed);
+  assert.match(reversed.feedback.textContent,/不能早於/);
+  assert.equal(write,null);
+  await ctx.saveSchedule(planId,planForm());
+  assert.equal(write.scope,'production_schedule');
+  assert.equal(write.properties['開始日期'],undefined);
+  assert.equal(write.properties['狀態'],undefined);
+  assert.equal(write.properties['關聯訂單號'].rich_text[0].text.content,planOrderId);
+  await ctx.saveSchedule(planId,planForm({end:''}));
+  assert.equal(write.properties['結束日期'].date,null);
+});
+
+test('schedule write preserves edits on stale source, avoids an uncertain repeat and distinguishes failed reload',async()=>{
+  const {ctx,messages,page}=planSetup();
+  let writes=0;
+  ctx.notionAPI=async(method)=>method==='GET'?{...page,last_edited_time:'2026-10-02T00:00:00Z'}:(writes++,page);
+  const stale=planForm();
+  await ctx.saveSchedule(planId,stale);
+  assert.match(stale.feedback.textContent,/來源排程已變更/);
+  assert.equal(writes,0);
+
+  ctx.notionAPI=async()=>(writes++,{object:'error',code:'schedule_write_unknown'});
+  const uncertain=planForm();
+  await ctx.saveSchedule('',uncertain);
+  await ctx.saveSchedule('',uncertain);
+  assert.match(uncertain.feedback.textContent,/尚未確認/);
+  assert.equal(uncertain.button.disabled,true);
+  assert.equal(writes,1);
+
+  ctx.notionAPI=async()=>(writes++,page);
+  ctx.loadSchedule=async()=>false;
+  await ctx.saveSchedule('',planForm());
+  assert(messages.some(m=>m.includes('已儲存，但清單更新失敗')));
+  assert.equal(writes,2);
+});
+
+test('review roles and stale schedule reads keep editing unavailable',async()=>{
+  const {ctx}=planSetup('viewer');
+  assert.match(ctx.renderSchedule(),/合成組立/);
+  assert.doesNotMatch(ctx.renderSchedule(),/新增排程|編輯排程/);
+  let writes=0;
+  ctx.notionAPI=async()=>(writes++,{});
+  await ctx.saveSchedule('',planForm());
+  assert.equal(writes,0);
+  ctx.ROLE='manager';
+  assert.doesNotMatch(ctx.renderSchedule(),/合成組立/);
+  vm.runInContext("scheduleOwner={token:TOKEN,role:ROLE};scheduleLoadError='來源失敗';",ctx);
+  assert.match(ctx.renderSchedule(),/上次讀回/);
+  assert.doesNotMatch(ctx.renderSchedule(),/編輯排程/);
+});
+
+test('denied schedule writes keep the form open, retain input and avoid a success announcement',async()=>{
+  const {ctx,messages}=planSetup();
+  let closed=0;
+  ctx.closeModal=()=>closed++;
+  ctx.notionAPI=async()=>({object:'error',status:403});
+  const form=planForm({person:'未送出班組'});
+  await ctx.saveSchedule('',form);
+  assert.equal(closed,0);
+  assert.equal(form.elements.person.value,'未送出班組');
+  assert.equal(form.button.disabled,false);
+  assert.match(form.feedback.textContent,/無法儲存排程/);
+  assert.deepEqual(messages,[]);
+});
+
+test('Notion response loss and ambiguous server errors never replay a schedule mutation',async()=>{
+  const {ctx}=planSetup();
+  let calls=0;
+  Object.assign(ctx,{AbortSignal,PROXY:'https://synthetic.test',NOTION_MAX_RETRIES:2,
+    isMutatingNotionCall:method=>method==='POST'||method==='PATCH',waitNotionTurn:async()=>{}});
+  const from=html.indexOf('async function notionProxyRequest('),to=html.indexOf('function advancesNotionCacheEpoch(',from);
+  vm.runInContext(html.slice(from,to),ctx);
+  for(const fetch of [async()=>{throw Error('Interrupted');},async()=>({status:500,text:async()=>JSON.stringify({object:'error'})})]){
+    ctx.fetch=(...args)=>(calls++,fetch(...args));
+    const result=await ctx.notionProxyRequest({method:'POST',scope:'production_schedule',endpoint:'pages'});
+    assert.equal(result.code,'schedule_write_unknown');
+  }
+  assert.equal(calls,2);
+});
