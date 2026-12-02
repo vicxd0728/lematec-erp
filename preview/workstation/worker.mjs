@@ -71,7 +71,15 @@ export class PilotStation {
           return [key,ledger];
         });
         const ledger=ledgers.find(([key])=>key===batch)[1];
-        const receipt=isWrite?ledger.accept(command,Date.now(),role):null;
+        let receipt=null, conflict=null;
+        if(isWrite){
+          try{
+            receipt=ledger.accept(command,Date.now(),role);
+          }catch(err){
+            if(err.status!==409) throw err;
+            conflict=err;
+          }
+        }
         const current=ledger.state();
         const {timing,reworkReport,...other}=current;
         const supervisor=role==='supervisor';
@@ -83,6 +91,7 @@ export class PilotStation {
             pause:pause?{reason:pause.reason,startedAt:pause.startedAt}:null,shortfall:shortClose?.remaining??0,
             reworkRemaining:rework?.remaining??0,...(supervisor?{reworkSummary:report}:{})};
         });
+        if(conflict) return json({error:conflict.message,state},409);
         return json(receipt?{...receipt,state}:state);
       });
     }catch(err){

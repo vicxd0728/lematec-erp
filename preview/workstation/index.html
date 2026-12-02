@@ -82,6 +82,7 @@ const demoPath = window.location.pathname;
 const orderPath = demoPath.split('/').slice(0,3).join('/');
 const supervisor = session?.role === 'supervisor';
 const key = 'lematec-station-pilot-v1-pending' + demoPath + (supervisor ? '-supervisor' : '');
+const pendingPrefix = key + ':';
 let correctionDraft = {};
 let pauseDraft = null;
 let batchDecisionDraft = '';
@@ -93,8 +94,23 @@ byId('switch-role').href = supervisor ? demoPath : demoPath+'?role=supervisor';
 byId('switch-role').textContent = supervisor ? '切換組立人員' : '切換主管';
 const date = new Intl.DateTimeFormat('zh-TW',{timeZone:'Asia/Taipei',dateStyle:'short',timeStyle:'medium',hour12:false});
 let state, pending = null, busy = false, refreshing = false, storageAvailable = true;
-try { pending = JSON.parse(localStorage.getItem(key) || 'null'); }
-catch { storageAvailable = false; }
+function syncPending() {
+  try {
+    const legacy = localStorage.getItem(key);
+    const storedKey = Object.keys(localStorage).filter(name => name.startsWith(pendingPrefix)).sort()[0];
+    pending = JSON.parse(legacy || (storedKey && localStorage.getItem(storedKey)) || 'null');
+  } catch {
+    storageAvailable = false;
+  }
+}
+function clearPending(command) {
+  localStorage.removeItem(pendingPrefix + command.requestId);
+  const legacy = JSON.parse(localStorage.getItem(key) || 'null');
+  if (legacy?.requestId === command.requestId) localStorage.removeItem(key);
+  pending = null;
+  syncPending();
+}
+syncPending();
 
 function tell(text, warning = false) {
   const node = byId('message');
@@ -536,18 +552,24 @@ function drawCorrection(container,events) {
   });
   container.append(form);
 }
+function matchesBatch(current) {
+  return current?.job?.batch === (demoPath===orderPath?'A':'B') && Array.isArray(current.batches);
+}
+async function fetchState() {
+  const response = await fetch(demoPath+'/state', {headers:{'X-Pilot-Session':session.token},cache:'no-store',signal:AbortSignal.timeout(6000)});
+  if (!response.ok) throw new Error();
+  const current = await response.json();
+  if (!matchesBatch(current)) throw new Error();
+  return current;
+}
 async function load() {
   if (busy || refreshing) return;
   refreshing = true;
   byId('refresh').disabled = true;
   byId('retry').disabled = true;
   try {
-    const response = await fetch(demoPath+'/state', {headers:{'X-Pilot-Session':session.token},cache:'no-store', signal:AbortSignal.timeout(6000)});
-    if (!response.ok) throw new Error();
-    const current = await response.json();
-    const expectedBatch = demoPath===orderPath?'A':'B';
-    if (current.job?.batch !== expectedBatch || !Array.isArray(current.batches)) throw new Error();
-    state = current;
+    state = await fetchState();
+    syncPending();
     tell(storageAvailable ? (pending ? '上一筆送出結果待確認。請重試原操作。' : '') : '瀏覽器無法保存送出編號，請允許測試網站儲存資料。', !!pending || !storageAvailable);
   } catch {
     state = null;
@@ -558,9 +580,15 @@ async function load() {
   }
 }
 function begin(type, quantityDelta = 0, details = {}) {
-  if (pending || busy || refreshing || !state || !storageAvailable) return;
+  if (busy || refreshing || !state || !storageAvailable) return;
+  syncPending();
+  if (pending || !storageAvailable) {
+    tell(pending ? '上一筆送出結果待確認。請重試原操作。' : '瀏覽器無法保存送出編號，請允許測試網站儲存資料。', true);
+    draw();
+    return;
+  }
   const command = {type, quantityDelta, workUnitId:state.job.workUnitId, expectedVersion:state.version, occurredAt:new Date().toISOString(), requestId:crypto.randomUUID(),...details};
-  try { localStorage.setItem(key, JSON.stringify(command)); }
+  try { localStorage.setItem(pendingPrefix + command.requestId, JSON.stringify(command)); }
   catch {
     tell('瀏覽器未能保存操作。請允許測試網站儲存後再試。', true);
     return;
@@ -570,29 +598,27 @@ function begin(type, quantityDelta = 0, details = {}) {
 }
 async function send() {
   if (!pending || busy || refreshing) return;
+  const command = pending;
   busy = true;
   tell('等待測試服務確認…');
   draw();
   try {
-    const response = await fetch(demoPath+'/events', {method:'POST',headers:{'Content-Type':'application/json','X-Pilot-Session':session.token},body:JSON.stringify(pending),signal:AbortSignal.timeout(6000)});
+    const response = await fetch(demoPath+'/events', {method:'POST',headers:{'Content-Type':'application/json','X-Pilot-Session':session.token},body:JSON.stringify(command),signal:AbortSignal.timeout(6000)});
     const data = await response.json();
-    if (response.ok && data.event?.requestId === pending.requestId && data.state) {
-      localStorage.removeItem(key);
-      pending = null;
+    if (response.ok && data.event?.requestId === command.requestId && matchesBatch(data.state)) {
+      clearPending(command);
       correctionDraft = {};
       if (data.event.type==='pause') pauseDraft=null;
       if (['short_close','reopen'].includes(data.event.type)) batchDecisionDraft='';
       if (['rework_open','rework_done'].includes(data.event.type)) reworkDraft={};
       state = data.state;
-      tell((data.duplicate ? '已找回原回執 · ' : '已記錄 · ') + data.event.eventId);
+      tell((data.duplicate ? '已找回原回執 · ' : '已記錄 · ') + data.event.eventId + (pending ? '。另有一筆操作待確認。' : ''), !!pending);
     } else if (response.status === 401) {
       tell(data.error, true);
     } else if ([400,403,404,409,413,415].includes(response.status) && data.error) {
-      localStorage.removeItem(key);
-      pending = null;
+      clearPending(command);
       try {
-        const latest = await fetch(demoPath+'/state',{headers:{'X-Pilot-Session':session.token},cache:'no-store',signal:AbortSignal.timeout(6000)});
-        state = latest.ok ? await latest.json() : null;
+        state = matchesBatch(data.state) ? data.state : await fetchState();
       } catch { state = null; }
       tell(data.error + (state ? '' : ' 請按「重新讀取」。'), true);
     } else throw new Error();
@@ -605,6 +631,18 @@ async function send() {
 }
 byId('retry').addEventListener('click',send);
 byId('refresh').addEventListener('click',load);
+window.addEventListener('storage',event=>{
+  if (event.storageArea!==localStorage || (event.key!==null && event.key!==key && !event.key.startsWith(pendingPrefix)) || busy || refreshing) return;
+  const previous = pending?.requestId;
+  syncPending();
+  if (pending?.requestId===previous) return;
+  if (pending) {
+    tell('上一筆送出結果待確認。請重試原操作。', true);
+    draw();
+  } else {
+    load();
+  }
+});
 load();
 </script>
 </body>
