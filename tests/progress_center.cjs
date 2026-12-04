@@ -750,11 +750,20 @@ test('editing exposes all planning fields and leaves unchanged status and timest
 test('schedule write preserves edits on stale source, avoids an uncertain repeat and distinguishes failed reload',async()=>{
   const {ctx,messages,page}=planSetup();
   let writes=0;
-  ctx.notionAPI=async(method)=>method==='GET'?{...page,last_edited_time:'2026-10-02T00:00:00Z'}:(writes++,page);
+  let conflictRequests=0;
+  ctx.notionAPI=async(method,_path,body)=>{
+    conflictRequests++;
+    assert.equal(method,'PATCH');
+    assert.equal(body.expected_last_edited_time,planUpdated);
+    assert.deepEqual(Object.keys(body.expected_properties),Object.keys(body.properties));
+    assert.equal(body.expected_properties['負責人'],null);
+    return {object:'error',status:409,code:'schedule_version_conflict'};
+  };
   const stale=planForm();
   await ctx.saveSchedule(planId,stale);
-  assert.match(stale.feedback.textContent,/來源排程已變更/);
-  assert.equal(writes,0);
+  assert.match(stale.feedback.textContent,/排程已由其他人更新/);
+  assert.equal(stale.elements.person.value,'甲班');
+  assert.equal(conflictRequests,1);
 
   ctx.notionAPI=async()=>(writes++,{object:'error',code:'schedule_write_unknown'});
   const uncertain=planForm();

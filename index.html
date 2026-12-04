@@ -1972,7 +1972,8 @@ html[data-theme="warm"] #themePanel{
 .production-plan-day b{padding:1px 3px;border-radius:5px;background:var(--bg3);color:var(--cyan2);font-size:.72rem}
 .production-plan-day[aria-pressed=true]{border-color:var(--blue);background:var(--bg3)}
 .production-plan-day[aria-current=date]>span{font-weight:800;color:var(--cyan2)}
-.production-plan-form [data-schedule-feedback]{margin:0}
+.production-plan-form [data-schedule-feedback]{margin:0;flex:0 0 100%;box-sizing:border-box}
+@media(max-width:599px){.production-plan-form .form-actions{z-index:1;background:var(--bg2)}}
 @media(max-width:1050px){.production-plan-filters{grid-template-columns:repeat(2,minmax(0,1fr))}.production-plan-filters label:first-child{grid-column:1/-1}}
 @media(max-width:680px){.production-plan-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.production-plan-list{grid-template-columns:1fr}.production-plan-filters select,.production-plan-form .inp,.production-plan-actions .btn{min-height:42px}.production-plan-day{min-height:44px;flex-direction:column;justify-content:center}}
 .order-deadline-workbench{max-width:1200px;margin:0 auto}
@@ -6915,7 +6916,7 @@ async function notionProxyRequest(payload,actionLabel='Notion API'){
       }
       return lastData;
     }
-    if(scheduleWrite&&(res.status>=500||data?.code==='parse_error'))return uncertainSchedule();
+    if(scheduleWrite&&((res.status>=500&&data?.code!=='schedule_source_unavailable')||data?.code==='parse_error'))return uncertainSchedule();
     if(isNotionRateLimit(res,data)&&attempt<NOTION_MAX_RETRIES){
       const wait=notionRetryDelay(attempt);
       if(attempt===0) showToast(`⏳ Notion 忙碌，正在自動重試 ${actionLabel}...`,'warn',6000);
@@ -14428,7 +14429,8 @@ function parseSchedulePage(page){
   const p=page.properties||{};
   return {id:page.id,name:getTitle(p,'排程名稱'),type:p['類型']?.select?.name||'',person:getRichText(p,'負責人'),
     startDate:p['開始日期']?.date?.start||'',endDate:p['結束日期']?.date?.start||'',orderRef:getRichText(p,'關聯訂單號'),
-    priority:p['優先級']?.select?.name||'',status:p['狀態']?.select?.name||'',note:getRichText(p,'備註'),lastEdited:page.last_edited_time||''};
+    priority:p['優先級']?.select?.name||'',status:p['狀態']?.select?.name||'',note:getRichText(p,'備註'),
+    lastEdited:page.last_edited_time||'',sourceProperties:p};
 }
 function renderCurrentSchedule(){
   if(CURRENT_TAB==='schedule'&&progressCenterView==='legacy')renderTab('schedule');
@@ -14652,8 +14654,11 @@ function openScheduleForm(data){
       <label class="production-plan-full">關聯 ERP 訂單<select class="inp" name="orderId">${scheduleOption('','未選訂單',selected)}${orderChoices.map(order=>scheduleOption(order.id,[order.no||'未編號',order.matCode||order.product||'',order.customer||order.cust||'',order.deadline||''].filter(Boolean).join(' · '),selected)).join('')}${selected&&!orderChoices.some(order=>order.id===selected)?scheduleOption(selected,data.orderLabel||'保留現有原訂單關聯',selected):''}</select></label>
       ${data.orderRef&&!currentOrder?`<label class="production-plan-full">舊單號（待核對）<input class="inp" name="legacyOrder" value="${escapeHtml(data.orderRef)}"></label>`:''}
       <label class="production-plan-full">備註<textarea class="inp" name="note" rows="3" maxlength="1800">${escapeHtml(data.note||'')}</textarea></label>
-      <p class="production-plan-full info-warn" data-schedule-feedback role="status" hidden></p>
-      <div class="form-actions production-plan-full"><button type="button" class="btn btn-ghost" onclick="closeModal()">關閉</button><button type="submit" class="btn btn-blue">儲存排程</button></div>
+      <div class="form-actions production-plan-full">
+        <p class="production-plan-full info-warn" data-schedule-feedback role="status" hidden></p>
+        <button type="button" class="btn btn-ghost" onclick="closeModal()">關閉</button>
+        <button type="submit" class="btn btn-blue">儲存排程</button>
+      </div>
     </form>`;
   openSharedModal();
 }
@@ -14704,19 +14709,13 @@ async function saveSchedule(id,form){
   const button=form.querySelector('button[type="submit"]');
   button.disabled=true;message('正在儲存排程…',false);
   const owner={token:TOKEN,role:ROLE};
-  let sent=false;
+  const payload=id?{
+    properties,
+    expected_last_edited_time:original.lastEdited,
+    expected_properties:Object.fromEntries(Object.keys(properties).map(key=>[key,original.sourceProperties[key]??null])),
+  }:{parent:{database_id:DB.schedule},properties};
   try{
-    if(original){
-      _notionCacheEpoch++;
-      const current=await notionAPI('GET',`pages/${id}`,null,'production_schedule');
-      if(!schedulePageMatches(current)||current.last_edited_time!==original.lastEdited){
-        message('來源排程已變更或暫時無法核對。請先重新整理，再編輯最新資料。');return;
-      }
-    }
-    if(owner.token!==TOKEN||owner.role!==ROLE||!form.isConnected)return;
-    sent=true;
-    const result=await notionAPI(id?'PATCH':'POST',id?`pages/${id}`:'pages',
-      id?{properties}:{parent:{database_id:DB.schedule},properties},'production_schedule');
+    const result=await notionAPI(id?'PATCH':'POST',id?`pages/${id}`:'pages',payload,'production_schedule');
     if(owner.token!==TOKEN||owner.role!==ROLE)return;
     if(result?.code==='schedule_write_unknown'||(!result?.id&&result?.object!=='error')){
       form.dataset.submitUnknown='true';
@@ -14725,6 +14724,11 @@ async function saveSchedule(id,form){
     if(result?.object==='error'){
       const status=result.status;
       message(status===403||status===401?'目前帳號無法儲存排程。請確認登入和權限。':
+        result.code==='schedule_version_conflict'?'排程已由其他人更新。本次填寫仍在。請記下修改，關閉後按清單的「重新整理」，再核對最新資料。':
+        result.code==='schedule_busy'?'另一筆排程修改正在儲存。請等候後核對最新資料。':
+        result.code==='schedule_pending_confirmation'?'前一筆排程寫入待確認。請重新整理排程；若仍顯示待確認，請廠長到 Notion 核對原紀錄。':
+        result.code==='schedule_version_required'?'排程版本已更新。請重新整理 ERP 再編輯。':
+        result.code==='schedule_source_unavailable'?(result.message||'排程來源暫時無法讀取。請稍候再試。'):
         status===429?'排程來源忙碌。請稍候再儲存。':'排程未能儲存。請確認欄位或重新整理後再試。');
       return;
     }
@@ -14743,12 +14747,8 @@ async function saveSchedule(id,form){
     if(CURRENT_TAB==='schedule'&&progressCenterView==='productionQueue')loadProductionQueue();
   }catch{
     if(owner.token!==TOKEN||owner.role!==ROLE)return;
-    if(sent){
-      form.dataset.submitUnknown='true';
-      message('排程儲存結果尚未確認。關閉本視窗並重新整理排程清單，核對是否已儲存。');
-    }else{
-      message('暫時無法核對排程。請重新整理清單，確認結果。');
-    }
+    form.dataset.submitUnknown='true';
+    message('排程儲存結果尚未確認。關閉本視窗並重新整理排程清單，核對是否已儲存。');
   }finally{
     scheduleSaving=false;
     if(form.isConnected&&form.dataset.submitUnknown!=='true')button.disabled=false;

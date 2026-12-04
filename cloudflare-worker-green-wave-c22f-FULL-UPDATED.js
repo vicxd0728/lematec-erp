@@ -318,6 +318,10 @@ export default {
       }
 
       const normalizedMethod = String(method || 'GET').toUpperCase();
+      if (scope === 'production_schedule' && normalizedMethod === 'PATCH') {
+        return await guardedProductionScheduleUpdate(env, cors, {token, role, endpoint, body});
+      }
+
       if (['PATCH', 'DELETE'].includes(normalizedMethod) || (normalizedMethod === 'POST' && !/\/query(?:\?|$)/.test(endpoint || '') && endpoint !== 'search')) {
         if (cleanText(role).toLowerCase() === 'viewer' ||
             (cleanText(role).toLowerCase() === 'ai' && !(await aiNoteProxyMutationAllowed(normalizedMethod, endpoint, body, scope, token)))) {
@@ -454,12 +458,147 @@ function withProxyHeaders(response, cors, cacheState) {
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
+const PRODUCTION_SCHEDULE_FIELDS = ['排程名稱','類型','優先級','負責人','關聯訂單號','備註','狀態','開始日期','結束日期'];
+const scheduleWriteError = (status, code, message) =>
+  Response.json({object:'error', status, code, message}, {status, headers:{'Cache-Control':'no-store'}});
+
+async function guardedProductionScheduleUpdate(env, cors, {token, role, endpoint, body}) {
+  const rawId = /^pages\/([0-9a-f-]+)$/i.exec(endpoint || '')?.[1];
+  const id = canonicalNotionId(rawId);
+  const properties = body?.properties;
+  const expected = body?.expected_properties;
+  const fields = Object.keys(properties || {});
+  const deny = (status, code, message) => withProxyHeaders(scheduleWriteError(status, code, message), cors, 'BYPASS');
+  if (typeof token !== 'string' || !token.trim()) {
+    return deny(401, 'schedule_unauthorized', '請重新登入後再修改排程。');
+  }
+  if (!['vic','manager','warehouse'].includes(cleanText(role).toLowerCase())) {
+    return deny(403, 'schedule_role_denied', '此角色無法修改生產排程。');
+  }
+  if (!/^(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i.test(rawId || '') ||
+      !fields.length || fields.some(field => !PRODUCTION_SCHEDULE_FIELDS.includes(field))) {
+    return deny(400, 'schedule_invalid_update', '排程或修改欄位不正確。請重新開啟該排程。');
+  }
+  if (typeof body.expected_last_edited_time !== 'string' ||
+      !Number.isFinite(Date.parse(body.expected_last_edited_time)) ||
+      !expected || Object.keys(expected).length !== fields.length || fields.some(field => !Object.hasOwn(expected, field))) {
+    return deny(428, 'schedule_version_required', '缺少排程版本。請重新整理 ERP 再編輯。');
+  }
+  if (!env.PRODUCTION_SCHEDULE_GUARD) {
+    return deny(503, 'schedule_source_unavailable', '排程寫入服務暫時無法使用。');
+  }
+  const namespace = env.PRODUCTION_SCHEDULE_GUARD;
+  const target = namespace.get(namespace.idFromName(id));
+  const response = await target.fetch('https://schedule.internal/update', {
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({id, token, properties, expected, editedAt:body.expected_last_edited_time}),
+  });
+  return withProxyHeaders(response, cors, 'BYPASS');
+}
+
+function stableScheduleValue(value) {
+  if (Array.isArray(value)) return value.map(stableScheduleValue);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.keys(value).sort().map(key => [key, stableScheduleValue(value[key])]));
+  }
+  return value;
+}
+
+function productionSchedulePage(page, id) {
+  return page?.object === 'page' && canonicalNotionId(page.id) === id && !page.archived && !page.in_trash &&
+    !page.is_archived && canonicalNotionId(page.parent?.database_id || page.parent?.data_source_id) === canonicalNotionId(BOARD_DB.schedule);
+}
+
+async function productionScheduleFingerprint(page) {
+  const state = PRODUCTION_SCHEDULE_FIELDS.map(field => stableScheduleValue(page.properties?.[field] ?? null));
+  const bytes = new TextEncoder().encode(JSON.stringify([page.last_edited_time, state]));
+  return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function schedulePropertyMatches(actual, proposed) {
+  if (!proposed || typeof proposed !== 'object') return false;
+  if (Object.hasOwn(proposed, 'select')) return (actual?.select?.name ?? null) === (proposed.select?.name ?? null);
+  if (Object.hasOwn(proposed, 'date')) return (actual?.date?.start ?? null) === (proposed.date?.start ?? null);
+  const kind = Array.isArray(proposed.title) ? 'title' : 'rich_text';
+  if (!Array.isArray(proposed[kind]) || !Array.isArray(actual?.[kind])) return false;
+  const text = entries => entries.map(entry => entry.plain_text ?? entry.text?.content ?? '').join('');
+  return text(actual[kind]) === text(proposed[kind]);
+}
+
+async function scheduleNotionPage(id, token, properties) {
+  return fetch("https://api.notion.com/v1/pages/"+id, {
+    method:properties ? 'PATCH' : 'GET',
+    headers:{'Authorization':'Bearer '+token,'Notion-Version':'2022-06-28','Content-Type':'application/json'},
+    ...(properties ? {body:JSON.stringify({properties})} : {}),
+    signal:AbortSignal.timeout(5000),
+  });
+}
+
+// One object per Notion page. Claims in memory cover concurrent fetches, and the
+// durable fingerprint blocks replay of the prior snapshot after an uncertain PATCH or instance restart.
+export class ProductionScheduleGuard {
+  constructor(state) {
+    this.storage = state.storage;
+    this.writing = false;
+  }
+
+  async fetch(request) {
+    if (this.writing) {
+      return scheduleWriteError(409, 'schedule_busy', '另一筆排程修改正在儲存。請等候後重新核對。');
+    }
+    this.writing = true;
+    try {
+      const {id, token, properties, expected, editedAt} = await request.json();
+      const read = await scheduleNotionPage(id, token).catch(() => null);
+      if (read?.status === 401 || read?.status === 403) {
+        return scheduleWriteError(read.status, 'schedule_unauthorized', '目前帳號無法存取排程。');
+      }
+      if (!read?.ok && read?.status !== 404) {
+        return scheduleWriteError(503, 'schedule_source_unavailable', '暫時無法核對最新排程，這次沒有送出修改。');
+      }
+      const page = await read.json().catch(() => null);
+      if (!productionSchedulePage(page, id) || typeof page.last_edited_time !== 'string') {
+        return scheduleWriteError(404, 'schedule_source_unavailable', '找不到原排程或排程已封存。');
+      }
+      const stale = page.last_edited_time !== editedAt || Object.keys(properties).some(field =>
+        JSON.stringify(stableScheduleValue(page.properties?.[field] ?? null)) !== JSON.stringify(stableScheduleValue(expected[field])));
+      if (stale) {
+        return scheduleWriteError(409, 'schedule_version_conflict', '排程已由其他人更新。請核對最新資料再儲存。');
+      }
+
+      const before = await productionScheduleFingerprint(page);
+      const previous = await this.storage.get('last-write-base');
+      if (previous === before) {
+        return scheduleWriteError(409, 'schedule_pending_confirmation', '排程正在等待前一次寫入的資料確認。請重新讀取原排程。');
+      }
+      await this.storage.put('last-write-base', before);
+      const patch = await scheduleNotionPage(id, token, properties).catch(() => null);
+      if (patch && [400,401,403,404,422,429].includes(patch.status)) {
+        if (previous) await this.storage.put('last-write-base', previous);
+        else await this.storage.delete('last-write-base');
+        return scheduleWriteError(patch.status, 'schedule_write_rejected', 'Notion 未接受這次排程修改。');
+      }
+      const saved = patch?.ok ? await patch.json().catch(() => null) : null;
+      if (!productionSchedulePage(saved, id) ||
+          !Object.entries(properties).every(([field, proposed]) => schedulePropertyMatches(saved.properties?.[field], proposed)) ||
+          await productionScheduleFingerprint(saved) === before) {
+        return scheduleWriteError(503, 'schedule_write_unknown', '排程儲存結果尚未確認。請核對原排程，避免重送。');
+      }
+      return Response.json(saved, {headers:{'Cache-Control':'no-store'}});
+    } finally {
+      this.writing = false;
+    }
+  }
+}
+
 const BOARD_DB = {
   materials: '43d801b4-a787-4101-bd12-d8b8199385c7',
   orders: '50b7ce68-437e-431f-9a4f-a0d0d65a7b25',
   inbound: 'cff100a4-ddcd-4bda-b8d7-57d44c4b3ce4',
   corders: '64d6326e-c82a-4f5f-bccc-b34833f823c3',
   leave: '897e8784-4c2d-452c-a045-c568e175e6d5',
+  schedule: 'c66f324d-59c6-4276-bdc5-b0ec915c9c20',
 };
 
 async function erpBoardSummary(request, env, cors) {
