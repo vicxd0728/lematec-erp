@@ -118,6 +118,53 @@ test('timestamp display uses Taiwan time',()=>{
  assert(c.orderTimelineDate('2026-08-31T10:29:00.000Z').includes('18:29'));
  assert.equal(c.orderTimelineDate('2026-08-31'),'2026-08-31');
 });
+test('timeline pagination collects all pages and rejects missing or repeated cursors',async()=>{
+ const source=html.slice(html.indexOf('async function orderTimelineQuery'),html.indexOf('async function loadOrderProgress'));
+ for(const mode of ['valid','missing','repeated']){
+  const cursors=[];
+  const context=vm.createContext({orderTimelineNotion:async(_method,_endpoint,body)=>{
+   cursors.push(body.start_cursor);
+   if(cursors.length>2)throw Error('unexpected repeat');
+   return {results:[cursors.length],has_more:cursors.length===1||mode==='repeated',next_cursor:mode==='missing'?null:'page-2'};
+  }});
+  vm.runInContext(source,context);
+  const result=context.orderTimelineQuery('orders',{});
+  if(mode==='valid')assert.deepEqual(Array.from(await result),[1,2]);
+  else await assert.rejects(result,/資料分頁未完成/);
+  assert.deepEqual(cursors,mode==='missing'?[undefined]:[undefined,'page-2']);
+ }
+});
+test('timeline overlaps ID-based picking with number verification and excludes ambiguous stock links',async()=>{
+ const source=html.slice(html.indexOf('async function loadOrderProgress'),html.indexOf('async function openOrderTimeline'));
+ for(const unique of [true,false]){
+  const calls=[];
+  let release;
+  const numberMatches=new Promise(resolve=>{release=resolve;});
+  const context=vm.createContext({TOKEN:'mock',orders:[order],PROXY:'https://offline.invalid',
+   DB:{orders:'orders',qcInspection:'qc'},erpWorkerHeaders:()=>({}),canonicalPageId:c.canonicalPageId,getTitle:c.getTitle,
+   orderTimelineEvents:c.orderTimelineEvents,
+   orderTimelineNotion:async()=>({object:'page',properties:{'訂單號':order.no}}),
+   orderTimelineQuery:async(db,filter)=>{
+    if(db==='orders'){calls.push('number');return numberMatches;}
+    calls.push(filter.or.some(entry=>entry.rich_text.equals===order.no)?'qc-number':'qc-id');
+    return [];
+   },
+   fetch:async url=>{
+    calls.push(url.includes('/api/picking/list')?'picking':'stock');
+    return {ok:true,json:async()=>({rows:[]})};
+   },
+  });
+  vm.runInContext(source,context);
+  const loading=context.loadOrderProgress(order.id);
+  await new Promise(setImmediate);
+  const beforeVerification=[...calls];
+  release(unique?[order]:[order,{id:'other'}]);
+  const result=await loading;
+  assert.deepEqual(beforeVerification,['number','picking']);
+  assert.deepEqual(calls,unique?['number','picking','qc-number','stock']:['number','picking','qc-id']);
+  if(!unique)assert.equal(result.sourceSummary[2].result,'未查（單號未確認）');
+ }
+});
 test('partial failure still renders available order evidence',async()=>{
  const host={innerHTML:'',appendChild(x){this.marker=x;},contains(x){return this.marker===x;},querySelector(){return {};}};
  const context=vm.createContext({TOKEN:'mock',ROLE:'viewer',orders:[order],crypto:require('node:crypto').webcrypto,

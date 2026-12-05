@@ -48,6 +48,15 @@ class WorkerGateRecoveryTests(unittest.TestCase):
     def test_connection_then_success(self):
         self.assertEqual(self.invoke([URLError('offline'), self.response()]), (2, 1))
 
+    def test_incomplete_responses_retry_until_exact_worker_result(self):
+        for malformed in (b'{"workflow_runs":', b'{}', b'{"workflow_runs":[{"head_sha":"release"}]}'):
+            with self.subTest(malformed=malformed):
+                self.assertEqual(self.invoke([io.BytesIO(malformed), self.response()]), (2, 1))
+
+    def test_incomplete_responses_exhaust_budget_without_publishing(self):
+        with self.assertRaisesRegex(SystemExit, 'timed out; Pages publication blocked'):
+            self.invoke([io.BytesIO(b'{}'), io.BytesIO(b'{"workflow_runs":null}')])
+
     def test_auth_failure_does_not_retry_or_publish(self):
         with self.assertRaisesRegex(SystemExit, 'HTTP 401'):
             self.invoke([HTTPError('https://api.github.com', 401, 'Unauthorized', {}, None)], attempts=1)

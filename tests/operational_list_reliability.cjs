@@ -42,6 +42,73 @@ test('picking API returns records beyond the Supabase 1000-row response cap',asy
   assert.equal(calls.filter(url=>url.includes('/pick_lists?')).length,2);
 });
 
+test('picking API reads only the requested masters and batches their item IDs',async()=>{
+  const source=section(worker,'function chunkRows(','async function sha256Short(')
+    +section(worker,'async function erpPickingList(','async function erpPickingCreate(');
+  const orderId='55555555-5555-4555-8555-555555555555';
+  for(const [query,limit,expectedBatches] of [['limit=20',20,[20]],[`order_id=${orderId}&limit=202`,202,[100,100,2]]]){
+    const masters=[];
+    const itemBatches=[];
+    const ctx=vm.createContext({URL,cleanText:value=>String(value||''),
+      getSupabaseInventoryContext:async()=>({organization:{id:'org'}}),
+      supabaseFetch:async(_env,url)=>{
+        const {pathname,searchParams}=new URL(`https://local${url}`);
+        const pageLimit=Number(searchParams.get('limit'));
+        const offset=Number(searchParams.get('offset'));
+        if(pathname.endsWith('/pick_lists')){
+          masters.push(pageLimit);
+          return Array.from({length:Math.min(pageLimit,2500-offset)},(_,i)=>({id:`p-${offset+i}`}));
+        }
+        const filter=searchParams.get('pick_list_id');
+        assert.match(filter,/^in\.\(.+\)$/);
+        const ids=filter.slice(4,-1).split(',');
+        itemBatches.push(ids);
+        return ids.map(id=>({id:`i-${id}`,pick_list_id:id}));
+      },
+      respOK:(_cors,data)=>data,resp400:()=>({status:400}),resp500:(_cors,error)=>({error}),
+      taipeiISOString:()=>'',normalizePickingItems:rows=>rows,
+    });
+    vm.runInContext(source,ctx);
+    const result=await ctx.erpPickingList({url:`https://local/api/picking/list?${query}`},{},{});
+    assert.equal(result.error,undefined);
+    assert.equal(result.rows.length,limit);
+    assert.deepEqual(masters,[limit]);
+    assert.deepEqual(itemBatches.map(ids=>ids.length),expectedBatches);
+    assert.equal(new Set(itemBatches.flat()).size,limit);
+    assert(result.rows.every(row=>row.items.length===1&&row.items[0].pick_list_id===row.id));
+  }
+});
+
+test('Worker Notion pagination rejects incomplete pages instead of returning partial results',async()=>{
+  const source=section(worker,'async function notionQueryAll(','async function erpB2bOrderCreate(');
+  for(const mode of ['valid','invalid-results','missing','repeated']){
+    const cursors=[];
+    const ctx=vm.createContext({fetch:async(_url,request)=>{
+      cursors.push(JSON.parse(request.body).start_cursor);
+      if(cursors.length>2)throw Error('unexpected repeat');
+      return {ok:true,json:async()=>({results:mode==='invalid-results'?null:[cursors.length],
+        has_more:cursors.length===1||mode==='repeated',next_cursor:mode==='missing'?null:'page-2'})};
+    }});
+    vm.runInContext(source,ctx);
+    const result=ctx.notionQueryAll('mock','orders');
+    if(mode==='valid')assert.deepEqual(Array.from(await result),[1,2]);
+    else await assert.rejects(result,mode==='invalid-results'?/format invalid/:/pagination incomplete/);
+    assert.deepEqual(cursors,mode==='valid'||mode==='repeated'?[undefined,'page-2']:[undefined]);
+  }
+});
+
+test('Supabase pagination fails clearly when a later page is malformed',async()=>{
+  const offsets=[];
+  const ctx=vm.createContext({URL,supabaseFetch:async(_env,url)=>{
+    const offset=new URL(`https://local${url}`).searchParams.get('offset');
+    offsets.push(offset);
+    return offset==='0'?[{id:'p-1'}]:{unexpected:true};
+  }});
+  vm.runInContext(section(worker,'async function supabaseAll(','async function sha256Short('),ctx);
+  await assert.rejects(ctx.supabaseAll({},'/rest/v1/pick_lists',1),/list response format invalid/);
+  assert.deepEqual(offsets,['0','1']);
+});
+
 test('stock-log 30 and 90 day filters use days and render only one page',()=>{
   const rows=Array.from({length:150},(_,i)=>({date:'2026-09-20',matName:'接頭',ref:`R-${i}`,qty:1,before:2,after:3,type:'領料'}));
   rows.push({date:'2026-07-20',matName:'舊單',ref:'JULY',qty:1,before:2,after:3,type:'領料'});

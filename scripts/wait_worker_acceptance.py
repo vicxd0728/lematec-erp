@@ -34,7 +34,18 @@ def main(attempts=120, interval=10):
             'Accept': 'application/vnd.github+json', 'User-Agent': 'lematec-pages-acceptance'})
         try:
             with urlopen(request, timeout=30) as response:
-                runs = json.load(response)['workflow_runs']
+                payload = json.load(response)
+            runs = payload.get('workflow_runs') if isinstance(payload, dict) else None
+            if not isinstance(runs, list) or any(
+                not isinstance(run, dict) or type(run.get('run_number')) is not int
+                or type(run.get('run_attempt', 1)) is not int for run in runs
+            ):
+                raise ValueError('Invalid workflow run list')
+        except ValueError:
+            print(f'GitHub Worker status response incomplete; retry {attempt + 1}/{attempts}', flush=True)
+            if attempt + 1 < attempts:
+                time.sleep(interval)
+            continue
         except HTTPError as exc:
             if exc.code not in (408, 429, 500, 502, 503, 504):
                 raise SystemExit(f'GitHub Worker status request rejected (HTTP {exc.code}); Pages publication blocked.') from None

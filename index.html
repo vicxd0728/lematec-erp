@@ -18310,12 +18310,13 @@ async function orderTimelineNotion(method,endpoint,body=null){
   return data;
 }
 async function orderTimelineQuery(db,filter){
-  const rows=[];let cursor;
+  const rows=[],seen=new Set();let cursor;
   do{
     const data=await orderTimelineNotion('POST',`databases/${db}/query`,{filter,page_size:100,...(cursor?{start_cursor:cursor}:{})});
     if(!Array.isArray(data.results))throw new Error('資料格式異常');
     rows.push(...data.results);cursor=data.has_more?data.next_cursor:null;
-    if(data.has_more&&!cursor)throw new Error('資料分頁未完成');
+    if(data.has_more&&(!cursor||seen.has(cursor)))throw new Error('資料分頁未完成');
+    if(cursor)seen.add(cursor);
   }while(cursor);
   return rows;
 }
@@ -18329,13 +18330,14 @@ async function loadOrderProgress(id){
       const res=await fetch(`${PROXY}${path}`,{headers:erpWorkerHeaders(),cache:'no-store'});
       const data=await res.json();if(!res.ok||data.error||data.ok===false)throw new Error('服務暫時無法讀取');return data;
     };
-    const numberCheck=order.no?await orderTimelineQuery(DB.orders,{property:'訂單號',title:{equals:order.no}}).catch(()=>null):null;
-    const allowNumber=numberCheck?.length===1&&canonicalPageId(numberCheck[0].id)===canonicalPageId(id);
+    const numberCheck=(order.no?orderTimelineQuery(DB.orders,{property:'訂單號',title:{equals:order.no}}).catch(()=>null):Promise.resolve(null))
+      .then(matches=>matches?.length===1&&canonicalPageId(matches[0].id)===canonicalPageId(id));
     const [picking,qc,stock]=await Promise.allSettled([
       api(`/api/picking/list?order_id=${encodeURIComponent(id)}&limit=5000`),
-      orderTimelineQuery(DB.qcInspection,{or:[{property:'關聯訂單號',rich_text:{contains:id}},{property:'關聯訂單號',rich_text:{contains:canonicalPageId(id)}},...(allowNumber?[{property:'關聯訂單號',rich_text:{equals:order.no}}]:[])]}),
-      (async()=>{if(!allowNumber)return [];const rows=[];let offset=0;do{const data=await api(`/api/stock-log/list?mode=all&ref_no=${encodeURIComponent(order.no)}&limit=995&offset=${offset}`);if(!Array.isArray(data.rows))throw new Error('格式異常');rows.push(...data.rows);if(!data.has_more)break;if(!(data.next_offset>offset))throw new Error('分頁未完成');offset=data.next_offset;}while(true);return rows;})(),
+      numberCheck.then(allowNumber=>orderTimelineQuery(DB.qcInspection,{or:[{property:'關聯訂單號',rich_text:{contains:id}},{property:'關聯訂單號',rich_text:{contains:canonicalPageId(id)}},...(allowNumber?[{property:'關聯訂單號',rich_text:{equals:order.no}}]:[])]})),
+      numberCheck.then(async allowNumber=>{if(!allowNumber)return [];const rows=[];let offset=0;do{const data=await api(`/api/stock-log/list?mode=all&ref_no=${encodeURIComponent(order.no)}&limit=995&offset=${offset}`);if(!Array.isArray(data.rows))throw new Error('格式異常');rows.push(...data.rows);if(!data.has_more)break;if(!(data.next_offset>offset))throw new Error('分頁未完成');offset=data.next_offset;}while(true);return rows;}),
     ]);
+    const allowNumber=await numberCheck;
     const issues=[];
     if(!allowNumber)issues.push('訂單號未能確認為唯一，僅顯示能以訂單連結確認的紀錄；未合併單號型庫存紀錄。');
     const sources=[picking,qc,stock],labels=['領料','品檢','庫存異動'];

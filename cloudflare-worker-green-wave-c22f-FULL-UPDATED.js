@@ -679,6 +679,7 @@ async function erpBoardSummary(request, env, cors) {
 async function notionQueryAll(token, databaseId) {
   let cursor = null;
   const results = [];
+  const seen = new Set();
   do {
     const body = { page_size: 100 };
     if (cursor) body.start_cursor = cursor;
@@ -695,8 +696,11 @@ async function notionQueryAll(token, databaseId) {
     if (!res.ok || data.object === 'error') {
       throw new Error(data.message || `Notion query failed: ${databaseId}`);
     }
-    results.push(...(data.results || []));
+    if (!Array.isArray(data.results)) throw new Error('Notion list response format invalid');
+    results.push(...data.results);
     cursor = data.has_more ? data.next_cursor : null;
+    if (data.has_more && (!cursor || seen.has(cursor))) throw new Error('Notion pagination incomplete');
+    if (cursor) seen.add(cursor);
   } while (cursor);
   return results;
 }
@@ -892,15 +896,18 @@ function chunkRows(rows, size = 100) {
   return chunks;
 }
 
-async function supabaseAll(env, path, pageSize = 1000) {
+async function supabaseAll(env, path, pageSize = 1000, maxRows = Infinity) {
+  if (!Number.isInteger(pageSize) || pageSize < 1) throw new Error('Invalid Supabase page size');
   const rows = [];
   const separator = path.includes('?') ? '&' : '?';
-  for (let offset = 0; ; offset += pageSize) {
-    const batch = await supabaseFetch(env, `${path}${separator}limit=${pageSize}&offset=${offset}`);
-    const list = Array.isArray(batch) ? batch : [];
+  for (let offset = 0; offset < maxRows; offset += pageSize) {
+    const limit = Math.min(pageSize, maxRows - offset);
+    const list = await supabaseFetch(env, `${path}${separator}limit=${limit}&offset=${offset}`);
+    if (!Array.isArray(list)) throw new Error('Supabase list response format invalid');
     rows.push(...list);
-    if (list.length < pageSize) return rows;
+    if (list.length < limit) break;
   }
+  return rows;
 }
 
 async function sha256Short(value) {
@@ -2333,24 +2340,29 @@ async function erpPickingList(request, env, cors) {
     // Notion page IDs include UUID v8; the inventory UUID helper is v1-v5 only.
     if(orderId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orderId))return resp400(cors,'Invalid order_id');
     const orderFilter=orderId?`&source_order_notion_page_id=eq.${encodeURIComponent(orderId)}`:'';
-    const limit = Math.max(1, Math.min(5000, Number.isFinite(requestedLimit) ? requestedLimit : 5000));
-    const masters = (await supabaseAll(
+    const limit = Math.max(1, Math.min(5000, Number.isFinite(requestedLimit) ? Math.trunc(requestedLimit) : 5000));
+    const masters = await supabaseAll(
       env,
-      `/rest/v1/pick_lists?organization_id=eq.${encodeURIComponent(organizationId)}&archived_at=is.null${orderFilter}&select=id,pick_number,pick_type,status,production_quantity,picked_at,notes,notion_page_id,product_display,picker_display,source_order_notion_page_id,source,source_payload,created_at,updated_at&order=created_at.desc,id.desc`
-    )).slice(0, limit);
+      `/rest/v1/pick_lists?organization_id=eq.${encodeURIComponent(organizationId)}&archived_at=is.null${orderFilter}&select=id,pick_number,pick_type,status,production_quantity,picked_at,notes,notion_page_id,product_display,picker_display,source_order_notion_page_id,source,source_payload,created_at,updated_at&order=created_at.desc,id.desc`,
+      1000, limit,
+    );
     const masterIds = (Array.isArray(masters) ? masters : []).map((row) => cleanText(row.id)).filter(Boolean);
-    let itemRows = [];
-    if (masterIds.length) {
-      itemRows = await supabaseAll(
-        env,
-        `/rest/v1/pick_items?organization_id=eq.${encodeURIComponent(organizationId)}${orderId?`&pick_list_id=in.(${masterIds.map(encodeURIComponent).join(',')})`:''}&select=id,pick_list_id,material_id,required_quantity,picked_quantity,notes,notion_page_id,item_display,item_type,status,source_material_notion_page_id,source_payload,created_at,updated_at`
-      );
-    }
     const grouped = new Map();
-    for (const row of itemRows) {
-      const key = cleanText(row.pick_list_id);
-      if (!grouped.has(key)) grouped.set(key, []);
-      grouped.get(key).push(row);
+    if (masterIds.length) {
+      // Keep order-scoped requests below the URL limit even when an order has many pick lists.
+      const batches = orderId || limit < 5000 ? chunkRows(masterIds) : [null];
+      for (const ids of batches) {
+        const filter = ids ? `&pick_list_id=in.(${ids.map(encodeURIComponent).join(',')})` : '';
+        const rows = await supabaseAll(
+          env,
+          `/rest/v1/pick_items?organization_id=eq.${encodeURIComponent(organizationId)}${filter}&select=id,pick_list_id,material_id,required_quantity,picked_quantity,notes,notion_page_id,item_display,item_type,status,source_material_notion_page_id,source_payload,created_at,updated_at&order=created_at.asc,id.asc`
+        );
+        for (const row of rows) {
+          const key = cleanText(row.pick_list_id);
+          if (!grouped.has(key)) grouped.set(key, []);
+          grouped.get(key).push(row);
+        }
+      }
     }
     return respOK(cors, {
       ok: true,
