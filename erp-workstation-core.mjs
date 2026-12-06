@@ -145,7 +145,7 @@ function reject(status, message) {
 }
 
 export function openLedger(events, append, job) {
-  function accept(command, now = Date.now(), actorRole, actorAccess=null) {
+  function accept(command, now = Date.now(), actorRole, actorAccess=null, automaticDispatch=false) {
     if (!command || command.workUnitId !== job.workUnitId) reject(404, '找不到這筆組立工單。');
     const {requestId, expectedVersion, type, occurredAt, quantityDelta: inputDelta,
       correctsEventId, correctedQuantity,reopensEventId,reworkQuantity,reworkEventId,finishEventId} = command;
@@ -156,7 +156,8 @@ export function openLedger(events, append, job) {
     const partialClose = type === 'short_close';
     const reopen = type === 'reopen';
     const openRework=type==='rework_open',finishRework=type==='rework_done';
-    if (!workstationRoles.includes(actorRole)&&!(actorRole==='floor'&&actorAccess&&floorActions.includes(type))) {
+    if (!workstationRoles.includes(actorRole)&&!(actorRole==='floor'&&actorAccess&&
+      (floorActions.includes(type)||(automaticDispatch&&type==='dispatch')))) {
       reject(403, '目前角色不得執行這項生產操作。');
     }
     let quantityDelta = inputDelta;
@@ -231,7 +232,7 @@ export function openLedger(events, append, job) {
       if (job.source?.pickingStatus!=='issued'||!job.source.pickingId) {
         reject(409,'本批領料尚未確認。請由倉管核對領料後再派工。');
       }
-      details={pickingId:job.source.pickingId};
+      details={pickingId:job.source.pickingId,...(automaticDispatch?{automatic:true}:{})};
     }
     if (type === 'handoff') {
       if (finishEventId!==state.finishEventId||state.quantity!==job.quantity) {
@@ -389,12 +390,6 @@ function atomicWorkstation(sql,payload,now) {
   sql.exec('CREATE TABLE IF NOT EXISTS floor_samples (batch_id TEXT PRIMARY KEY, product_id TEXT NOT NULL, station_id TEXT NOT NULL, ms_per_unit REAL NOT NULL, submitted_at INTEGER NOT NULL)');
   sql.exec('CREATE INDEX IF NOT EXISTS floor_samples_history ON floor_samples(product_id,station_id,submitted_at)');
   sql.exec('CREATE TABLE IF NOT EXISTS floor_totals (order_id TEXT PRIMARY KEY, body TEXT NOT NULL)');
-  if(payload.kind==='access-order'){
-    if(!actorAccess||![...sql.exec('SELECT id FROM floor_batches WHERE order_id=? LIMIT 1',payload.orderId)].length){
-      reject(404,'找不到已派工的組立單。');
-    }
-    return {allowed:true};
-  }
   if(payload.kind==='list'){
     const ids=Array.isArray(payload.ids)?[...new Set(payload.ids)]:[];
     const rows=[];
@@ -407,18 +402,24 @@ function atomicWorkstation(sql,payload,now) {
   const {source,command,actorRole}=payload;
   const rows=[...sql.exec('SELECT * FROM floor_batches WHERE order_id=? ORDER BY created_at,id',source.id)];
   const read=()=>rows.map(row=>batchState(sql,row,source,now));
-  if(actorAccess&&!rows.length)reject(404,'此組立單尚未派工。');
   if(payload.kind==='read')return {batches:read(),pauseReasons};
   if(!command||!workstationId.test(command.requestId||'')||!workstationId.test(command.workUnitId||'')) {
     reject(400,'缺少有效的操作或批次編號。');
   }
   let row=rows.find(item=>item.id===command.workUnitId);
   const dispatch=command.type==='dispatch';
+  const firstStart=!!actorAccess&&command.type==='start'&&command.expectedVersion===0&&command.workUnitId===command.requestId;
+  const autoCreate=firstStart&&!rows.length;
+  if(actorAccess&&dispatch)reject(403,'請用「開工計時」開始現場工作。');
+  if(firstStart&&!row&&!autoCreate)reject(409,'這張工單已有批次，請重新讀取後選取該批次。');
   const existingEvents=row?readEvents(sql,row.id):[];
   const prior=existingEvents.find(event=>event.requestId===command.requestId);
+  if(prior&&existingEvents[0]?.automatic&&command.requestId===row.id&&!firstStart){
+    reject(409,'首次開工內容已變更。請重新讀取工單。');
+  }
   if(!prior&&!source.writable)reject(409,source.block||'原訂單目前無法操作。');
-  if(dispatch&&!row){
-    const quantity=command.batchQuantity;
+  if((dispatch&&!row)||autoCreate){
+    const quantity=autoCreate?source.planned:command.batchQuantity;
     if(command.workUnitId!==command.requestId||!Number.isSafeInteger(quantity)||quantity<=0)reject(400,'派工件數須為正整數。');
     if(rows.some(item=>JSON.parse(item.job).productId!==source.productId||
       JSON.parse(item.job).source.pickingId!==source.pickingId||
@@ -426,7 +427,7 @@ function atomicWorkstation(sql,payload,now) {
     const allocated=rows.reduce((total,item)=>total+JSON.parse(item.job).quantity,0);
     if(allocated+quantity>source.planned)reject(409,'派工數量超過原單剩餘可派工數量。');
     let window=null;
-    if(command.windowFrom||command.windowTo){
+    if(!autoCreate&&(command.windowFrom||command.windowTo)){
       const from=Date.parse(command.windowFrom),to=Date.parse(command.windowTo);
       if(!Number.isFinite(from)||!Number.isFinite(to)||to<=from||to-from>16*60*60*1000||to<=now){
         reject(400,'請填一段尚未結束的組裝時段，結束須晚於開始，且單段不得超過 16 小時。');
@@ -451,9 +452,14 @@ function atomicWorkstation(sql,payload,now) {
     reject(409,'原訂單料件、數量或領料單已變更，請先人工核對。');
   }
   const ledger=openLedger(existingEvents,event=>{
-    sql.exec('INSERT INTO floor_events (batch_id,sequence,body) VALUES (?,?,?)',row.id,existingEvents.length+1,JSON.stringify(event));
+    sql.exec('INSERT INTO floor_events (batch_id,sequence,body) VALUES (?,?,?)',row.id,event.expectedVersion+1,JSON.stringify(event));
   },job);
-  const receipt=ledger.accept(command,now,actorRole,actorAccess);
+  if(autoCreate){
+    ledger.accept({type:'dispatch',workUnitId:row.id,requestId:crypto.randomUUID(),expectedVersion:0,
+      occurredAt:command.occurredAt,quantityDelta:0},now,actorRole,actorAccess,true);
+  }
+  const acceptedCommand=firstStart&&existingEvents[0]?.automatic?{...command,expectedVersion:1}:command;
+  const receipt=ledger.accept(acceptedCommand,now,actorRole,actorAccess);
   const saved=ledger.state();
   if(!receipt.duplicate&&saved.handoff&&saved.timing.state==='complete'&&saved.timing.activeMs>0&&
     saved.quantity===job.quantity&&saved.reworkReport?.registered===0&&!saved.events.some(event=>event.type==='short_close')){

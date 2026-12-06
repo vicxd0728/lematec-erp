@@ -24,16 +24,19 @@ async function fixture(){
     type,workUnitId:unit,requestId:randomUUID(),expectedVersion:version,quantityDelta,
     occurredAt:new Date(now+seconds*1000).toISOString(),...other,
   });
-  async function send(payload,expected=200){
+  async function run(payload){
     const req=new Request('https://internal.invalid/workstation',{method:'POST',body:JSON.stringify({
       kind:'event',actorRole:'warehouse',source,...payload,
     })});
-    const response=await workstationStorage(req,storage);
+    return workstationStorage(req,storage);
+  }
+  async function send(payload,expected=200){
+    const response=await run(payload);
     const data=await response.json();
     assert.equal(response.status,expected,JSON.stringify(data));
     return data;
   }
-  return {source,command,send,db,now};
+  return {source,command,send,run,db,now};
 }
 
 test('protects exact source, atomically limits split quantities and replays original dispatch',async()=>{
@@ -114,13 +117,12 @@ test('activation is single device, safely retried and revocable without changing
   assert.deepEqual((await send({actorRole:'manager',kind:'access-list'})).grants.map(row=>row.state),['active']);
   const floor={actorRole:'floor',digest};
   assert.equal((await send({...floor,kind:'access-check'})).grant.label,'QA 作業員');
-  await send({...floor,kind:'access-order',orderId:source.id},404);
+  assert.deepEqual((await send({...floor,kind:'read'})).batches,[]);
   await send({...floor,kind:'access-list'},403);
   await send({...floor,kind:'access-revoke',id},403);
   const dispatch=command('dispatch',unit,0,0,0,{requestId:unit,batchQuantity:10});
-  await send({...floor,command:dispatch},404);
+  await send({...floor,command:dispatch},403);
   await send({command:dispatch});
-  assert.equal((await send({...floor,kind:'access-order',orderId:source.id})).allowed,true);
   const started=await send({...floor,command:command('start',unit,1,10)});
   assert.deepEqual(started.event.actorAccess,{id,label:'QA 作業員'});
   await send({...floor,command:command('correct',unit,2,20)},403);
@@ -139,6 +141,33 @@ test('activation is single device, safely retried and revocable without changing
   await send({...floor,digest:otherHash,kind:'access-check'},401);
 });
 
+test('first operator start creates a single full batch only after valid picking, atomically and with one receipt',async()=>{
+  const {source,command,send,run,db}=await fixture();
+  await send({kind:'list'});
+  const floor={actorRole:'floor',digest:'8'.repeat(64)};
+  db.prepare('INSERT INTO floor_access (id,digest,label,created_at,expires_at,creator) VALUES (?,?,?,?,?,?)')
+    .run(randomUUID(),floor.digest,'QA 作業員',Date.now(),Date.now()+3600000,'manager');
+  const unit=randomUUID(),other=randomUUID();
+  const start=command('start',unit,0,10,0,{requestId:unit,batchQuantity:3});
+  assert.deepEqual((await send({...floor,kind:'read'})).batches,[]);
+  await send({...floor,source:{...source,writable:false},command:start},409);
+  await send({...floor,command:{...start,quantityDelta:2}},400);
+  assert.equal(db.prepare('SELECT count(*) n FROM floor_batches').get().n,0);
+  const competing=command('start',other,0,11,0,{requestId:other});
+  const responses=await Promise.all([run({...floor,command:start}),run({...floor,command:competing})]);
+  assert.deepEqual(responses.map(response=>response.status).sort(),[200,409]);
+  const winner=responses[0].ok?start:competing;
+  const result=await responses.find(response=>response.ok).json();
+  assert.equal(result.batches[0].job.quantity,source.planned);
+  assert.equal(result.batches[0].events[0].automatic,true);
+  assert.equal(result.batches[0].status,'running');
+  assert.equal(result.event.actorAccess.label,'QA 作業員');
+  assert.equal((await send({...floor,source:{...source,writable:false},command:winner})).duplicate,true);
+  await send({...floor,command:{...winner,expectedVersion:1}},409);
+  assert.equal(db.prepare('SELECT count(*) n FROM floor_batches').get().n,1);
+  assert.equal(db.prepare('SELECT count(*) n FROM floor_events').get().n,2);
+});
+
 test('pending invitation expiration and revocation leave the device unactivated',async()=>{
   const {send,db}=await fixture();
   for(const revoked of [true,false]){
@@ -152,10 +181,24 @@ test('pending invitation expiration and revocation leave the device unactivated'
   assert.equal((await send({kind:'access-list',actorRole:'manager'})).grants.length,0);
 });
 
+test('ERP shows one stable work link only for active assembly orders',()=>{
+  const html=readFileSync(path.join(__dirname,'..','index.html'),'utf8');
+  const functions=html.slice(html.indexOf('function isSfgProductionOrder('),html.indexOf('function resolveOrderPickPlan('));
+  const context=vm.createContext({});
+  vm.runInContext(functions,context);
+  const id=randomUUID(),order={id,orderType:'半成品',status:'待排程'};
+  const link=context.floorWorkOrderLink(order);
+  assert.ok(link.includes('/workstation/?order='+id));
+  assert.equal(context.floorWorkOrderLink({...order,status:'生產中'}),link);
+  assert.equal(context.floorWorkOrderLink({...order,status:'待檢驗'}),'');
+  assert.equal(context.floorWorkOrderLink({...order,orderType:'國外'}),'');
+  assert.equal(context.floorWorkOrderLink({...order,id:'not-an-order-id'}),'');
+});
+
 test('worker denies anonymous and disallowed role requests and keeps exact order and picking validation read-only',async()=>{
   const {workstationId,workstationRoles,floorActions}=await import('../erp-workstation-core.mjs');
   const source=readFileSync(path.join(__dirname,'..','cloudflare-worker-green-wave-c22f-FULL-UPDATED.js'),'utf8');
-  const code=source.slice(source.indexOf('function workstationCandidate('),source.indexOf('async function erpBoardSummary('));
+  const code=source.slice(source.indexOf('const workstationFloorStatus='),source.indexOf('async function erpBoardSummary('));
   const orderId=randomUUID(),db=randomUUID(),productId=randomUUID(),pickId=randomUUID(),org=randomUUID();
   const page={object:'page',id:orderId,parent:{database_id:db},properties:{
     '訂單號':{title:[{plain_text:'SFG-ISOLATED'}]},'訂單類型':{select:{name:'半成品'}},
@@ -168,7 +211,11 @@ test('worker denies anonymous and disallowed role requests and keeps exact order
     propSelect:(p,key)=>p[key]?.select?.name||'',propDate:()=>'',cleanText:v=>String(v||'').trim(),
     erpClientAuthorized:async req=>req.headers.has('Authorization'),
     unauthorizedErpClient:()=>Response.json({error:'auth'},{status:401}),erpBearerToken:()=>'<test>',
-    corderRecoveryNotion:async (_token,id)=>{sourceReads++;assert.equal(id,orderId);return page;},
+    corderRecoveryNotion:async (_token,id)=>{
+      sourceReads++;
+      if(id!==orderId)throw Object.assign(Error(),{notionStatus:404});
+      return page;
+    },
     fetch:async (_url,opts)=>{
       const filters=JSON.parse(opts.body).filter.or;
       assert.deepEqual(filters.map(item=>item.select.equals),['待排程','生產中','待檢驗']);
@@ -189,7 +236,8 @@ test('worker denies anonymous and disallowed role requests and keeps exact order
   const env={WORKSTATION_NOTION_TOKEN:'floor-server-test',PRODUCTION_SCHEDULE_GUARD:{idFromName:name=>name,get:name=>({fetch:async (_url,options)=>{
     assert.equal(name,'erp-workstation:v1:'+org);
     stored=JSON.parse(options.body);
-    if(stored.kind==='access-order'&&!allowFloor)return Response.json({error:'not assigned'},{status:404});
+    if(stored.kind==='access-check'&&!allowFloor)return Response.json({error:'device not authorized'},{status:401});
+    if(stored.kind==='list')return Response.json({totals:{}});
     return Response.json({batches:[]});
   }})}};
   const url=new URL('https://offline.invalid/api/workstation/order?id='+orderId);
@@ -205,16 +253,33 @@ test('worker denies anonymous and disallowed role requests and keeps exact order
   assert.equal((await read('purchase')).status,200);
   assert.equal(stored.source.writable,true);
   assert.equal(stored.source.pickingId,pickId);
-  const floorRead=()=>context.erpWorkstation(new Request(url,{headers:{
+  const floorFetch=(route=url)=>context.erpWorkstation(new Request(route,{headers:{
     Authorization:'Workstation '+('1'.repeat(40)),'X-ERP-Role':'vic',
-  }}),env,{},url);
+  }}),env,{},route);
   const before=sourceReads;
-  assert.equal((await floorRead()).status,404);
+  assert.equal((await floorFetch()).status,401);
   assert.equal(sourceReads,before);
   assert.equal(stored.actorRole,'floor');
   assert.match(stored.digest,/^[0-9a-f]{64}$/);
   allowFloor=true;
-  assert.equal((await floorRead()).status,200);
+  const floorOrders=new URL('https://offline.invalid/api/workstation/orders');
+  page.properties['狀態'].select.name='待排程';
+  const newWork=await (await floorFetch(floorOrders)).json();
+  assert.equal(newWork.orders[0].id,orderId);
+  assert.equal(newWork.orders[0].progress,null);
+  for(const status of ['待排程','生產中']){
+    page.properties['狀態'].select.name=status;
+    const response=await floorFetch();
+    assert.equal(response.status,200);
+    assert.deepEqual((await response.json()).batches,[]);
+  }
+  for(const status of ['待檢驗','取消']){
+    page.properties['狀態'].select.name=status;
+    assert.equal((await floorFetch()).status,404);
+    assert.deepEqual((await (await floorFetch(floorOrders)).json()).orders,[]);
+  }
+  page.properties['狀態'].select.name='生產中';
+  assert.equal((await floorFetch(new URL('https://offline.invalid/api/workstation/order?id='+randomUUID()))).status,404);
   const adminURL=new URL('https://offline.invalid/api/workstation/access-codes');
   assert.equal((await context.erpWorkstation(new Request(adminURL,{headers:{
     Authorization:'Workstation '+('1'.repeat(40)),'X-ERP-Role':'manager',
@@ -232,5 +297,7 @@ test('worker denies anonymous and disallowed role requests and keeps exact order
   assert.match(stored.deviceDigest,/^[0-9a-f]{64}$/);
   assert.notEqual(stored.inviteDigest,stored.deviceDigest);
   page.properties['訂單類型'].select.name='國外';
+  assert.equal((await floorFetch()).status,404);
+  assert.deepEqual((await (await floorFetch(floorOrders)).json()).orders,[]);
   assert.equal((await read('warehouse')).status,404);
 });

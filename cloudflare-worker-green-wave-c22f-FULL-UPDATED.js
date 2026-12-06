@@ -605,6 +605,8 @@ const BOARD_DB = {
   schedule: 'c66f324d-59c6-4276-bdc5-b0ec915c9c20',
 };
 
+const workstationFloorStatus=status=>['待排程','待生產','生產中'].includes(status);
+
 function workstationCandidate(page) {
   const p=page?.properties||{};
   const title=entries=>(entries||[]).map(item=>item.plain_text||item.text?.content||'').join('').trim();
@@ -644,6 +646,7 @@ async function workstationOrderPages(token) {
 
 async function workstationSource(env,organizationId,order) {
   const source={...order,organizationId,pickingId:null,pickingNumber:'',writable:false};
+  if(!workstationFloorStatus(order.erpStatus))return {...source,block:'原訂單已離開生產階段，僅供查閱。'};
   if(!order.productId||!Number.isSafeInteger(order.planned)||order.planned<=0) {
     return {...source,block:'原訂單數量或單一料件關聯待核對。'};
   }
@@ -668,7 +671,6 @@ async function workstationSource(env,organizationId,order) {
   if(!items.length||items.some(row=>!(Number(row.required_quantity)>0)||Number(row.required_quantity)!==Number(row.picked_quantity))) {
     return {...source,block:'領料明細尚未全數確認，請由倉管核對。'};
   }
-  if(!['待排程','生產中'].includes(order.erpStatus))return {...source,block:'原訂單已離開生產階段，僅供查閱。'};
   return {...source,writable:true,block:''};
 }
 
@@ -723,7 +725,7 @@ async function erpWorkstation(request,env,cors,url) {
       return reply(data,status);
     }
     if(operatorCode){
-      const result=await store(read||write?{kind:'access-order',orderId:id}:{kind:'access-check'});
+      const result=await store({kind:'access-check'});
       if(result.status!==200||access)return reply(result.data,result.status);
     }
     if(accessList){
@@ -746,13 +748,20 @@ async function erpWorkstation(request,env,cors,url) {
       const orders=await workstationOrderPages(notionToken);
       const {data,status}=await store({kind:'list',ids:orders.map(order=>order.id)});
       if(status!==200)return reply(data,status);
-      const visible=operatorCode?orders.filter(order=>data.totals[order.id]?.allocated>0&&
-        ['待排程','生產中'].includes(order.erpStatus)):orders;
+      const visible=operatorCode?orders.filter(order=>workstationFloorStatus(order.erpStatus)):orders;
       return reply({source:'notion',readAt:new Date().toISOString(),orders:visible.map(order=>({...order,progress:data.totals[order.id]||null}))});
     }
-    const page=await corderRecoveryNotion(notionToken,id);
+    let page;
+    try{page=await corderRecoveryNotion(notionToken,id);}
+    catch(error){
+      if(error.notionStatus===404)return reply({error:'找不到相符的 ERP 組立訂單。'},404);
+      throw error;
+    }
     const order=workstationCandidate(page);
     if(!order||order.id!==id)return reply({error:'找不到相符的 ERP 組立訂單。'},404);
+    if(operatorCode&&read&&!workstationFloorStatus(order.erpStatus)){
+      return reply({error:'這張訂單已離開現場生產清單，請返回工單列表。'},404);
+    }
     const source=await workstationSource(env,organization.id,order);
     const {data,status}=await store({kind:read?'read':'event',source,command});
     return reply(status===200?{...data,source}:data,status);
@@ -5379,7 +5388,9 @@ function assertCorderRecoveryReceipt(items,receipt) {
 }
 async function corderRecoveryNotion(token,id,properties) {
   const res=await fetch(`https://api.notion.com/v1/pages/${id}`,{method:properties?'PATCH':'GET',headers:{Authorization:`Bearer ${token}`,'Notion-Version':'2022-06-28','Content-Type':'application/json'},...(properties?{body:JSON.stringify({properties})}:{})});
-  const page=await res.json();if(!res.ok||!page?.id)throw Error(page?.message||'訂單讀寫未確認');return page;
+  const page=await res.json();
+  if(!res.ok||!page?.id)throw Object.assign(Error(page?.message||'訂單讀寫未確認'),{notionStatus:res.status});
+  return page;
 }
 async function assertCorderShipOriginal(token,page,snap,env,org){
   const filter=snap.platform?{property:'蝦皮訂單號碼',rich_text:{equals:snap.platform}}:{property:'訂單號碼',title:{equals:snap.no}};
