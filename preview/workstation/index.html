@@ -28,6 +28,9 @@ button.primary{background:var(--accent);color:#08241d;border-color:var(--accent)
 .batch-nav{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .batch-card{display:grid;gap:3px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;color:var(--ink);text-decoration:none;min-height:64px}
 .batch-card[aria-current=page]{border-color:var(--accent);color:var(--accent)}.batch-card[href]:hover{background:#1c3543}
+#source-order{margin-bottom:14px}#source-order p:last-child,#stage-hint:last-child{margin-bottom:0}
+.workflow-action{display:grid;gap:8px;margin:0}.workflow-action textarea{width:100%;resize:vertical}
+.workflow-action button{justify-self:start}
 summary{cursor:pointer;color:var(--dim);padding-top:6px} [hidden]{display:none!important}
 @media(max-width:650px){.grid{grid-template-columns:1fr}header{margin-bottom:18px}}
 </style>
@@ -35,9 +38,14 @@ summary{cursor:pointer;color:var(--dim);padding-top:6px} [hidden]{display:none!i
 <body>
 <main>
 <header><strong>LEMATEC ERP</strong><span id="role-label"></span><small>版本 __PILOT_VERSION__</small><a id="switch-role"></a></header>
-<h1>組立示範站</h1>
+<h1 id="page-title">組立示範站</h1>
 <p class="muted">僅供測試。請使用合成資料。<a id="new-demo" href="/">開啟新的測試工單</a></p>
 <p id="job" class="muted">正在讀取測試工單…</p>
+<section id="source-order" class="panel" aria-labelledby="source-title" hidden>
+  <div class="row"><h2 id="source-title">ERP 來源單據</h2><span class="muted">合成資料</span></div>
+  <p id="source-ref"></p>
+  <p id="stage-hint" class="muted"></p>
+</section>
 <section id="batches" class="panel" aria-labelledby="batch-title" hidden>
   <h2 id="batch-title">同單批次</h2>
   <p id="batch-total" class="muted"></p>
@@ -73,13 +81,15 @@ summary{cursor:pointer;color:var(--dim);padding-top:6px} [hidden]{display:none!i
 </main>
 <script>
 'use strict';
-const labels = {ready:'待開工', running:'作業中', paused:'已暫停', done:'已完工', shortClosed:'部分結案'};
-const actions = {start:'開工', pause:'暫停', resume:'復工', report:'回報數量', finish:'登記完工', correct:'更正數量', short_close:'部分結案',reopen:'重新開啟',rework_open:'登記返工',rework_done:'回報返工完成'};
+const labels = {unassigned:'待派工',ready:'待開工',running:'作業中',paused:'已暫停',done:'已完工',shortClosed:'部分結案',handedOff:'已確認交品管'};
+const actions = {dispatch:'確認派工',start:'開工',pause:'暫停',resume:'復工',report:'回報數量',finish:'登記完工',correct:'更正數量',short_close:'部分結案',reopen:'重新開啟',rework_open:'登記返工',rework_done:'回報返工完成',handoff:'確認交品管'};
 const pauseReasons = /*PILOT_PAUSE_REASONS*/{};
 const pauseLabel = code=>code==='reopen'?'重開後待接手':pauseReasons[code]||'原因未記錄';
 const session = /*PILOT_SESSION*/null;
 const demoPath = window.location.pathname;
 const orderPath = demoPath.split('/').slice(0,3).join('/');
+const stationFlow = demoPath.startsWith('/station/');
+const newDemoPath = stationFlow ? '/station' : '/';
 const supervisor = session?.role === 'supervisor';
 const key = 'lematec-station-pilot-v1-pending' + demoPath + (supervisor ? '-supervisor' : '');
 const pendingPrefix = key + ':';
@@ -87,9 +97,14 @@ let correctionDraft = {};
 let pauseDraft = null;
 let batchDecisionDraft = '';
 let reworkDraft = {};
+let handoffNote = '';
 
 const byId = id => document.getElementById(id);
 byId('role-label').textContent = '線上試點 · 模擬' + (supervisor ? '主管' : '組立人員');
+if (stationFlow) {
+  document.title='現場組立｜LEMATEC ERP';
+  byId('page-title').textContent='現場組立';
+}
 byId('switch-role').href = supervisor ? demoPath : demoPath+'?role=supervisor';
 byId('switch-role').textContent = supervisor ? '切換組立人員' : '切換主管';
 const date = new Intl.DateTimeFormat('zh-TW',{timeZone:'Asia/Taipei',dateStyle:'short',timeStyle:'medium',hour12:false});
@@ -130,7 +145,7 @@ function draw() {
   byId('retry').hidden = !pending;
   byId('retry').disabled = busy || refreshing;
   byId('refresh').disabled = busy || refreshing;
-  for (const [id,href] of [['switch-role',supervisor?demoPath:demoPath+'?role=supervisor'],['new-demo','/']]) {
+  for (const [id,href] of [['switch-role',supervisor?demoPath:demoPath+'?role=supervisor'],['new-demo',newDemoPath]]) {
     const link=byId(id);
     if (pending || busy) link.removeAttribute('href');
     else link.href=href;
@@ -139,13 +154,15 @@ function draw() {
     byId('timing').hidden = true;
     byId('rework-report').hidden = true;
     byId('batches').hidden = true;
+    byId('source-order').hidden = true;
     byId('operation').replaceChildren();
     return;
   }
   const {job, events} = state;
   byId('job').textContent = job.orderId + '／' + job.lineId + ' · ' + job.sku + ' · ' + job.workUnitId + ' · 批次 ' + job.batch;
   drawBatches(state.batches,job.batch,job.unit);
-  byId('status').textContent = labels[state.status];
+  byId('status').textContent = stationFlow&&state.status==='done'?'完工待交品管':labels[state.status];
+  drawSourceOrder();
   byId('count').textContent = state.quantity + ' / ' + job.quantity + ' ' + job.unit;
   byId('progress').max = job.quantity;
   byId('progress').value = state.quantity;
@@ -153,7 +170,7 @@ function draw() {
     byId('progress').setAttribute('aria-describedby','rework-hint');
   }else byId('progress').removeAttribute('aria-describedby');
   byId('time').textContent = state.shortClose ? '未完成 '+state.shortClose.remaining+' '+job.unit+' · '+state.shortClose.reason
-    : !supervisor && state.status === 'done' && state.activeMs !== null
+    : !supervisor && ['done','handedOff'].includes(state.status) && state.activeMs !== null
     ? '作業區段合計 ' + Math.floor(state.activeMs / 60000) + ' 分 ' + Math.floor(state.activeMs / 1000) % 60 + ' 秒（扣除暫停）'
     : state.pause ? '暫停中 · '+pauseLabel(state.pause.reason)+' · '+date.format(new Date(state.pause.startedAt))+
       (state.pause.note?' · '+state.pause.note:'') : '';
@@ -183,6 +200,12 @@ function draw() {
       const reason = document.createElement('p');
       reason.textContent = '暫停原因 · '+pauseLabel(event.pauseReason)+(event.pauseNote?' · '+event.pauseNote:'');
       row.append(reason);
+    }
+    if (event.type === 'dispatch'||event.type === 'handoff') {
+      const info=document.createElement('p');
+      info.textContent=event.type==='dispatch'?'領料 '+event.pickingId+' · 工站 '+event.stationId
+        : '交品管 '+event.handoffQuantity+' '+job.unit+' · 完工回執 '+event.finishEventId+(event.reason?' · '+event.reason:'');
+      row.append(info);
     }
     if (event.type === 'short_close') {
       const reason=document.createElement('p');
@@ -225,6 +248,8 @@ function draw() {
   }
   if (pending || busy || refreshing || !storageAvailable) return;
   if (supervisor) {
+    if (state.status==='unassigned'&&state.job.source?.pickingStatus==='issued') addButton(operation,'dispatch');
+    if (stationFlow&&state.status==='done') drawHandoff(operation);
     drawCorrection(operation,events);
     const working=['running','paused'].includes(state.status)&&state.quantity>0;
     if(working&&!state.rework)drawRework(operation);
@@ -262,6 +287,52 @@ function draw() {
   });
   operation.append(form);
   drawPause(operation);
+}
+function drawSourceOrder() {
+  const {job,status,dispatch,handoff}=state;
+  const panel=byId('source-order');
+  panel.hidden=!job.source;
+  if(panel.hidden)return;
+  const issued=job.source.pickingStatus==='issued';
+  byId('source-ref').textContent='訂單 '+job.orderId+'／'+job.lineId+' · 領料 '+job.source.pickingId+
+    '（'+(issued?'已領料':'待領料')+'） · 工站 '+job.stationId;
+  let next='';
+  if(status==='unassigned') next=issued?'等主管確認派工，現場才可開工。':'領料尚未確認。請由倉管核對後再派工。';
+  if(status==='ready') next='已派工 '+dispatch.eventId+' · 現場可開工。';
+  if(status==='done') next='組立完成，等待主管核對數量並確認交品管。';
+  if(status==='shortClosed') next='本批只完成部分數量。由主管核對後重開，完成剩餘數量才能交品管。';
+  if(status==='handedOff') next='交品管回執 '+handoff.eventId+' · '+handoff.handoffQuantity+' '+job.unit+
+    ' · '+date.format(new Date(handoff.receivedAt))+' · 等待品管檢驗。';
+  byId('stage-hint').textContent=next;
+  byId('stage-hint').hidden=!next;
+}
+function drawHandoff(container) {
+  const details=document.createElement('details');
+  details.open=!!handoffNote;
+  const summary=document.createElement('summary');
+  summary.textContent='核對完工數量並交品管';
+  const form=document.createElement('form');
+  form.className='workflow-action';
+  const info=document.createElement('p');
+  info.textContent='批次 '+state.job.batch+' · '+state.job.sku+' · '+state.quantity+' '+state.job.unit+
+    ' · 完工回執 '+state.finishEventId+'。送出後記錄本次交接。';
+  const needsReview=state.timing.state==='review';
+  const label=document.createElement('label');
+  label.htmlFor='handoff-note';
+  label.textContent=needsReview?'工時有延遲，請填核對說明':'交接備註（選填）';
+  const note=document.createElement('textarea');
+  Object.assign(note,{id:'handoff-note',maxLength:200,rows:2,required:needsReview,value:handoffNote});
+  note.addEventListener('input',()=>{handoffNote=note.value;});
+  const submit=document.createElement('button');
+  submit.className='primary';
+  submit.textContent=actions.handoff;
+  form.append(info,label,note,submit);
+  form.addEventListener('submit',event=>{
+    event.preventDefault();
+    begin('handoff',0,{finishEventId:state.finishEventId,reason:note.value});
+  });
+  details.append(summary,form);
+  container.append(details);
 }
 function drawPause(container) {
   const details=document.createElement('details');
@@ -366,7 +437,7 @@ function drawBatchDecision(container) {
 }
 function drawBatches(batches,current,unit) {
   const nav=byId('batch-links');
-  const done=batches.filter(row=>row.status==='done').length;
+  const done=batches.filter(row=>row.status==='done'||row.status==='handedOff').length;
   const reported=batches.reduce((total,row)=>total+row.quantity,0);
   const planned=batches.reduce((total,row)=>total+row.planned,0);
   const shortfall=batches.reduce((total,row)=>total+(row.shortfall||0),0);
@@ -374,6 +445,7 @@ function drawBatches(batches,current,unit) {
   const pendingRework=batches.reduce((total,row)=>total+(row.reworkRemaining||0),0);
   byId('batches').hidden=false;
   byId('batch-total').textContent='全單已回報 '+reported+' / '+planned+' '+unit+' · 已完工 '+done+' / '+batches.length+' 批'+
+    (stationFlow?' · 已交品管 '+batches.filter(row=>row.status==='handedOff').length+' 批':'')+
     (partial?' · 部分結案 '+partial+' 批 · 結案差額 '+shortfall+' '+unit:'')+
     (pendingRework?' · 待返工 '+pendingRework+' '+unit:'');
   nav.replaceChildren();
@@ -611,6 +683,7 @@ async function send() {
       if (data.event.type==='pause') pauseDraft=null;
       if (['short_close','reopen'].includes(data.event.type)) batchDecisionDraft='';
       if (['rework_open','rework_done'].includes(data.event.type)) reworkDraft={};
+      if (data.event.type==='handoff') handoffNote='';
       state = data.state;
       tell((data.duplicate ? '已找回原回執 · ' : '已記錄 · ') + data.event.eventId + (pending ? '。另有一筆操作待確認。' : ''), !!pending);
     } else if (response.status === 401) {

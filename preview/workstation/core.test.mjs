@@ -1,12 +1,72 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {randomUUID} from 'node:crypto';
-import {jobs,openLedger} from './core.mjs';
+import {jobs,openLedger,stationJobs} from './core.mjs';
 
 const since=Date.parse('2026-11-30T01:00:00Z');
 const command=(type,version,offset,quantityDelta=0,more={})=>({
   workUnitId:'QA-WU-001', requestId:randomUUID(), type, expectedVersion:version,
   occurredAt:new Date(since+1000*offset).toISOString(),quantityDelta,...more,
+});
+
+test('station dispatch requires the exact issued picking record and supervisor permission',()=>{
+  const a=openLedger([],()=>{},stationJobs.a);
+  const b=openLedger([],()=>{},stationJobs.b);
+  const dispatch=command('dispatch',0,0);
+  assert.equal(a.state().status,'unassigned');
+  assert.throws(()=>a.accept(command('start',0,0),since),{status:409});
+  assert.throws(()=>a.accept(dispatch,since),{status:403});
+  assert.throws(()=>b.accept({...dispatch,workUnitId:stationJobs.b.workUnitId},since,'supervisor'),{status:409});
+  const receipt=a.accept(dispatch,since,'supervisor').event;
+  assert.equal(receipt.pickingId,'QA-PICK-001');
+  assert.deepEqual(a.accept(dispatch,since,'supervisor'),{event:receipt,duplicate:true});
+  assert.equal(a.state().status,'ready');
+  assert.equal(b.state().version,0);
+  a.accept(command('start',1,10),since+10000);
+  assert.equal(a.state().status,'running');
+});
+
+test('station handoff requires the original finish receipt and preserves reported quantity',()=>{
+  const stored=[];
+  const fromStorage=()=>openLedger(stored.slice(),event=>stored.push(event),stationJobs.a);
+  function accept(cmd,role='operator') {
+    return fromStorage().accept(cmd,since+300000,role);
+  }
+  accept(command('dispatch',0,0),'supervisor');
+  accept(command('start',1,20));
+  accept(command('report',2,40,100));
+  assert.throws(()=>accept(command('handoff',3,50),'supervisor'),{status:409});
+  const finish=accept(command('finish',3,60)).event;
+  const handoff=command('handoff',4,120,0,{finishEventId:finish.eventId,reason:'點收 100 件'});
+  assert.throws(()=>accept(handoff),{status:403});
+  assert.throws(()=>accept({...handoff,finishEventId:'QA-B-EVT-4'},'supervisor'),{status:409});
+  const receipt=accept(handoff,'supervisor').event;
+  assert.equal(receipt.handoffQuantity,100);
+  assert.equal(receipt.quantityDelta,0);
+  assert.equal(receipt.destination,'quality');
+  assert.deepEqual(accept(handoff,'supervisor'),{event:receipt,duplicate:true});
+  assert.throws(()=>accept({...handoff,reason:'不同備註'},'supervisor'),{status:409});
+  assert.throws(()=>accept({...handoff,requestId:randomUUID(),expectedVersion:5},'supervisor'),{status:409});
+  const state=fromStorage().state();
+  assert.equal(state.status,'handedOff');
+  assert.equal(state.quantity,100);
+  assert.equal(state.version,5);
+  assert.equal(state.timing.activeMs,40000);
+  assert.equal(state.handoff.finishEventId,finish.eventId);
+});
+
+test('station handoff records a supervisor review when work timing was delayed',()=>{
+  const ledger=openLedger([],()=>{},stationJobs.a);
+  const now=since+800000;
+  ledger.accept(command('dispatch',0,0),now,'supervisor');
+  ledger.accept(command('start',1,10),now);
+  ledger.accept(command('report',2,20,100),now);
+  const finish=ledger.accept(command('finish',3,30),now).event;
+  assert.equal(ledger.state().timing.state,'review');
+  const handoff=command('handoff',4,40,0,{finishEventId:finish.eventId});
+  assert.throws(()=>ledger.accept(handoff,now,'supervisor'),{status:400});
+  const {event}=ledger.accept({...handoff,reason:'以現場工時紀錄核對'},now,'supervisor');
+  assert.equal(event.reason,'以現場工時紀錄核對');
 });
 
 test('durable adapter stores one audited correction and preserves stage time',()=>{
