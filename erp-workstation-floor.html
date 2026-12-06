@@ -32,14 +32,13 @@ summary{cursor:pointer;min-height:44px;padding:9px 0}[hidden]{display:none!impor
 <main>
   <section id="floor-signin" class="card">
     <h1>現場組裝工作站</h1>
-    <p class="intro">貼上生管提供的現場操作碼，就能選擇已派工的組立單。</p>
-    <form id="floor-signin-form">
-      <label for="floor-code">現場操作碼</label>
-      <input id="floor-code" type="password" autocomplete="off" spellcheck="false" required>
-      <button class="primary" type="submit">進入工作站</button>
+    <p class="intro" id="floor-intro" hidden>第一次使用，請開啟生管提供的裝置啟用連結。</p>
+    <form id="floor-signin-form" hidden>
+      <button class="primary" type="submit">重新連線</button>
     </form>
-    <p id="floor-status" role="status" aria-live="polite"></p>
+    <p id="floor-status" role="status" aria-live="polite">正在開啟工作站…</p>
   </section>
+  <p class="info-warn" id="floor-device-notice" role="status" hidden>此瀏覽器無法長期保存登入。下次使用請向生管取得新啟用連結。</p>
   <section id="erp-workstation" aria-label="組裝工單" hidden></section>
 </main>
 </body>

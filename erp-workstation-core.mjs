@@ -321,37 +321,65 @@ function projectTotals(batches) {
 
 function accessTable(sql) {
   sql.exec('CREATE TABLE IF NOT EXISTS floor_access (id TEXT PRIMARY KEY, digest TEXT UNIQUE NOT NULL, label TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, creator TEXT NOT NULL, revoked_at INTEGER)');
+  sql.exec('CREATE TABLE IF NOT EXISTS floor_invites (id TEXT PRIMARY KEY, digest TEXT UNIQUE NOT NULL, label TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, creator TEXT NOT NULL, activated_at INTEGER, revoked_at INTEGER)');
 }
 
 function accessGrant(sql,digest,now) {
   const row=[...sql.exec('SELECT id,label,expires_at FROM floor_access WHERE digest=? AND expires_at>? AND revoked_at IS NULL',digest,now)][0];
-  if(!row)reject(401,'現場操作碼無效、已到期或已停用。');
+  if(!row)reject(401,'裝置登入已到期或停用，請開啟生管提供的新啟用連結。');
   return row;
+}
+
+function activateAccess(sql,{actorRole,inviteDigest,deviceDigest},now) {
+  if(actorRole!=='floor-invite')reject(403,'請使用裝置啟用連結。');
+  const digestPattern=/^[0-9a-f]{64}$/;
+  if(!digestPattern.test(inviteDigest||'')||!digestPattern.test(deviceDigest||'')||inviteDigest===deviceDigest){
+    reject(400,'啟用連結格式不正確，請重新開啟生管提供的完整連結。');
+  }
+  const invite=[...sql.exec('SELECT * FROM floor_invites WHERE digest=? AND expires_at>? AND revoked_at IS NULL',inviteDigest,now)][0];
+  if(!invite)reject(401,'啟用連結已失效，請向生管取得新連結。');
+  if(invite.activated_at!==null){
+    const grant=[...sql.exec('SELECT id,label,expires_at FROM floor_access WHERE id=? AND digest=? AND expires_at>? AND revoked_at IS NULL',
+      invite.id,deviceDigest,now)][0];
+    if(!grant)reject(401,'此連結已使用，請向生管取得新連結。');
+    return {grant};
+  }
+  const expiresAt=now+30*24*60*60*1000;
+  sql.exec('INSERT INTO floor_access (id,digest,label,created_at,expires_at,creator) VALUES (?,?,?,?,?,?)',
+    invite.id,deviceDigest,invite.label,now,expiresAt,invite.creator);
+  sql.exec('UPDATE floor_invites SET activated_at=? WHERE id=?',now,invite.id);
+  return {grant:{id:invite.id,label:invite.label,expires_at:expiresAt}};
 }
 
 function manageAccess(sql,payload,now) {
   const {kind,actorRole,id,digest,label}=payload;
-  if(!['vic','manager'].includes(actorRole))reject(403,'此角色不可管理現場操作碼。');
+  if(!['vic','manager'].includes(actorRole))reject(403,'此角色不可管理現場裝置。');
   if(kind==='access-list'){
-    return {grants:[...sql.exec('SELECT id,label,expires_at,created_at,creator FROM floor_access WHERE expires_at>? AND revoked_at IS NULL ORDER BY created_at DESC',now)]};
+    return {grants:[...sql.exec(`SELECT id,label,expires_at,created_at,creator,'active' AS state FROM floor_access WHERE expires_at>? AND revoked_at IS NULL
+      UNION ALL SELECT id,label,expires_at,created_at,creator,'pending' AS state FROM floor_invites WHERE expires_at>? AND revoked_at IS NULL AND activated_at IS NULL
+      ORDER BY created_at DESC`,now,now)]};
   }
   if(!workstationId.test(id||''))reject(400,'操作編號無效。');
   if(kind==='access-revoke'){
+    sql.exec('UPDATE floor_invites SET revoked_at=? WHERE id=? AND revoked_at IS NULL',now,id);
     sql.exec('UPDATE floor_access SET revoked_at=? WHERE id=? AND revoked_at IS NULL',now,id);
     return {revoked:true};
   }
   if(kind!=='access-create'||!/^[0-9a-f]{64}$/.test(digest||'')||typeof label!=='string'||!label.trim()||label.length>48){
     reject(400,'請填寫現場人員名稱。');
   }
-  if([...sql.exec('SELECT id FROM floor_access WHERE id=?',id)].length)reject(409,'此操作碼已建立，請查看管理清單。');
-  const expiresAt=now+12*60*60*1000;
-  sql.exec('INSERT INTO floor_access (id,digest,label,created_at,expires_at,creator) VALUES (?,?,?,?,?,?)',
+  if([...sql.exec('SELECT id FROM floor_access WHERE id=? UNION SELECT id FROM floor_invites WHERE id=?',id,id)].length){
+    reject(409,'此啟用連結已建立，請查看裝置清單。');
+  }
+  const expiresAt=now+24*60*60*1000;
+  sql.exec('INSERT INTO floor_invites (id,digest,label,created_at,expires_at,creator) VALUES (?,?,?,?,?,?)',
     id,digest,label.trim(),now,expiresAt,actorRole);
   return {grant:{id,label:label.trim(),expires_at:expiresAt}};
 }
 
 function atomicWorkstation(sql,payload,now) {
   accessTable(sql);
+  if(payload.kind==='access-activate')return activateAccess(sql,payload,now);
   if(['access-list','access-create','access-revoke'].includes(payload.kind))return manageAccess(sql,payload,now);
   const actorAccess=payload.actorRole==='floor'?accessGrant(sql,payload.digest,now):null;
   if(payload.kind==='access-check')return {grant:actorAccess};
@@ -442,7 +470,8 @@ function atomicWorkstation(sql,payload,now) {
 export async function workstationStorage(request,storage) {
   try {
     const payload=await request.json();
-    if(!workstationRoles.includes(payload.actorRole)&&payload.actorRole!=='floor')reject(403,'目前角色不可使用生產回報。');
+    const activation=payload.actorRole==='floor-invite'&&payload.kind==='access-activate';
+    if(!activation&&!workstationRoles.includes(payload.actorRole)&&payload.actorRole!=='floor')reject(403,'目前角色不可使用生產回報。');
     return Response.json(storage.transactionSync(()=>atomicWorkstation(storage.sql,payload,Date.now())));
   } catch (error) {
     return Response.json({error:error.status?error.message:'生產回報服務暫未確認。請重新讀取或續接原操作。'},

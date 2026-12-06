@@ -38,7 +38,8 @@
     node.textContent=text;node.className=error?'info-warn':'';
   }
   async function api(path,body){
-    const options={headers:floor?{Authorization:'Workstation '+token()}:erpWorkerHeaders(),signal:AbortSignal.timeout(18000),cache:'no-store'};
+    const requestToken=token();
+    const options={headers:floor?{Authorization:'Workstation '+requestToken}:erpWorkerHeaders(),signal:AbortSignal.timeout(18000),cache:'no-store'};
     if(body){
       options.method='POST';
       options.headers['Content-Type']='application/json';
@@ -47,7 +48,7 @@
     const response=await fetch((floor?floor.proxy:PROXY)+'/api/workstation/'+path,options);
     let data;
     try{data=await response.json();}catch{throw Error('生產回報服務暫時無法確認。');}
-    if(floor&&response.status===401)floor.expired(data.error);
+    if(floor&&response.status===401)floor.expired(data.error,requestToken);
     return {data,status:response.status,ok:response.ok};
   }
   function initial(){
@@ -119,7 +120,7 @@
     if(!floor){
       const link=element('a','開啟現場子系統','btn btn-ghost');
       link.href='/workstation/';link.target='_blank';link.rel='noopener';header.append(link);
-      if(!selected&&['vic','manager'].includes(role))header.append(control('管理現場操作碼',()=>showAccess(main)));
+      if(!selected&&['vic','manager'].includes(role))header.append(control('管理現場裝置',()=>showAccess(main)));
     }
     main.append(header);
     const status=element('p');
@@ -364,20 +365,20 @@
     main.insertBefore(panel,main.children[2]||null);
     const ownerAtOpen=owner,roleAtOpen=role;
     const stillOpen=()=>panel.isConnected&&owner===ownerAtOpen&&role===roleAtOpen&&sameSession();
-    const feedback=element('p','正在讀取操作碼…');feedback.setAttribute('role','status');
+    const feedback=element('p','正在讀取裝置…');feedback.setAttribute('role','status');
     const output=element('div'),grants=element('div');
-    panel.append(element('h3','現場操作碼'),element('p','給現場人員使用。操作碼有效 12 小時，可隨時停用。'),feedback,output,grants);
+    panel.append(element('h3','現場裝置'),element('p','為每位人員的裝置建立啟用連結。連結可用一次，24 小時內開啟。啟用後可直接進工作站 30 天。'),feedback,output,grants);
     async function refresh(){
       const result=await api('access-codes');
       if(!stillOpen())return;
       if(!result.ok)throw Error(result.data.error);
       grants.replaceChildren();
-      feedback.textContent=result.data.grants.length?'目前有效 '+result.data.grants.length+' 組':'目前沒有有效操作碼。';
+      feedback.textContent=result.data.grants.length?'裝置與待啟用連結 '+result.data.grants.length+' 筆':'目前沒有有效裝置或待啟用連結。';
       for(const grant of result.data.grants){
         const row=stack();
-        row.append(element('span',grant.label+' · 至 '+date.format(new Date(grant.expires_at))),
+        row.append(element('span',grant.label+' · '+(grant.state==='pending'?'待啟用':'已啟用')+' · 至 '+date.format(new Date(grant.expires_at))),
           button('停用',async()=>{
-            if(!confirm('停用 '+grant.label+' 的現場操作碼？'))return;
+            if(!confirm('停用 '+grant.label+' 的裝置登入或啟用連結？'))return;
             try{
               const result=await api('access-codes',{type:'revoke',id:grant.id});
               if(!result.ok)throw Error(result.data.error);
@@ -391,7 +392,7 @@
     try{
       if(!await refresh())return;
       const label=element('input');label.required=true;label.maxLength=48;
-      const form=formAction(panel,'建立操作碼',[['現場人員名稱',label]],async()=>{
+      const form=formAction(panel,'建立啟用連結',[['現場人員名稱',label]],async()=>{
         if(form.dataset.submitting)return;
         form.dataset.submitting='1';
         output.replaceChildren();
@@ -400,17 +401,20 @@
           const result=await api('access-codes',{type:'create',id:crypto.randomUUID(),label:label.value});
           if(!stillOpen())return;
           if(!result.ok)throw Error(result.data.error);
-          const code=element('input');code.readOnly=true;code.value=result.data.code;
-          code.setAttribute('aria-label','新現場操作碼');
-          output.append(code,button('複製操作碼',async()=>{
-            try{await navigator.clipboard.writeText(code.value);feedback.textContent='已複製操作碼。';}
-            catch{code.select();feedback.textContent='已選取操作碼，可手動複製。';}
+          const url=new URL('/workstation/',location.origin);
+          url.hash=new URLSearchParams({activate:result.data.invite}).toString();
+          const link=element('input');link.readOnly=true;link.value=url.href;
+          link.setAttribute('aria-label','一次性裝置啟用連結');
+          output.append(link,button('複製啟用連結',async()=>{
+            try{await navigator.clipboard.writeText(link.value);feedback.textContent='已複製。請傳給這位人員，用要啟用的裝置開啟。';}
+            catch{link.select();feedback.textContent='已選取連結，可手動複製。';}
           }));
           label.value='';
           await refresh();
         }catch(error){if(stillOpen())feedback.textContent=error.message;}
         finally{delete form.dataset.submitting;}
       });
+      panel.insertBefore(form,output);
     }catch(error){if(stillOpen())feedback.textContent=error.message;}
   }
   window.erpWorkstation={allowed,initial,reset(){loadSequence++;owner=role=board=detail=selected=activeBatch=pending=null;busy=false;}};

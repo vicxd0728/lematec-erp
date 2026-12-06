@@ -67,6 +67,16 @@ def main():
         else:
             raise RuntimeError("Invalid standalone code unexpectedly accepted")
         print("Standalone workstation access configuration and invalid-code rejection: PASS", flush=True)
+        try:
+            urlopen(Request(workstation + "activate", method="POST", data=b"{}", headers={
+                "Content-Type": "application/json", "User-Agent": user_agent,
+            }), timeout=30).close()
+        except HTTPError as error:
+            if error.code != 401 or "完整啟用連結" not in json.load(error).get("error", ""):
+                raise RuntimeError("Deployed activation route did not reject a missing invitation") from None
+        else:
+            raise RuntimeError("Anonymous workstation activation was unexpectedly accepted")
+        print("Standalone activation route denies unauthenticated requests: PASS", flush=True)
         with urlopen(Request(workstation + "orders", headers=floor_headers), timeout=60) as response:
             floor = json.load(response)
         rows = floor.get("orders")

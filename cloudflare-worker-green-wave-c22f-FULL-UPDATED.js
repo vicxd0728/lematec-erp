@@ -674,28 +674,35 @@ async function workstationSource(env,organizationId,order) {
 
 async function erpWorkstation(request,env,cors,url) {
   const reply=(body,status=200)=>Response.json(body,{status,headers:{...cors,'Cache-Control':'no-store'}});
-  const operatorCode=request.headers.get('Authorization')?.match(/^Workstation ([0-9a-f]{40})$/i)?.[1]?.toLowerCase();
-  if(!operatorCode&&!(await erpClientAuthorized(request)))return unauthorizedErpClient(cors);
-  const actorRole=operatorCode?'floor':cleanText(request.headers.get('X-ERP-Role')).toLowerCase();
-  if(!operatorCode&&!workstationRoles.includes(actorRole))return reply({error:'目前 ERP 角色不可使用現場生產回報。'},403);
+  const auth=request.headers.get('Authorization')||'';
+  const operatorCode=auth.match(/^Workstation ([0-9a-f]{40})$/i)?.[1]?.toLowerCase();
+  const activate=request.method==='POST'&&url.pathname==='/api/workstation/activate';
+  const invite=activate?auth.match(/^Workstation-Invite ([0-9a-f]{40})$/i)?.[1]?.toLowerCase():null;
+  if(activate&&!invite)return reply({error:'請開啟生管提供的完整啟用連結。'},401);
+  if(!activate&&!operatorCode&&!(await erpClientAuthorized(request)))return unauthorizedErpClient(cors);
+  const actorRole=activate?'floor-invite':operatorCode?'floor':cleanText(request.headers.get('X-ERP-Role')).toLowerCase();
+  if(!activate&&!operatorCode&&!workstationRoles.includes(actorRole))return reply({error:'目前 ERP 角色不可使用現場生產回報。'},403);
   const list=request.method==='GET'&&url.pathname==='/api/workstation/orders';
   const read=request.method==='GET'&&url.pathname==='/api/workstation/order';
   const write=request.method==='POST'&&url.pathname==='/api/workstation/events';
   const access=request.method==='GET'&&url.pathname==='/api/workstation/access';
   const accessList=request.method==='GET'&&url.pathname==='/api/workstation/access-codes';
   const accessWrite=request.method==='POST'&&url.pathname==='/api/workstation/access-codes';
-  if(!list&&!read&&!write&&!access&&!accessList&&!accessWrite)return reply({error:'找不到生產回報操作。'},404);
-  if((accessList||accessWrite)&&!['vic','manager'].includes(actorRole))return reply({error:'此角色不可管理現場操作碼。'},403);
-  if(access&&!operatorCode)return reply({error:'請使用現場操作碼。'},401);
+  if(!list&&!read&&!write&&!access&&!accessList&&!accessWrite&&!activate)return reply({error:'找不到生產回報操作。'},404);
+  if((accessList||accessWrite)&&!['vic','manager'].includes(actorRole))return reply({error:'此角色不可管理現場裝置。'},403);
+  if(access&&!operatorCode)return reply({error:'請先啟用現場裝置。'},401);
   const serviceToken=cleanText(env.WORKSTATION_NOTION_TOKEN);
-  if(operatorCode&&!serviceToken)return reply({error:'現場登入服務尚未接通。'},503);
+  if((operatorCode||activate)&&!serviceToken)return reply({error:'現場登入服務尚未接通。'},503);
   let command;
-  if(write||accessWrite){
+  if(write||accessWrite||activate){
     if(!/^application\/json(?:;|$)/i.test(request.headers.get('Content-Type')||''))return reply({error:'操作格式不符。'},415);
     if(Number(request.headers.get('Content-Length'))>8192)return reply({error:'操作內容過長。'},413);
     const raw=await request.text();
     if(raw.length>8192)return reply({error:'操作內容過長。'},413);
     try{command=JSON.parse(raw);}catch{return reply({error:'操作格式不符。'},400);}
+  }
+  if(activate&&(!/^[0-9a-f]{40}$/.test(command?.deviceToken||'')||command.deviceToken===invite)){
+    return reply({error:'無法識別此裝置，請重新開啟啟用連結。'},400);
   }
   if(write&&operatorCode&&!floorActions.includes(command?.type))return reply({error:'此操作請由生管在 ERP 處理。'},403);
   const id=cleanText(write?command?.orderId:url.searchParams.get('id')).toLowerCase();
@@ -711,6 +718,10 @@ async function erpWorkstation(request,env,cors,url) {
       const response=await stub.fetch('https://erp-internal/workstation',{method:'POST',body:JSON.stringify({...payload,actorRole,digest:digest??payload.digest})});
       return {data:await response.json(),status:response.status};
     };
+    if(activate){
+      const {data,status}=await store({kind:'access-activate',inviteDigest:await hash(invite),deviceDigest:await hash(command.deviceToken)});
+      return reply(data,status);
+    }
     if(operatorCode){
       const result=await store(read||write?{kind:'access-order',orderId:id}:{kind:'access-check'});
       if(result.status!==200||access)return reply(result.data,result.status);
@@ -721,7 +732,7 @@ async function erpWorkstation(request,env,cors,url) {
     }
     if(accessWrite){
       const grantId=cleanText(command?.id);
-      if(!workstationId.test(grantId)||!['create','revoke'].includes(command?.type))return reply({error:'現場操作碼管理格式不符。'},400);
+      if(!workstationId.test(grantId)||!['create','revoke'].includes(command?.type))return reply({error:'現場裝置管理格式不符。'},400);
       if(command.type==='revoke'){
         const {data,status}=await store({kind:'access-revoke',id:grantId});
         return reply(data,status);
@@ -729,7 +740,7 @@ async function erpWorkstation(request,env,cors,url) {
       if(!serviceToken)return reply({error:'尚未接通現場登入服務。'},503);
       const code=Array.from(crypto.getRandomValues(new Uint8Array(20)),byte=>byte.toString(16).padStart(2,'0')).join('');
       const {data,status}=await store({kind:'access-create',id:grantId,label:cleanText(command?.label),digest:await hash(code)});
-      return reply(status===200?{...data,code}:data,status);
+      return reply(status===200?{...data,invite:code}:data,status);
     }
     if(list){
       const orders=await workstationOrderPages(notionToken);
@@ -746,6 +757,7 @@ async function erpWorkstation(request,env,cors,url) {
     const {data,status}=await store({kind:read?'read':'event',source,command});
     return reply(status===200?{...data,source}:data,status);
   }catch{
+    if(activate)return reply({error:'暫時無法完成裝置啟用，請在這個畫面點「重新連線」。'},503);
     return reply({error:'暫時無法確認原訂單或領料。請重新讀取，已送出操作請續接原回執。'},503);
   }
 }

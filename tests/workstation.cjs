@@ -96,12 +96,22 @@ test('calendar finish needs a confirmed window, enough history and a running bat
   assert.equal(pause.batches[0].estimate.finishAt,null);
 });
 
-test('floor code is scoped to assigned batches, records the employee label and stops on revocation',async()=>{
+test('activation is single device, safely retried and revocable without changing the report actor',async()=>{
   const {source,command,send,db}=await fixture();
-  const id=randomUUID(),digest='1'.repeat(64),unit=randomUUID();
-  const create={kind:'access-create',id,digest,label:'QA 作業員'};
+  const id=randomUUID(),inviteDigest='1'.repeat(64),digest='2'.repeat(64),unit=randomUUID();
+  const create={kind:'access-create',id,digest:inviteDigest,label:'QA 作業員'};
+  const activate={kind:'access-activate',actorRole:'floor-invite',inviteDigest,deviceDigest:digest};
   await send(create,403);
   await send({...create,actorRole:'manager'});
+  assert.equal((await send({actorRole:'manager',kind:'access-list'})).grants[0].state,'pending');
+  await send({actorRole:'floor',digest:inviteDigest,kind:'access-check'},401);
+  await send({...activate,deviceDigest:inviteDigest},400);
+  const activated=await send(activate);
+  assert.equal(activated.grant.id,id);
+  assert.ok(activated.grant.expires_at>Date.now()+29*86400000);
+  assert.deepEqual(await send(activate),activated);
+  await send({...activate,deviceDigest:'3'.repeat(64)},401);
+  assert.deepEqual((await send({actorRole:'manager',kind:'access-list'})).grants.map(row=>row.state),['active']);
   const floor={actorRole:'floor',digest};
   assert.equal((await send({...floor,kind:'access-check'})).grant.label,'QA 作業員');
   await send({...floor,kind:'access-order',orderId:source.id},404);
@@ -117,14 +127,29 @@ test('floor code is scoped to assigned batches, records the employee label and s
   const report=command('report',unit,2,20,4);
   assert.equal((await send({...floor,command:report})).totals.quantity,4);
   assert.equal((await send({...floor,command:report})).duplicate,true);
-  const other=randomUUID(),otherHash='3'.repeat(64);
-  await send({...create,actorRole:'vic',id:other,digest:otherHash,label:'換班人員'});
+  const other=randomUUID(),otherInvite='4'.repeat(64),otherHash='3'.repeat(64);
+  await send({...create,actorRole:'vic',id:other,digest:otherInvite,label:'換班人員'});
+  await send({...activate,inviteDigest:otherInvite,deviceDigest:otherHash});
   await send({...floor,digest:otherHash,command:report},409);
   await send({kind:'access-revoke',actorRole:'manager',id});
   await send({...floor,command:report},401);
   await send({...floor,kind:'access-check'},401);
+  await send(activate,401);
   db.prepare('UPDATE floor_access SET expires_at=? WHERE id=?').run(Date.now()-200,other);
   await send({...floor,digest:otherHash,kind:'access-check'},401);
+});
+
+test('pending invitation expiration and revocation leave the device unactivated',async()=>{
+  const {send,db}=await fixture();
+  for(const revoked of [true,false]){
+    const id=randomUUID(),digest=(revoked?'1':'2').repeat(64);
+    await send({kind:'access-create',id,digest,label:'QA 裝置',actorRole:'manager'});
+    if(revoked)await send({kind:'access-revoke',id,actorRole:'manager'});
+    else db.prepare('UPDATE floor_invites SET expires_at=? WHERE id=?').run(Date.now()-200,id);
+    await send({kind:'access-activate',actorRole:'floor-invite',inviteDigest:digest,deviceDigest:'3'.repeat(64)},401);
+  }
+  assert.equal(db.prepare('SELECT count(*) n FROM floor_access').get().n,0);
+  assert.equal((await send({kind:'access-list',actorRole:'manager'})).grants.length,0);
 });
 
 test('worker denies anonymous and disallowed role requests and keeps exact order and picking validation read-only',async()=>{
@@ -194,6 +219,18 @@ test('worker denies anonymous and disallowed role requests and keeps exact order
   assert.equal((await context.erpWorkstation(new Request(adminURL,{headers:{
     Authorization:'Workstation '+('1'.repeat(40)),'X-ERP-Role':'manager',
   }}),env,{},adminURL)).status,403);
+  const activateURL=new URL('https://offline.invalid/api/workstation/activate');
+  const activate=authorization=>context.erpWorkstation(new Request(activateURL,{
+    method:'POST',headers:{Authorization:authorization,'Content-Type':'application/json','X-ERP-Role':'vic'},
+    body:JSON.stringify({deviceToken:'2'.repeat(40)}),
+  }),env,{},activateURL);
+  assert.equal((await activate('Bearer fake')).status,401);
+  assert.equal((await activate('Workstation-Invite '+'1'.repeat(40))).status,200);
+  assert.equal(stored.kind,'access-activate');
+  assert.equal(stored.actorRole,'floor-invite');
+  assert.match(stored.inviteDigest,/^[0-9a-f]{64}$/);
+  assert.match(stored.deviceDigest,/^[0-9a-f]{64}$/);
+  assert.notEqual(stored.inviteDigest,stored.deviceDigest);
   page.properties['訂單類型'].select.name='國外';
   assert.equal((await read('warehouse')).status,404);
 });
