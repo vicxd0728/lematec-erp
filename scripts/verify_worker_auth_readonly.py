@@ -53,6 +53,15 @@ def main():
             "Authorization": f"Bearer {token}", "User-Agent": user_agent, "X-ERP-Role": "manager",
         }
         print("Workstation unauthorized reads denied: PASS", flush=True)
+        production_headers = {**floor_headers, "X-ERP-Role": "production"}
+        with urlopen(Request(workstation + "access?view=floor", headers=production_headers), timeout=30) as response:
+            if json.load(response).get("signedIn") is not True:
+                raise RuntimeError("Production role failed shared ERP workstation login")
+        with urlopen(Request(workstation + "orders?view=floor", headers=production_headers), timeout=60) as response:
+            visible_orders = json.load(response).get("orders")
+        if not isinstance(visible_orders, list) or any(row.get("erpStatus") not in ("待排程", "待生產", "生產中") for row in visible_orders):
+            raise RuntimeError("Invalid floor scope for the production role")
+        print(f"Production role ERP login and active work scope confirmed: {len(visible_orders)} orders", flush=True)
         with urlopen(Request(workstation + "access-codes", headers=floor_headers), timeout=30) as response:
             setup = json.load(response)
         if setup.get("enabled") is not True or not isinstance(setup.get("grants"), list):

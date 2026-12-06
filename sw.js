@@ -1,4 +1,4 @@
-const CACHE_NAME = 'lematec-erp-v136';
+const CACHE_NAME = 'lematec-erp-v137';
 const CORE_ASSETS = [
   './manifest.webmanifest',
   './erp-action-receipts.js',

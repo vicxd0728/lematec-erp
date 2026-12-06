@@ -1,7 +1,7 @@
 export const pauseReasons = {
   materials:'待料', quality:'待品檢', equipment:'設備處理', handoff:'交班', other:'其他',
 };
-export const workstationRoles = ['vic','manager','purchase','warehouse'];
+export const workstationRoles = ['vic','manager','purchase','warehouse','production'];
 export const workstationId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 export const floorActions=['start','pause','resume','report','finish','rework_done'];
 
@@ -156,7 +156,8 @@ export function openLedger(events, append, job) {
     const partialClose = type === 'short_close';
     const reopen = type === 'reopen';
     const openRework=type==='rework_open',finishRework=type==='rework_done';
-    if (!workstationRoles.includes(actorRole)&&!(actorRole==='floor'&&actorAccess&&
+    if ((!workstationRoles.includes(actorRole)||actorRole==='production')&&
+      !((actorRole==='production'||(actorRole==='floor'&&actorAccess))&&
       (floorActions.includes(type)||(automaticDispatch&&type==='dispatch')))) {
       reject(403, '目前角色不得執行這項生產操作。');
     }
@@ -408,9 +409,10 @@ function atomicWorkstation(sql,payload,now) {
   }
   let row=rows.find(item=>item.id===command.workUnitId);
   const dispatch=command.type==='dispatch';
-  const firstStart=!!actorAccess&&command.type==='start'&&command.expectedVersion===0&&command.workUnitId===command.requestId;
+  const floorMode=!!actorAccess||actorRole==='production'||payload.floorView===true;
+  const firstStart=floorMode&&command.type==='start'&&command.expectedVersion===0&&command.workUnitId===command.requestId;
   const autoCreate=firstStart&&!rows.length;
-  if(actorAccess&&dispatch)reject(403,'請用「開工計時」開始現場工作。');
+  if(floorMode&&!floorActions.includes(command.type))reject(403,'此角色不可操作這項生產功能。');
   if(firstStart&&!row&&!autoCreate)reject(409,'這張工單已有批次，請重新讀取後選取該批次。');
   const existingEvents=row?readEvents(sql,row.id):[];
   const prior=existingEvents.find(event=>event.requestId===command.requestId);

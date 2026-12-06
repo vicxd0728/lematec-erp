@@ -39,8 +39,11 @@ function setup(orders = []) {
     TOKEN: 'fixture',
     canonicalPageId: value => String(value || '').replace(/-/g,'').toLowerCase(),
     ORDER_PICKING_INACTIVE_STATUSES: new Set(['取消','已沖銷']),
-    ROLES: {purchase:{tabs:['orders','qc','schedule']},qc:{tabs:['qc','schedule']},viewer:{tabs:['schedule']},manager:{tabs:['orders','picking','schedule']}},
+    ROLES: {purchase:{tabs:['orders','qc','schedule']},qc:{tabs:['qc','schedule']},viewer:{tabs:['schedule','orders']},manager:{tabs:['orders','picking','schedule']}},
   });
+  vm.runInContext(html.slice(html.indexOf('function erpOrderMatchesType('),html.indexOf('function floorWorkOrderLink(')),ctx);
+  vm.runInContext(html.slice(html.indexOf('function normalizeSearchText('),html.indexOf('function findOrderCustomer(')),ctx);
+  ctx.orderSearchBlob=order=>[order.no,order.customer,order.cust,order.matCode,order.product].filter(Boolean).join(' ');
   vm.runInContext(moduleCode, ctx);
   return ctx;
 }
@@ -81,7 +84,8 @@ test('progress next-step navigates to the permitted work list without changing a
   assert.equal(filters.date,'0');
   assert.deepEqual(opened,['qc','orders']);
   ctx.ROLE='viewer';
-  assert.doesNotMatch(ctx.renderProgressOrders(),/前往訂單檢驗|前往訂單<\/button>/);
+  assert.doesNotMatch(ctx.renderProgressOrders(),/前往訂單檢驗/);
+  assert.match(ctx.renderProgressOrders(),/前往訂單<\/button>/);
 });
 
 test('Notion catalog management links and historical selections remain available',()=>{
@@ -291,7 +295,7 @@ test('order progress exposes inspection exceptions, missing deadlines and action
   assert.doesNotMatch(rendered,/QC-EX/);
 });
 
-test('order progress counts domestic and foreign customers but excludes assembly and Shopee work',()=>{
+test('order progress uses all ERP rows and can compare the same assembly status and search in Orders',()=>{
   const ctx=setup([
     {id:'d',no:'ORD-D',orderType:'國內',status:'待排程',deadline:'2026-10-03',product:'Y-D'},
     {id:'f',no:'ORD-F',orderType:'overseas',status:'生產中',deadline:'2026-10-04',product:'Y-F'},
@@ -303,14 +307,24 @@ test('order progress counts domestic and foreign customers but excludes assembly
     {id:'unknown',no:'ORD-X',orderType:'other',status:'待排程',deadline:'2026-10-01',product:'Y-X'},
   ]);
   let rendered=ctx.renderProgressOrders();
-  assert.match(rendered,/國內／國外訂單待辦/);
-  for(const no of ['ORD-D','ORD-F','ORD-OLD'])assert.match(rendered,new RegExp(no));
-  for(const no of ['SFG-1','ORD-S','SFG-OLD','ORD-S-OLD','ORD-X'])assert.doesNotMatch(rendered,new RegExp(no));
-  assert.match(rendered,/國內訂單/);
-  assert.match(rendered,/國外訂單/);
-  ctx.setProgressCenterFilter('overdue');
+  assert.match(rendered,/未結案訂單明細/);
+  for(const no of ['ORD-D','ORD-F','ORD-OLD','SFG-1','ORD-S','SFG-OLD','ORD-S-OLD','ORD-X'])assert.match(rendered,new RegExp(no));
+  assert.match(rendered,/待排程 6 筆/);
+  ctx.setProgressOrderType('sfg');
+  ctx.setProgressCenterFilter('stage:待排程');
+  ctx.setProgressCenterSearch('SFG');
+  ctx.setProgressOrderSort('number');
   rendered=ctx.renderProgressOrders();
-  assert.match(rendered,/目前沒有符合條件的未結案訂單/);
+  assert.match(rendered,/待排程 2 筆/);
+  assert.match(rendered,/SFG-1/);
+  assert.match(rendered,/SFG-OLD/);
+  assert.doesNotMatch(rendered,/ORD-D|ORD-S/);
+  const filters={date:'30',hide:false};
+  ctx.getOrderFilters=()=>filters;
+  ctx.setOrderSearchDraft=()=>{};
+  ctx.switchTab=()=>{};
+  ctx.progressOpenOrderComparison();
+  assert.deepEqual(filters,{q:'SFG',type:'sfg',status:'待排程',date:'0',hide:true,deadline:''});
 });
 
 test('progress charts reconcile status, type, and exclusive due-date buckets',()=>{
@@ -358,7 +372,7 @@ test('progress search keeps headline counts and chart denominator aligned with m
   ]);
   ctx.setProgressCenterSearch('甲');
   const rendered=ctx.renderProgressOrders();
-  assert.match(rendered,/以目前搜尋範圍內 1 筆未結案國內／國外訂單為分母/);
+  assert.match(rendered,/目前類型與搜尋範圍共 1 筆未結案訂單/);
   assert.match(rendered,/國內 1/);
   assert.match(rendered,/國外 0/);
   assert.match(rendered,/ORD-A/);
@@ -601,9 +615,9 @@ test('quality and viewer roles can navigate progress center without supply write
     assert.equal(ctx.canWriteSupplyChain(),false,`${role} cannot write supply jobs`);
   }
   ctx.ROLE='qc';
-  assert.doesNotMatch(ctx.renderProgressOrders(),/開啟訂單 →/);
+  assert.doesNotMatch(ctx.renderProgressOrders(),/到訂單核對 →/);
   ctx.ROLE='viewer';
-  assert.match(ctx.renderProgressOrders(),/開啟訂單 →/);
+  assert.match(ctx.renderProgressOrders(),/到訂單核對 →/);
   for(const role of ['purchase','warehouse']){
     ctx.ROLE=role;
     assert.equal(ctx.canWriteSupplyChain(),true,`${role} can write supply jobs`);

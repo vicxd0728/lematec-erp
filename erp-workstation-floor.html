@@ -32,13 +32,13 @@ summary{cursor:pointer;min-height:44px;padding:9px 0}[hidden]{display:none!impor
 <main>
   <section id="floor-signin" class="card">
     <h1>現場組裝工作站</h1>
-    <p class="intro" id="floor-intro" hidden>這台裝置首次使用時，請先開啟生管提供的裝置啟用連結。</p>
+    <p class="intro">使用原本的 ERP 帳號，選「生管」登入。</p>
+    <p><a id="floor-login-link" href="/?workstation=1">前往 ERP 登入</a></p>
     <form id="floor-signin-form" hidden>
       <button class="primary" type="submit">重新連線</button>
     </form>
     <p id="floor-status" role="status" aria-live="polite">正在開啟工作站…</p>
   </section>
-  <p class="info-warn" id="floor-device-notice" role="status" hidden>此瀏覽器無法長期保存登入。下次使用請向生管取得新啟用連結。</p>
   <section id="erp-workstation" aria-label="組裝工單" hidden></section>
 </main>
 </body>

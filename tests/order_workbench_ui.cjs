@@ -11,6 +11,7 @@ test('order status counts share search type date hide and deadline population wi
  const c=vm.createContext({orders:rows,SORT:{},dashboardCanCreateOrder:()=>false,isViewOnly:()=>true,getOrderFilters:()=>filters,getOrderSearchDraft:()=>'',
  applyDateFilterValue:(_v,x)=>x.filter(o=>o.created>='2026-11-10'),searchIncludesAll:(s,q)=>s.includes(q),orderSearchBlob:o=>o.no,todayStr:()=> '2026-11-17',escapeHtml:esc});
  const prefix=source('function _renderOrdersList(','  const orderBrief=');
+ vm.runInContext(source('function isShopeeProductionOrder(','function floorWorkOrderLink('),c);
  vm.runInContext(prefix+'return {rows:data.map(o=>o.no),counts:[countStatus("all"),countStatus("待排程"),countStatus("生產中"),countStatus("已完成")]};}',c);
  const out=c._renderOrdersList('');assert.deepEqual(Array.from(out.rows),['A']);assert.deepEqual(Array.from(out.counts),[2,1,1,0]);
  filters.status='生產中';assert.deepEqual(Array.from(c._renderOrdersList('').rows),['A2']);

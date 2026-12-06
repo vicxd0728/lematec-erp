@@ -195,6 +195,18 @@ test('ERP shows one stable work link only for active assembly orders',()=>{
   assert.equal(context.floorWorkOrderLink({...order,id:'not-an-order-id'}),'');
 });
 
+test('ERP production role can start and report but cannot dispatch, manage access, or hand off',async()=>{
+  const {command,send,source}=await fixture();
+  const actorRole='production',unit=randomUUID();
+  await send({kind:'access-list',actorRole},403);
+  await send({actorRole,command:command('dispatch',unit,0,0,0,{requestId:unit,batchQuantity:source.planned})},403);
+  const start=command('start',unit,0,5,0,{requestId:unit});
+  assert.equal((await send({actorRole,command:start})).event.actor,'production');
+  await send({actorRole,command:command('report',unit,2,10,source.planned)});
+  const finish=(await send({actorRole,command:command('finish',unit,3,15)})).event;
+  await send({actorRole,command:command('handoff',unit,4,20,0,{finishEventId:finish.eventId})},403);
+});
+
 test('worker denies anonymous and disallowed role requests and keeps exact order and picking validation read-only',async()=>{
   const {workstationId,workstationRoles,floorActions}=await import('../erp-workstation-core.mjs');
   const source=readFileSync(path.join(__dirname,'..','cloudflare-worker-green-wave-c22f-FULL-UPDATED.js'),'utf8');
@@ -247,6 +259,10 @@ test('worker denies anonymous and disallowed role requests and keeps exact order
   assert.equal((await read('warehouse',false)).status,401);
   assert.equal((await read('viewer')).status,403);
   assert.equal(stored,undefined);
+  const productionAccess=new URL('https://offline.invalid/api/workstation/access?view=floor');
+  assert.deepEqual(await (await context.erpWorkstation(new Request(productionAccess,{headers:{
+    Authorization:'Bearer fake','X-ERP-Role':'production',
+  }}),env,{},productionAccess)).json(),{signedIn:true});
   assert.equal((await read('warehouse')).status,200);
   assert.equal(stored.source.writable,false);
   picked=10;

@@ -200,7 +200,7 @@ export default {
           const file = fd.get('file');
 
           if (!token) return resp400(cors, 'Missing token');
-          if (uploadRole === 'viewer' || (uploadRole === 'ai' && fd.get('scope') !== 'notes')) {
+          if (['viewer','production'].includes(uploadRole) || (uploadRole === 'ai' && fd.get('scope') !== 'notes')) {
             return new Response(JSON.stringify({error: '檢視角色僅供查看，Worker 已阻擋檔案寫入'}), {status: 403, headers: jh(cors)});
           }
           if (!file) return resp400(cors, 'No file provided');
@@ -326,7 +326,7 @@ export default {
       }
 
       if (['PATCH', 'DELETE'].includes(normalizedMethod) || (normalizedMethod === 'POST' && !/\/query(?:\?|$)/.test(endpoint || '') && endpoint !== 'search')) {
-        if (cleanText(role).toLowerCase() === 'viewer' ||
+        if (['viewer','production'].includes(cleanText(role).toLowerCase()) ||
             (cleanText(role).toLowerCase() === 'ai' && !(await aiNoteProxyMutationAllowed(normalizedMethod, endpoint, body, scope, token)))) {
           return new Response(JSON.stringify({error: '檢視角色僅供查看，Worker 已阻擋寫入'}), {status: 403, headers: jh(cors)});
         }
@@ -616,7 +616,7 @@ function workstationCandidate(page) {
   const isAssembly=['sfg','半成品'].includes(type)||(!type&&number.startsWith('SFG-'));
   if(page?.object!=='page'||page.archived||page.in_trash||!workstationId.test(page.id||'')||
     canonicalNotionId(page.parent?.database_id)!==canonicalNotionId(BOARD_DB.orders)||!isAssembly)return null;
-  return {id:page.id.toLowerCase(),number,erpStatus:propSelect(p,'狀態'),due:propDate(p,'交期'),
+  return {id:page.id.toLowerCase(),number,erpStatus:propSelect(p,'狀態'),due:propDate(p,'交期'),created:page.created_time||'',
     planned:p['訂購數量']?.number,productId:refs.length===1&&!p['成品']?.has_more&&workstationId.test(refs[0]?.id||'')?refs[0].id:null,
     sku:title(p['料件編號']?.rich_text)};
 }
@@ -684,6 +684,7 @@ async function erpWorkstation(request,env,cors,url) {
   if(!activate&&!operatorCode&&!(await erpClientAuthorized(request)))return unauthorizedErpClient(cors);
   const actorRole=activate?'floor-invite':operatorCode?'floor':cleanText(request.headers.get('X-ERP-Role')).toLowerCase();
   if(!activate&&!operatorCode&&!workstationRoles.includes(actorRole))return reply({error:'目前 ERP 角色不可使用現場生產回報。'},403);
+  const floorView=!!operatorCode||actorRole==='production'||url.searchParams.get('view')==='floor';
   const list=request.method==='GET'&&url.pathname==='/api/workstation/orders';
   const read=request.method==='GET'&&url.pathname==='/api/workstation/order';
   const write=request.method==='POST'&&url.pathname==='/api/workstation/events';
@@ -692,7 +693,7 @@ async function erpWorkstation(request,env,cors,url) {
   const accessWrite=request.method==='POST'&&url.pathname==='/api/workstation/access-codes';
   if(!list&&!read&&!write&&!access&&!accessList&&!accessWrite&&!activate)return reply({error:'找不到生產回報操作。'},404);
   if((accessList||accessWrite)&&!['vic','manager'].includes(actorRole))return reply({error:'此角色不可管理現場裝置。'},403);
-  if(access&&!operatorCode)return reply({error:'請先啟用現場裝置。'},401);
+  if(access&&!operatorCode)return floorView?reply({signedIn:true}):reply({error:'請從工作站登入。'},401);
   const serviceToken=cleanText(env.WORKSTATION_NOTION_TOKEN);
   if((operatorCode||activate)&&!serviceToken)return reply({error:'現場登入服務尚未接通。'},503);
   let command;
@@ -706,7 +707,7 @@ async function erpWorkstation(request,env,cors,url) {
   if(activate&&(!/^[0-9a-f]{40}$/.test(command?.deviceToken||'')||command.deviceToken===invite)){
     return reply({error:'無法識別此裝置，請重新開啟啟用連結。'},400);
   }
-  if(write&&operatorCode&&!floorActions.includes(command?.type))return reply({error:'此操作請由生管在 ERP 處理。'},403);
+  if(write&&floorView&&!floorActions.includes(command?.type))return reply({error:'此操作須由主管在 ERP 處理。'},403);
   const id=cleanText(write?command?.orderId:url.searchParams.get('id')).toLowerCase();
   if((read||write)&&!workstationId.test(id))return reply({error:'缺少有效的原訂單 ID。'},400);
   try{
@@ -748,7 +749,7 @@ async function erpWorkstation(request,env,cors,url) {
       const orders=await workstationOrderPages(notionToken);
       const {data,status}=await store({kind:'list',ids:orders.map(order=>order.id)});
       if(status!==200)return reply(data,status);
-      const visible=operatorCode?orders.filter(order=>workstationFloorStatus(order.erpStatus)):orders;
+      const visible=floorView?orders.filter(order=>workstationFloorStatus(order.erpStatus)):orders;
       return reply({source:'notion',readAt:new Date().toISOString(),orders:visible.map(order=>({...order,progress:data.totals[order.id]||null}))});
     }
     let page;
@@ -759,11 +760,11 @@ async function erpWorkstation(request,env,cors,url) {
     }
     const order=workstationCandidate(page);
     if(!order||order.id!==id)return reply({error:'找不到相符的 ERP 組立訂單。'},404);
-    if(operatorCode&&read&&!workstationFloorStatus(order.erpStatus)){
+    if(floorView&&read&&!workstationFloorStatus(order.erpStatus)){
       return reply({error:'這張訂單已離開現場生產清單，請返回工單列表。'},404);
     }
     const source=await workstationSource(env,organization.id,order);
-    const {data,status}=await store({kind:read?'read':'event',source,command});
+    const {data,status}=await store({kind:read?'read':'event',source,command,floorView});
     return reply(status===200?{...data,source}:data,status);
   }catch{
     if(activate)return reply({error:'暫時無法完成裝置啟用，請在這個畫面點「重新連線」。'},503);

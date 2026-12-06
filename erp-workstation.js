@@ -1,5 +1,5 @@
 (() => {
-  const roles=['vic','manager','purchase','warehouse'];
+  const roles=['vic','manager','purchase','warehouse','production'];
   const states={unassigned:'待派工',ready:'待開工',running:'組裝中',paused:'已暫停',done:'完工待交接',
     shortClosed:'部分結案',handedOff:'已登記交品管'};
   const actions={dispatch:'確認派工',start:'開工計時',pause:'暫停',resume:'復工計時',report:'回報完成件數',
@@ -7,10 +7,12 @@
     rework_open:'登記返工',rework_done:'回報返工完成'};
   let owner, role, board, detail, activeBatch, busy=false, pending, selected, filter='all', query='', loadSequence=0;
   let syncing=false, syncFailed=false, drawBoard=null;
+  let boardSort='due';
   const floor=window.erpWorkstationFloor;
   const key=floor?'erp-floor-pending-v1':'erp-workstation-pending-v1';
   const token=()=>floor?floor.token():TOKEN;
-  const activeRole=()=>floor?'floor':ROLE;
+  const activeRole=()=>floor?floor.role():ROLE;
+  const operatorView=()=>!!floor||activeRole()==='production';
   const loginId=()=>floor?floor.id():'';
   const host=()=>document.getElementById('erp-workstation');
   const date=new Intl.DateTimeFormat('zh-TW',{timeZone:'Asia/Taipei',dateStyle:'short',timeStyle:'short',hour12:false});
@@ -40,13 +42,14 @@
   }
   async function api(path,body){
     const requestToken=token();
-    const options={headers:floor?{Authorization:'Workstation '+requestToken}:erpWorkerHeaders(),signal:AbortSignal.timeout(18000),cache:'no-store'};
+    const options={headers:floor?{Authorization:'Bearer '+requestToken,'X-ERP-Role':activeRole()}:erpWorkerHeaders(),signal:AbortSignal.timeout(18000),cache:'no-store'};
     if(body){
       options.method='POST';
       options.headers['Content-Type']='application/json';
       options.body=JSON.stringify(body);
     }
-    const response=await fetch((floor?floor.proxy:PROXY)+'/api/workstation/'+path,options);
+    const suffix=floor?(path.includes('?')?'&':'?')+'view=floor':'';
+    const response=await fetch((floor?floor.proxy:PROXY)+'/api/workstation/'+path+suffix,options);
     let data;
     try{data=await response.json();}catch{throw Error('生產回報服務暫時無法確認。');}
     if(floor&&response.status===401)floor.expired(data.error,requestToken);
@@ -156,7 +159,6 @@
     if(!floor){
       const link=element('a','開啟現場子系統','btn btn-ghost');
       link.href='/workstation/';link.target='_blank';link.rel='noopener';header.append(link);
-      if(!selected&&['vic','manager'].includes(role))header.append(control('管理現場裝置',()=>showAccess(main)));
     }
     main.append(header);
     const status=element('p');
@@ -174,39 +176,50 @@
     const search=element('input');
     search.type='search';search.placeholder='搜尋單號或料號';search.setAttribute('aria-label','搜尋單號或料號');search.value=query;
     const pick=element('select');
-    pick.setAttribute('aria-label','現場狀態');
-    const filters=[['all','全部'],['waiting','待生產'],['active','生產中／待交接']];
-    if(!floor)filters.push(['handed','已交接']);
+    pick.setAttribute('aria-label','ERP 訂單狀態');
+    const filters=[['all','全部'],['待排程','待排程'],['生產中','生產中']];
+    if(!operatorView())filters.push(['待檢驗','待檢驗']);
     for(const [value,label] of filters){
       const option=element('option',label);option.value=value;pick.append(option);
     }
     pick.value=filter;
+    const sort=element('select');
+    sort.setAttribute('aria-label','工單排序');
+    for(const [value,label] of [['due','交期最早'],['new','最新建立'],['number','單號由小到大'],['quantity','訂購數量最多']]){
+      const option=element('option',label);option.value=value;sort.append(option);
+    }
+    sort.value=boardSort;
+    const count=element('p');count.setAttribute('role','status');
     const controls=stack(),list=element('div');
-    controls.append(search,pick);main.append(controls,list);
-    const stageOf=order=>order.progress?.handedOff>0&&order.progress.handedOff===order.planned
-      ?'handed':order.progress?.started||order.erpStatus==='生產中'?'active':'waiting';
+    controls.append(search,pick,sort);main.append(controls,count,list);
     function draw(){
-      filter=pick.value;query=search.value;
-      const term=query.trim().toLowerCase();
-      const result=board.filter(order=>{
-        const stage=stageOf(order);
-        return (filter==='all'||filter===stage)&&[order.number,order.sku].some(value=>String(value||'').toLowerCase().includes(term));
+      filter=pick.value;query=search.value;boardSort=sort.value;
+      const terms=query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      const matches=board.filter(order=>terms.every(term=>[order.number,order.sku].some(value=>String(value||'').toLowerCase().includes(term))));
+      const result=matches.filter(order=>filter==='all'||filter===order.erpStatus).sort((a,b)=>{
+        const due=(a.due||'9999').localeCompare(b.due||'9999');
+        const byNumber=(a.number||'').localeCompare(b.number||'','zh-Hant',{numeric:true});
+        if(boardSort==='number')return byNumber;
+        if(boardSort==='quantity')return (Number(b.planned)||0)-(Number(a.planned)||0)||due||byNumber;
+        if(boardSort==='new')return (b.created||'').localeCompare(a.created||'')||due||byNumber;
+        return due||byNumber;
       });
+      count.textContent='組立工單 '+result.length+' 筆 · 待排程 '+matches.filter(order=>order.erpStatus==='待排程').length+' · 生產中 '+matches.filter(order=>order.erpStatus==='生產中').length;
       list.replaceChildren();
       if(!result.length)list.append(element('p',floor&&!board.length?'目前沒有待生產或生產中的組立工單。ERP 有新工單時會自動顯示。':'沒有符合條件的組立單。','empty'));
       for(const order of result){
         const card=element('section','','info-box');
         const progress=order.progress;
-        const stage={handed:'已交接',active:'生產中／待交接',waiting:'待生產'}[stageOf(order)];
+        const stage=progress?.handedOff>0&&progress.handedOff===order.planned?'已交接':progress?.started?'已開工':'尚未開工';
         card.append(element('strong',order.number||'原單未編號'),
-          element('p',(order.sku||'料件待核對')+(floor?'':' · ERP '+order.erpStatus)+' · '+stage),
+          element('p',(order.sku||'料件待核對')+' · ERP '+order.erpStatus+' · 現場 '+stage),
           element('p','完成 '+(progress?.quantity||0)+' / '+(order.planned??'—')+' 件'+(order.due?' · 交期 '+order.due:'')),
           control('開啟組立單',()=>{if(!pending){activeBatch=null;load(order.id);}},true));
         list.append(card);
       }
     }
     drawBoard=draw;
-    search.addEventListener('input',draw);pick.addEventListener('change',draw);draw();
+    search.addEventListener('input',draw);pick.addEventListener('change',draw);sort.addEventListener('change',draw);draw();
   }
   function number(max){
     const input=element('input');
@@ -235,12 +248,12 @@
       element('p','ERP '+source.erpStatus+' · 已回報 '+finished+' / '+(source.planned??'—')+' 件'),
       element('p',source.pickingNumber?'原領料單 '+source.pickingNumber:'原領料尚未確認'));
     if(source.block)main.append(element('p',source.block,'info-warn'));
-    if(floor&&source.writable&&!batches.length&&!pending){
+    if(operatorView()&&source.writable&&!batches.length&&!pending){
       main.append(control(actions.start,()=>begin('start',null,0),true));
     }
     const same=batches.every(batch=>batch.sourceMatches);
     if(batches.length&&!same&&source.writable)main.append(element('p','物料、領料單或訂購數量已變更。請先與生管核對。','info-warn'));
-    if(!floor&&source.writable&&same&&!pending&&source.planned>allocated){
+    if(!operatorView()&&source.writable&&same&&!pending&&source.planned>allocated){
       const qty=number(source.planned-allocated);qty.value=String(source.planned-allocated);
       const from=element('input'),to=element('input');from.type=to.type='datetime-local';
       const form=formAction(main,'確認派工',[['本批派工件數',qty]],()=>begin('dispatch',null,0,{
@@ -257,7 +270,7 @@
     main.append(tabs);
     const batch=batches.find(row=>row.job.workUnitId===activeBatch);
     if(batch)renderBatch(main,batch);
-    if(!floor&&finished===source.planned&&batches.length&&batches.every(b=>b.status==='handedOff')&&source.erpStatus==='生產中'){
+    if(!operatorView()&&finished===source.planned&&batches.length&&batches.every(b=>b.status==='handedOff')&&source.erpStatus==='生產中'){
       main.append(element('p','所有組立批次已登記交接。請在原訂單切換至待檢驗，品檢依 ERP 既有流程執行。','info-box'),
         control('開啟原訂單狀態',()=>{
           const original=orders.find(order=>canonicalPageId(order.id)===canonicalPageId(source.id));
@@ -281,7 +294,7 @@
     if(batch.pause)panel.append(element('p','暫停原因 '+(detail.pauseReasons[batch.pause.reason]||'待核對')+
       (batch.pause.note?' · '+batch.pause.note:'')));
     if(batch.handoff&&!floor)panel.append(element('p','交接回執 '+batch.handoff.eventId+' · '+batch.handoff.handoffQuantity+' 件'));
-    if(floor&&batch.status==='done')panel.append(element('p','本批已完工，等待生管確認送檢。','info-box'));
+    if(operatorView()&&batch.status==='done')panel.append(element('p','本批已完工，等待主管確認送檢。','info-box'));
     if(detail.source.writable&&batch.sourceMatches&&!pending)batchActions(panel,batch);
     const history=element('details');
     history.append(element('summary','操作回執 '+batch.events.length+' 筆'));
@@ -289,7 +302,7 @@
     for(const event of [...batch.events].reverse()){
       list.append(element('li',date.format(new Date(event.occurredAt))+' · '+(actions[event.type]||event.type)+
         (event.quantityDelta?' · '+event.quantityDelta+' 件':'')+' · '+
-        (event.actorAccess?.label||(floor?event.actor:ROLES[event.actor]?.label)||event.actor)));
+        (event.actorAccess?.label||(floor?(event.actor==='production'?'生管':event.actor):ROLES[event.actor]?.label)||event.actor)));
     }
     history.append(list);panel.append(history);main.append(panel);
   }
@@ -326,17 +339,17 @@
       reason.addEventListener('change',()=>{text.required=reason.value==='other';});
       formAction(panel,actions.pause,[['原因',reason],['說明',text]],()=>send('pause',0,{pauseReason:reason.value,pauseNote:text.value}));
     }
-    if(!floor&&batch.status==='done'){
+    if(!operatorView()&&batch.status==='done'){
       const text=note(batch.timing.state==='review');
       formAction(panel,actions.handoff,[['交接備註',text]],()=>send('handoff',0,{finishEventId:batch.finishEventId,reason:text.value}));
     }
-    if(!floor&&batch.status==='shortClosed'){
+    if(!operatorView()&&batch.status==='shortClosed'){
       const reason=note(true);
       formAction(panel,actions.reopen,[['重新開啟原因',reason]],()=>send('reopen',0,{
         reopensEventId:batch.shortClose.eventId,reason:reason.value,
       }));
     }
-    if(!floor&&['running','paused'].includes(batch.status)&&batch.quantity>0&&!batch.rework){
+    if(!operatorView()&&['running','paused'].includes(batch.status)&&batch.quantity>0&&!batch.rework){
       const tools=element('details');tools.append(element('summary','更正／返工'));
       const qty=number(batch.quantity),reason=note(true);
       formAction(tools,actions.rework_open,[['返工件數',qty],['原因',reason]],()=>send('rework_open',0,{
@@ -403,64 +416,5 @@
     }
   },1000);
 
-  async function showAccess(main){
-    let panel=main.querySelector('[data-floor-access]');
-    if(panel){panel.remove();return;}
-    panel=element('section','','info-box');panel.dataset.floorAccess='';
-    main.insertBefore(panel,main.children[2]||null);
-    const ownerAtOpen=owner,roleAtOpen=role;
-    const stillOpen=()=>panel.isConnected&&owner===ownerAtOpen&&role===roleAtOpen&&sameSession();
-    const feedback=element('p','正在讀取裝置…');feedback.setAttribute('role','status');
-    const output=element('div'),grants=element('div');
-    panel.append(element('h3','現場裝置'),element('p','為每位人員的裝置建立啟用連結。連結可用一次，24 小時內開啟。啟用後可直接進工作站 30 天。'),feedback,output,grants);
-    async function refresh(){
-      const result=await api('access-codes');
-      if(!stillOpen())return;
-      if(!result.ok)throw Error(result.data.error);
-      grants.replaceChildren();
-      feedback.textContent=result.data.grants.length?'裝置與待啟用連結 '+result.data.grants.length+' 筆':'目前沒有有效裝置或待啟用連結。';
-      for(const grant of result.data.grants){
-        const row=stack();
-        row.append(element('span',grant.label+' · '+(grant.state==='pending'?'待啟用':'已啟用')+' · 至 '+date.format(new Date(grant.expires_at))),
-          button('停用',async()=>{
-            if(!confirm('停用 '+grant.label+' 的裝置登入或啟用連結？'))return;
-            try{
-              const result=await api('access-codes',{type:'revoke',id:grant.id});
-              if(!result.ok)throw Error(result.data.error);
-              output.replaceChildren();await refresh();
-            }catch(error){if(stillOpen())feedback.textContent=error.message;}
-          }));
-        grants.append(row);
-      }
-      return result.data.enabled;
-    }
-    try{
-      if(!await refresh())return;
-      const label=element('input');label.required=true;label.maxLength=48;
-      const form=formAction(panel,'建立啟用連結',[['現場人員名稱',label]],async()=>{
-        if(form.dataset.submitting)return;
-        form.dataset.submitting='1';
-        output.replaceChildren();
-        feedback.textContent='正在建立…';
-        try{
-          const result=await api('access-codes',{type:'create',id:crypto.randomUUID(),label:label.value});
-          if(!stillOpen())return;
-          if(!result.ok)throw Error(result.data.error);
-          const url=new URL('/workstation/',location.origin);
-          url.hash=new URLSearchParams({activate:result.data.invite}).toString();
-          const link=element('input');link.readOnly=true;link.value=url.href;
-          link.setAttribute('aria-label','一次性裝置啟用連結');
-          output.append(link,button('複製啟用連結',async()=>{
-            try{await navigator.clipboard.writeText(link.value);feedback.textContent='已複製。請傳給這位人員，用要啟用的裝置開啟。';}
-            catch{link.select();feedback.textContent='已選取連結，可手動複製。';}
-          }));
-          label.value='';
-          await refresh();
-        }catch(error){if(stillOpen())feedback.textContent=error.message;}
-        finally{delete form.dataset.submitting;}
-      });
-      panel.insertBefore(form,output);
-    }catch(error){if(stillOpen())feedback.textContent=error.message;}
-  }
   window.erpWorkstation={allowed,initial,reset(){loadSequence++;owner=role=board=detail=selected=activeBatch=pending=null;busy=false;}};
 })();
