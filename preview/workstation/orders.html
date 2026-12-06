@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>生產訂單｜LEMATEC</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0c1b25;color:#e8f2f8;font:16px/1.55 system-ui,"Microsoft JhengHei",sans-serif}
+main{max-width:980px;margin:auto;padding:clamp(14px,4vw,34px)}header,.filters,.line{display:flex;align-items:center;gap:12px;flex-wrap:wrap;justify-content:space-between}
+header{padding-bottom:14px;border-bottom:1px solid #375161}.muted,small{color:#aec5d0}.tag{color:#86eece}h1{font-size:clamp(1.55rem,5vw,2.25rem);margin:18px 0 4px}h2{font-size:1.14rem;margin:0}p{margin:5px 0 12px}
+button,input,a.control{min-height:46px;padding:8px 12px;border:1px solid #56717e;border-radius:8px;color:inherit;background:#132633;font:inherit}
+button,a.control{cursor:pointer;font-weight:700}a.control{display:inline-flex;align-items:center;text-decoration:none}input{min-width:0;width:min(100%,320px)}
+.filters{margin:16px 0}.tabs{display:flex;gap:7px;flex-wrap:wrap}button[aria-pressed=true],.primary{background:#86eece!important;color:#08241d!important;border-color:#86eece!important}
+button:focus-visible,input:focus-visible,a:focus-visible{outline:3px solid #abddf7;outline-offset:2px}
+#orders{display:grid;gap:10px;list-style:none;padding:0}.order{min-width:0;background:#132633;border:1px solid #375161;border-radius:12px;padding:14px;overflow-wrap:anywhere}
+.metrics{display:flex;gap:6px 18px;flex-wrap:wrap;margin:8px 0}.metrics span{color:#aec5d0}.metrics strong{color:#e8f2f8}
+.order progress{width:100%;accent-color:#86eece;display:block;margin:3px 0 8px}.notice{color:#ffd181}
+@media(max-width:600px){input{width:100%}.order .control{width:100%;justify-content:center}.order .line{gap:5px 10px}}
+</style>
+</head>
+<body>
+<main>
+  <header><strong>LEMATEC · 生產回報</strong><span id="role" class="tag"></span><a class="control" id="switch-role">切換角色</a></header>
+  <h1>選擇生產訂單</h1>
+  <p id="intro" class="muted"></p>
+  <p class="muted"><small>試用資料 · __PILOT_VERSION__</small></p>
+  <div class="filters">
+    <nav class="tabs" aria-label="訂單進度">
+      <button type="button" data-stage="all" aria-pressed="true">全部</button>
+      <button type="button" data-stage="waiting" aria-pressed="false">待生產</button>
+      <button type="button" data-stage="active" aria-pressed="false">生產中／待交接</button>
+      <button type="button" data-stage="handedOff" aria-pressed="false">已交接</button>
+    </nav>
+    <input type="search" id="search" aria-label="搜尋單號或料號" placeholder="搜尋單號或料號">
+  </div>
+  <p id="message" class="muted" role="status">正在讀取訂單…</p>
+  <button type="button" id="reload" hidden>重新讀取</button>
+  <ul id="orders" aria-label="生產訂單清單"></ul>
+</main>
+<script>
+'use strict';
+const role=/*PILOT_BOARD_ROLE*/null;
+const manager=role==='supervisor';
+const root=location.pathname.slice(0,-'/orders'.length);
+const suffix=manager?'?role=supervisor':'';
+const byId=id=>document.getElementById(id);
+const tabs=[...document.querySelectorAll('[data-stage]')];
+const stageLabel={waiting:'待生產',active:'生產中／待交接',handedOff:'已交接'};
+const tabLabel={all:'全部',...stageLabel};
+const date=new Intl.DateTimeFormat('zh-TW',{timeZone:'Asia/Taipei',dateStyle:'short',timeStyle:'short',hour12:false});
+let stage='all',orders=[],loaded=false;
+byId('role').textContent=manager?'生管（模擬）':'現場人員（模擬）';
+byId('intro').textContent=manager?'按原訂單查看待派工、完成件數與交接進度。':'先選要做的工單，再開工或回報本次完成件數。';
+byId('switch-role').textContent=manager?'切換現場人員':'切換生管';
+byId('switch-role').href=root+'/orders'+(manager?'':'?role=supervisor');
+function add(parent,tag,value,className) {
+  const node=document.createElement(tag);
+  node.textContent=value;
+  if(className) node.className=className;
+  parent.append(node);
+  return node;
+}
+function draw() {
+  if(!loaded)return;
+  const term=byId('search').value.trim().toLowerCase();
+  const filtered=orders.filter(order=>[order.number,order.sku,order.product].some(value=>value.toLowerCase().includes(term)));
+  const visible=filtered.filter(order=>stage==='all'||order.progress.stage===stage);
+  for(const tab of tabs){
+    const key=tab.dataset.stage;
+    tab.textContent=tabLabel[key]+' '+filtered.filter(order=>key==='all'||order.progress.stage===key).length;
+    tab.setAttribute('aria-pressed',String(key===stage));
+  }
+  byId('message').textContent=visible.length?'顯示 '+visible.length+' 張訂單':'找不到符合條件的訂單。試試其他單號或狀態。';
+  const list=byId('orders');
+  list.replaceChildren();
+  for(const order of visible){
+    const row=add(list,'li','','order');
+    const header=add(row,'div','','line');
+    add(header,'h2',order.number+' · '+order.product);
+    add(header,'strong',stageLabel[order.progress.stage],'tag');
+    add(row,'p','料號 '+order.sku+' · ERP 來源狀態 '+order.erpStatus,'muted');
+    const bar=document.createElement('progress');
+    bar.setAttribute('aria-label',order.number+' 已回報數量');
+    bar.value=order.progress.quantity;
+    bar.max=order.progress.planned;
+    row.append(bar);
+    const metrics=add(row,'div','','metrics');
+    add(metrics,'strong','完成 '+order.progress.quantity+' / '+order.progress.planned+' '+order.unit);
+    add(metrics,'span','剩餘 '+order.progress.remaining+' '+order.unit);
+    const unfinished=order.batches.filter(batch=>batch.planned>batch.quantity);
+    if(unfinished.length&&unfinished.every(batch=>batch.estimate.workMs!==null)){
+      const minutes=Math.ceil(unfinished.reduce((total,batch)=>total+batch.estimate.workMs,0)/60000);
+      add(metrics,'span','剩餘組裝約 '+Math.floor(minutes/60)+' 小時 '+minutes%60+' 分');
+    }
+    if(unfinished.length===1&&unfinished[0].estimate.finishAt){
+      add(metrics,'span','預估 '+date.format(new Date(unfinished[0].estimate.finishAt))+'（試用班曆）');
+    }else if(unfinished.length){
+      add(metrics,'span','完工時間未定');
+    }
+    const waiting=order.batches.filter(batch=>batch.pickingStatus==='waiting').length;
+    if(waiting)add(row,'p',waiting+' 批待領料，請先由倉管核對。','notice');
+    if(manager&&order.erpStatus==='生產中'&&order.progress.stage==='waiting'&&order.batches.some(batch=>batch.pickingStatus==='issued')){
+      add(row,'p','已領料批次尚未開工。','notice');
+    }
+    if(order.batches.some(batch=>batch.status==='paused'))add(row,'p','有批次暫停中，復工後更新預估。','notice');
+    const link=add(row,'a',manager?'查看並管理訂單':'開啟工單','control primary');
+    link.href=root+(order.key==='first'?'':'/order/'+order.key)+suffix;
+  }
+}
+async function load(){
+  byId('message').textContent='正在讀取訂單…';
+  byId('reload').hidden=true;
+  try {
+    const response=await fetch(root+'/summary',{cache:'no-store',signal:AbortSignal.timeout(6000)});
+    if(!response.ok) throw new Error();
+    orders=(await response.json()).orders;
+    if(!Array.isArray(orders))throw new Error();
+    loaded=true;
+    draw();
+  } catch {
+    byId('message').textContent='無法讀取訂單清單。請重新讀取。';
+    byId('reload').hidden=false;
+  }
+}
+for(const tab of tabs) tab.addEventListener('click',()=>{stage=tab.dataset.stage;draw();});
+byId('search').addEventListener('input',draw);
+byId('reload').addEventListener('click',load);
+load();
+</script>
+</body>
+</html>

@@ -2,11 +2,49 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {randomUUID} from 'node:crypto';
 import {jobs,openLedger,stationJobs} from './core.mjs';
+import {orders,orderProgress,demoSamples,calculateEstimate,completedSamples,demoShiftWindows,projectFinish} from './orders.mjs';
 
 const since=Date.parse('2026-11-30T01:00:00Z');
 const command=(type,version,offset,quantityDelta=0,more={})=>({
   workUnitId:'QA-WU-001', requestId:randomUUID(), type, expectedVersion:version,
   occurredAt:new Date(since+1000*offset).toISOString(),quantityDelta,...more,
+});
+
+test('board keeps ERP source status and physical work stage separate',()=>{
+  assert.equal(orders.first.erpStatus,'生產中');
+  const waiting=[{planned:100,quantity:0,status:'unassigned'},{planned:60,quantity:0,status:'unassigned'}];
+  assert.deepEqual(orderProgress(waiting),{planned:160,quantity:0,remaining:160,stage:'waiting'});
+  assert.deepEqual(orderProgress([{...waiting[0],quantity:40,status:'running'},waiting[1]]),
+    {planned:160,quantity:40,remaining:120,stage:'active'});
+  assert.equal(orderProgress([{planned:100,quantity:100,status:'done'}]).stage,'active');
+  assert.equal(orderProgress([{planned:100,quantity:100,status:'handedOff'}]).stage,'handedOff');
+});
+
+test('forecast uses eligible samples, skips lunch, and withholds dates while paused or without a calendar',()=>{
+  const job=stationJobs.a;
+  const now=Date.parse('2026-12-07T11:45:00+08:00');
+  const windows=demoShiftWindows(now);
+  const active={status:'running',quantity:40,events:[]};
+  assert.deepEqual(calculateEstimate(job,active,demoSamples,now,windows),{
+    remaining:60,sampleCount:5,workMs:3600000,finishAt:'2026-12-07T05:45:00.000Z',blocked:null,
+  });
+  const paused=calculateEstimate(job,{...active,status:'paused'},demoSamples,now,windows);
+  assert.equal(paused.workMs,3600000);
+  assert.equal(paused.finishAt,null);
+  assert.equal(paused.blocked,'paused');
+  assert.equal(calculateEstimate(job,active,demoSamples,now).blocked,'schedule');
+  assert.equal(calculateEstimate(job,active,demoSamples.slice(0,4),now,windows).blocked,'history');
+  assert.equal(calculateEstimate(orders.third.jobs.a,active,demoSamples,now,windows).sampleCount,0);
+  const friday=Date.parse('2026-12-11T16:50:00+08:00');
+  assert.equal(projectFinish(20*60000,friday,demoShiftWindows(friday)),'2026-12-14T00:10:00.000Z');
+});
+
+test('sample history includes audited net assembly time, excluding rework and partial closures',()=>{
+  const base={job:stationJobs.a,handoff:{},quantity:100,timing:{state:'complete',activeMs:1500000,pausedMs:900000},
+    events:[],reworkReport:{registered:0}};
+  const samples=completedSamples([base,{...base,handoff:null},{...base,reworkReport:{registered:5}},
+    {...base,timing:{...base.timing,state:'review'}},{...base,events:[{type:'short_close'}]}]);
+  assert.deepEqual(samples,[{sampleId:'QA-WU-001',sku:'QA-FLT',stationId:'QA-ASSEMBLY',quantity:100,activeMs:1500000}]);
 });
 
 test('station dispatch requires the exact issued picking record and supervisor permission',()=>{

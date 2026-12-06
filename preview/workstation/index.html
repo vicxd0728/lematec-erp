@@ -31,13 +31,16 @@ button.primary{background:var(--accent);color:#08241d;border-color:var(--accent)
 #source-order{margin-bottom:14px}#source-order p:last-child,#stage-hint:last-child{margin-bottom:0}
 .workflow-action{display:grid;gap:8px;margin:0}.workflow-action textarea{width:100%;resize:vertical}
 .workflow-action button{justify-self:start}
+.quick-qty{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}.time-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:8px 0}
+.time-grid p{margin:0;padding:8px 10px;border:1px solid var(--line);border-radius:8px}.time-grid strong{display:block}
+header a[href]{display:inline-flex;min-height:44px;align-items:center}
 summary{cursor:pointer;color:var(--dim);padding-top:6px} [hidden]{display:none!important}
-@media(max-width:650px){.grid{grid-template-columns:1fr}header{margin-bottom:18px}}
+@media(max-width:650px){.grid{grid-template-columns:1fr}header{margin-bottom:18px}.quick-qty{gap:10px}#operation button,#operation input,#retry{min-height:56px}}
 </style>
 </head>
 <body>
 <main>
-<header><strong>LEMATEC ERP</strong><span id="role-label"></span><small>版本 __PILOT_VERSION__</small><a id="switch-role"></a></header>
+<header><strong>LEMATEC ERP</strong><span id="role-label"></span><small>版本 __PILOT_VERSION__</small><a id="back-orders" hidden>返回生產訂單</a><a id="switch-role"></a></header>
 <h1 id="page-title">組立示範站</h1>
 <p class="muted">僅供測試。請使用合成資料。<a id="new-demo" href="/">開啟新的測試工單</a></p>
 <p id="job" class="muted">正在讀取測試工單…</p>
@@ -56,6 +59,11 @@ summary{cursor:pointer;color:var(--dim);padding-top:6px} [hidden]{display:none!i
     <div class="row"><h2 id="work-title">現場作業</h2><span id="status" class="status"></span></div>
     <span class="muted">已回報數量</span><strong id="count" class="count">—</strong>
     <progress id="progress" aria-label="已回報數量" max="100" value="0"></progress>
+    <div id="clock" class="time-grid" hidden>
+      <p><small>本批組裝時間</small><strong id="net-clock">—</strong></p>
+      <p><small>本批暫停時間</small><strong id="pause-clock">—</strong></p>
+    </div>
+    <p id="estimate" class="muted" hidden></p>
     <p id="time" class="muted"></p>
     <div id="message" role="status" aria-live="polite" hidden></div>
     <button id="retry" type="button" class="primary" hidden>重試原操作</button>
@@ -87,10 +95,12 @@ const pauseReasons = /*PILOT_PAUSE_REASONS*/{};
 const pauseLabel = code=>code==='reopen'?'重開後待接手':pauseReasons[code]||'原因未記錄';
 const session = /*PILOT_SESSION*/null;
 const demoPath = window.location.pathname;
-const orderPath = demoPath.split('/').slice(0,3).join('/');
+const orderPath = demoPath.replace(/\/batch\/b$/,'');
 const stationFlow = demoPath.startsWith('/station/');
-const newDemoPath = stationFlow ? '/station' : '/';
 const supervisor = session?.role === 'supervisor';
+const roleSuffix=supervisor?'?role=supervisor':'';
+const newDemoPath = stationFlow ? '/station'+roleSuffix : '/';
+const boardPath = '/'+demoPath.split('/').slice(1,3).join('/')+'/orders'+roleSuffix;
 const key = 'lematec-station-pilot-v1-pending' + demoPath + (supervisor ? '-supervisor' : '');
 const pendingPrefix = key + ':';
 let correctionDraft = {};
@@ -100,13 +110,14 @@ let reworkDraft = {};
 let handoffNote = '';
 
 const byId = id => document.getElementById(id);
-byId('role-label').textContent = '線上試點 · 模擬' + (supervisor ? '主管' : '組立人員');
+byId('role-label').textContent = '線上試點 · 模擬' + (supervisor ? (stationFlow?'生管':'主管') : '組立人員');
 if (stationFlow) {
   document.title='現場組立｜LEMATEC ERP';
   byId('page-title').textContent='現場組立';
 }
 byId('switch-role').href = supervisor ? demoPath : demoPath+'?role=supervisor';
-byId('switch-role').textContent = supervisor ? '切換組立人員' : '切換主管';
+byId('switch-role').textContent = supervisor ? '切換組立人員' : (stationFlow?'切換生管':'切換主管');
+byId('back-orders').hidden=!stationFlow;
 const date = new Intl.DateTimeFormat('zh-TW',{timeZone:'Asia/Taipei',dateStyle:'short',timeStyle:'medium',hour12:false});
 let state, pending = null, busy = false, refreshing = false, storageAvailable = true;
 function syncPending() {
@@ -145,7 +156,8 @@ function draw() {
   byId('retry').hidden = !pending;
   byId('retry').disabled = busy || refreshing;
   byId('refresh').disabled = busy || refreshing;
-  for (const [id,href] of [['switch-role',supervisor?demoPath:demoPath+'?role=supervisor'],['new-demo',newDemoPath]]) {
+  for (const [id,href] of [['switch-role',supervisor?demoPath:demoPath+'?role=supervisor'],
+    ['new-demo',newDemoPath],['back-orders',boardPath]]) {
     const link=byId(id);
     if (pending || busy) link.removeAttribute('href');
     else link.href=href;
@@ -155,14 +167,19 @@ function draw() {
     byId('rework-report').hidden = true;
     byId('batches').hidden = true;
     byId('source-order').hidden = true;
+    byId('clock').hidden=true;
+    byId('estimate').hidden=true;
     byId('operation').replaceChildren();
     return;
   }
   const {job, events} = state;
+  if(stationFlow) byId('page-title').textContent='組立工單 '+job.orderId;
   byId('job').textContent = job.orderId + '／' + job.lineId + ' · ' + job.sku + ' · ' + job.workUnitId + ' · 批次 ' + job.batch;
   drawBatches(state.batches,job.batch,job.unit);
   byId('status').textContent = stationFlow&&state.status==='done'?'完工待交品管':labels[state.status];
   drawSourceOrder();
+  drawEstimate();
+  drawClock();
   byId('count').textContent = state.quantity + ' / ' + job.quantity + ' ' + job.unit;
   byId('progress').max = job.quantity;
   byId('progress').value = state.quantity;
@@ -281,12 +298,54 @@ function draw() {
   const fields = document.createElement('div');
   fields.append(input, submit);
   form.append(label, fields);
+  if(stationFlow){
+    const quick=document.createElement('div');
+    quick.className='quick-qty';
+    for(const step of [1,5,10]){
+      const button=document.createElement('button');
+      button.type='button';
+      button.textContent='＋'+step;
+      button.setAttribute('aria-label','本次完成數加 '+step);
+      button.addEventListener('click',()=>{
+        input.value=Math.min(job.quantity-state.quantity,(Number(input.value)||0)+step);
+      });
+      quick.append(button);
+    }
+    form.append(quick);
+  }
   form.addEventListener('submit', event => {
     event.preventDefault();
     begin('report', Number(input.value));
   });
   operation.append(form);
   drawPause(operation);
+}
+function formatTime(ms){
+  if(!Number.isFinite(ms))return '—';
+  const minutes=Math.floor(Math.max(0,ms)/60000);
+  return Math.floor(minutes/60)+' 小時 '+minutes%60+' 分';
+}
+function drawClock(){
+  const clock=state?.workClock;
+  byId('clock').hidden=!clock;
+  if(!clock)return;
+  const now=Date.now();
+  const elapsed=from=>from?Math.max(0,now-from):0;
+  byId('net-clock').textContent=formatTime(clock.activeMs===null?null:clock.activeMs+elapsed(clock.runningSince));
+  byId('pause-clock').textContent=formatTime(clock.pausedMs===null?null:clock.pausedMs+elapsed(clock.pausedSince));
+}
+if(stationFlow) setInterval(drawClock,15000);
+function drawEstimate(){
+  const node=byId('estimate');
+  const estimate=state.estimate;
+  node.hidden=!estimate;
+  if(!estimate)return;
+  const {remaining,sampleCount,workMs,finishAt,blocked}=estimate;
+  const reason={materials:'待領料',rework:'返工待處理',partial:'部分結案待核對',paused:'暫停，復工後重算',
+    completed:'',notStarted:'尚未開工',review:'工時待核對',history:'樣本不足',schedule:'可用班曆不足'};
+  const work=workMs===null?'剩餘工時待估':'剩餘組裝約 '+formatTime(workMs);
+  const timing=finishAt?'預估 '+date.format(new Date(finishAt))+'（試用班曆）':'完工時間未定'+(reason[blocked]?'（'+reason[blocked]+'）':'');
+  node.textContent=remaining?work+' · '+timing+' · '+sampleCount+' 筆基準樣本':'本批計畫件數已全數回報';
 }
 function drawSourceOrder() {
   const {job,status,dispatch,handoff}=state;
