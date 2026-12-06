@@ -78,6 +78,30 @@ test('inbound shortcut is hidden from roles without that tab',async()=>{
   assert.doesNotMatch(host.innerHTML,/查看入料/);
 });
 
+test('follow-up lists every receipt and assembly with separate totals and exact record IDs',async()=>{
+  const opened=[];
+  const inbounds=Array.from({length:4},(_,i)=>({id:`receipt-${i}`,matId:'aaa',matCode:'Y-1',
+    no:i<2?'IN-SAME':`IN-${i}`,stStatus:'待入庫',qcStatus:'待品檢',qty:10}));
+  const orders=Array.from({length:4},(_,i)=>({id:`assembly-${i}`,productId:'aaa',matCode:'Y-1',
+    no:i<2?'ASM-SAME':`ASM-${i}`,orderType:'sfg',status:'生產中',qty:i===3?null:15}));
+  const {ctx,host}=context({inbounds,orders,openInboundRecordDetails:id=>opened.push(id),openOrderTimeline:id=>opened.push(id)});
+  await ctx.loadPickShortageFollowups('current',[{id:'aaa',code:'Y-1',stock:0,needed:100}]);
+  assert.match(host.innerHTML,/入料 4 筆<\/b> · 單據數量合計 40/);
+  assert.match(host.innerHTML,/組立 4 筆<\/b> · 計畫數量合計 45（部分數量待確認）/);
+  assert.match(host.innerHTML,/展開其餘 1 筆入料/);
+  assert.match(host.innerHTML,/展開其餘 1 筆組立/);
+  assert.match(host.innerHTML,/IN-3 · 待品檢／待入庫 · 數量 10/);
+  assert.match(host.innerHTML,/ASM-3 · 生產中 · 計畫數量 待確認/);
+  assert.match(host.innerHTML,/data-inbound-id="receipt-1"/);
+  assert.match(host.innerHTML,/data-order-id="assembly-1"/);
+  assert.match(host.innerHTML,/缺 100/);
+  ctx.openPickShortageInbound('receipt-1');
+  ctx.openPickShortageAssembly('assembly-1');
+  ctx.ROLE='sales';
+  ctx.openPickShortageInbound('receipt-0');
+  assert.deepEqual(opened,['receipt-1','assembly-1']);
+});
+
 test('assembly shortcut opens the existing form with exact shortage and source order',()=>{
   const calls=[];
   const material={id:'half',code:'F-ABC',type:'半成品',stock:60,needed:100};

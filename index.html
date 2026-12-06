@@ -13672,8 +13672,13 @@ async function readProductionQueuePages(db,filter,maxPages=10,stillCurrent=()=>t
   throw Error('資料超過本次讀取範圍');
 }
 function productionQueueRows(orders,schedules,picks){
-  const pickIds=new Set((picks||[]).filter(p=>!ORDER_PICKING_INACTIVE_STATUSES.has(String(p.status||'').trim()))
-    .map(p=>canonicalPageId(p.source_order_notion_page_id)).filter(Boolean));
+  const picksByOrder=new Map();
+  for(const pick of picks||[]){
+    const key=canonicalPageId(pick.source_order_notion_page_id);
+    if(!key||ORDER_PICKING_INACTIVE_STATUSES.has(String(pick.status||'').trim()))continue;
+    if(!picksByOrder.has(key))picksByOrder.set(key,[]);
+    picksByOrder.get(key).push(pick);
+  }
   const scheduleRefs=new Set((schedules||[]).flatMap(s=>s.ref.toLowerCase().split(/[\s,，、;；/]+/)).filter(Boolean));
   const rows=[];
   for(const order of orders){
@@ -13681,11 +13686,16 @@ function productionQueueRows(orders,schedules,picks){
     const key=canonicalPageId(order.id);
     const exactSchedule=key&&(scheduleRefs.has(key)||scheduleRefs.has(String(order.id).toLowerCase()));
     const legacySchedule=order.no&&scheduleRefs.has(order.no.trim().toLowerCase());
+    const pickRows=picksByOrder.get(key)||[];
+    const scheduleState=exactSchedule?'已有排程':!schedules?'未能確認':legacySchedule?'舊單號待核對':'未查到排程';
+    const pickingState=pickRows.length?[...new Set(pickRows.map(p=>String(p.status||'').trim()||'狀態未記錄'))].join('、'):
+      picks?'未查到有效領料單':'未能確認';
     let status='待安排',reason='目前來源未查到生產排程或有效領料',next='確認 BOM、物料和開工條件，再安排生產';
     if(exactSchedule){
       status='已有排程';reason='已找到原訂單頁 ID 的生產排程';next='檢視現有生產排程';
-    }else if(key&&pickIds.has(key)){
-      status='已有領料紀錄';reason='已找到原訂單頁 ID 的有效領料單';next='核對實際進度，確認是否已開工';
+    }else if(pickRows.length){
+      status='已有領料紀錄';reason='已找到原訂單頁 ID 的有效領料單';
+      next=pickRows.every(isPickingPicked)?'核對實際進度，確認是否已開工':'查看領料單，核對尚待處理的作業';
     }else if(legacySchedule||order.hasMany||!key||!order.productId||!order.orderType||!order.qty||!schedules||!picks){
       status='待核對';
       if(!schedules||!picks)reason='排程或領料來源未完整取得';
@@ -13694,7 +13704,8 @@ function productionQueueRows(orders,schedules,picks){
       else reason='原單缺料件、訂單類型或有效數量';
       next='查看原單與來源，確認後再安排';
     }
-    rows.push({...order,status,reason,next});
+    if(pickRows.some(isPickingShortage))next='倉管／生管：核對缺料明細與補料進度';
+    rows.push({...order,status,reason,next,scheduleState,pickingState,pickRows});
   }
   const rank={'待安排':0,'待核對':1,'已有領料紀錄':2,'已有排程':3};
   return rows.sort((a,b)=>rank[a.status]-rank[b.status]||(a.due||'9999').localeCompare(b.due||'9999')||a.no.localeCompare(b.no));
@@ -13758,6 +13769,13 @@ function renderProductionQueueMaterials(row,current){
     ${items.length?`<ul>${details}</ul>`:details}
     <p>依本次核對的正式庫存快照。保留量、品檢隔離與現場條件需另行確認。</p></details>`;
 }
+function openProductionQueuePick(orderId,pickId){
+  const state=currentProductionQueue();
+  if(!state||state.loading||state.error||!ROLES[ROLE]?.tabs.includes('picking'))return;
+  const pick=state.rows.find(row=>row.id===orderId)?.pickRows.find(row=>row.id===pickId);
+  if(!pick)return showToast('這張領料單已不在本次訂單的查詢結果，請重新核對來源','warn');
+  showPickingRecordDetails(mapSupabasePick(pick),'待安排生產 · Supabase 領料記錄');
+}
 function renderProductionQueue(){
   const state=currentProductionQueue();
   const header='<section class="module-brief"><div><h2>待安排生產</h2><p>按原訂單逐筆核對組立需求。交期取自原單，開工日須等物料及現場確認。</p></div></section>';
@@ -13765,11 +13783,17 @@ function renderProductionQueue(){
   if(state?.loading)return header+'<div class="loading-row" role="status">正在讀取訂單、排程與領料…</div>';
   if(!state||state.error)return header+`<div class="info-warn" role="status">${escapeHtml(state?.error||'尚未讀取來源。')} ${refresh}</div>`;
   const materialsCurrent=productionQueueMaterialsCurrent(state.inventoryVersions);
+  const canViewPicking=ROLES[ROLE]?.tabs.includes('picking');
   const cards=state.rows.map(row=>`<article class="panel" style="min-width:0;overflow-wrap:anywhere">
     <h3 style="margin:0 0 8px">${escapeHtml(row.no||'未編號')} · ${escapeHtml(row.matCode||'料號待核對')}</h3>
-    <p><b>${escapeHtml(row.status)}</b> · ${escapeHtml(row.reason)}</p>
+    <p><b>排程</b> · ${escapeHtml(row.scheduleState)}<br><b>領料</b> · ${escapeHtml(row.pickingState)}</p>
+    ${row.status==='待核對'?`<p><b>待核對</b> · ${escapeHtml(row.reason)}</p>`:''}
     <p>原單數量 ${row.qty??'待核對'} · 交期 ${escapeHtml(row.due||'未填')}</p>
     <p>${escapeHtml(row.next)}</p>
+    ${canViewPicking&&row.pickRows.some(pick=>pick.id)?`<details class="order-work-hint">
+      <summary>查看領料明細（${row.pickRows.length} 筆）</summary>
+      <div class="production-plan-actions">${row.pickRows.filter(pick=>pick.id).map(pick=>`<button type="button" class="btn btn-ghost btn-sm" style="white-space:normal" data-order-id="${escapeHtml(row.id)}" data-pick-id="${escapeHtml(pick.id)}" onclick="openProductionQueuePick(this.dataset.orderId,this.dataset.pickId)">${escapeHtml(pick.pick_number||'未編號領料單')} · ${escapeHtml(pick.status||'狀態未記錄')}</button>`).join('')}</div>
+    </details>`:''}
     ${renderProductionQueueMaterials(row,materialsCurrent)}
     ${row.status==='待安排'&&scheduleCanEdit()? `<button type="button" class="btn btn-blue btn-sm" data-order-id="${escapeHtml(row.id)}" onclick="scheduleOpenQueueOrder(this.dataset.orderId)">安排生產</button>`:''}
     <a class="btn btn-ghost btn-sm" href="https://www.notion.so/${encodeURIComponent(row.id)}" target="_blank" rel="noopener noreferrer">查看原訂單</a>
@@ -20066,6 +20090,9 @@ function openPickingRecordDetails(id){
   if(!p)return showToast('這張領料單已不在已載入清單，請同步後重新選取','warn');
   const state=window._operationalReads?.picks||{};
   const source=p.fallback||window._pickingDataSource==='notion-fallback'?'Notion 唯讀備援':p.supabaseId?'Supabase 領料記錄':'已載入領料記錄';
+  showPickingRecordDetails(p,source,state);
+}
+function showPickingRecordDetails(p,source,state={}){
   document.getElementById('modalInner').innerHTML=`<h3>領料明細 · ${escapeHtml(p.no||'未編號')}</h3><div class="picking-record-summary"><span>${escapeHtml(p.product||p.note||'用途未記錄')}</span><span>數量：${escapeHtml(p.qty??'未記錄')}</span><span>日期：${escapeHtml(p.date||p.created||'未記錄')}</span><span>狀態：${escapeHtml(p.status||'未記錄')}</span></div><p style="font-size:.78rem;color:var(--text3)">來源：${source}${state.loading?' · 更新中，以下為上次載入紀錄':state.error?' · 更新失敗，以下為上次載入紀錄':''}</p>${pickingRecordDetails(p)}<div class="form-actions"><button class="btn btn-ghost picking-record-close" onclick="closeModal()">關閉明細</button></div>`;
   openSharedModal();
 }
@@ -24191,21 +24218,13 @@ function pickShortageActiveAssemblies(item,currentOrderId){
     && pickShortageMaterialMatch(item,o.productId,o.matCode||o.product)
     && !['已完成','取消'].includes(o.status));
 }
-function openPickShortageInbound(code){
+function openPickShortageInbound(inboundId){
   if(!ROLES[ROLE]?.tabs.includes('inbound'))return;
-  const filters=inboundListFilters();
-  filters.q=code;filters.status='all';filters.date='0';filters.page=1;
-  closeModal();switchTab('inbound');
+  openInboundRecordDetails(inboundId);
 }
 function openPickShortageAssembly(orderId){
   if(!ROLES[ROLE]?.tabs.includes('orders'))return;
-  const o=orders.find(row=>row.id===orderId);
-  if(!o)return;
-  const filters=getOrderFilters();
-  filters.q=o.no||'';filters.type='sfg';filters.status='all';filters.date='0';filters.hide=false;filters.deadline='';
-  setOrderSearchDraft(filters.q);
-  window._ORD_SUB='list';
-  closeModal();switchTab('orders');
+  openOrderTimeline(orderId);
 }
 function pickShortageCanAssemble(item){
   const mat=mats.find(m=>m.id===item.id);
@@ -24242,6 +24261,24 @@ function openPickShortageNewInbound(orderId,materialId){
   const note=document.getElementById('ib_note');if(note)note.value=`缺料來源訂單：${order.no||orderId} [${orderId}]；料號：${item.code||item.name||''}`;
   showToast('僅在實物已到倉庫時建立入料；請填實收數量，品檢通過後才增加庫存','warn',8000);
 }
+function pickShortageRecordedQuantity(value){
+  const qty=Number(value);
+  return Number.isFinite(qty)&&qty>0?qty:null;
+}
+function pickShortageQuantityLabel(qty){
+  return qty===null?'待確認':qty.toLocaleString('zh-TW',{maximumFractionDigits:4});
+}
+function renderPickShortageRecords(records,label,quantityLabel,empty,renderRecord){
+  if(!records.length)return `<div><b>${label}</b> · ${empty}</div>`;
+  const amounts=records.map(record=>pickShortageRecordedQuantity(record.qty));
+  const known=amounts.filter(qty=>qty!==null);
+  const total=known.length?known.reduce((sum,qty)=>sum+qty,0):null;
+  const uncertain=known.length>0&&known.length<records.length?'（部分數量待確認）':'';
+  const lines=records.map((record,index)=>renderRecord(record,pickShortageQuantityLabel(amounts[index])));
+  const summary=`<div><b>${label} ${records.length} 筆</b> · ${quantityLabel} ${pickShortageQuantityLabel(total)}${uncertain}</div>`;
+  return summary+lines.slice(0,3).join('')+(lines.length>3?
+    `<details class="order-work-hint" style="max-width:100%"><summary>展開其餘 ${lines.length-3} 筆${label}</summary>${lines.slice(3).join('')}</details>`:'');
+}
 async function loadPickShortageFollowups(orderId,shortages){
   const host=document.getElementById('pickShortageFollowups');
   if(!host)return;
@@ -24250,16 +24287,21 @@ async function loadPickShortageFollowups(orderId,shortages){
     await loadInbounds();
     if(!host.isConnected||!document.getElementById('modalBg')?.classList.contains('open'))return;
     const fallback=window._inboundDataSource==='notion-fallback';
+    const canViewInbound=ROLES[ROLE]?.tabs.includes('inbound');
+    const canViewOrder=ROLES[ROLE]?.tabs.includes('orders');
     host.innerHTML=`<b>缺料後續追蹤</b><div style="font-size:.74rem;color:var(--text3);margin:4px 0 8px">${fallback?'入料主資料暫時無法讀取，以下為 Notion 備援紀錄，請重新同步確認。':'以下是相同料號的進行中紀錄。'}入料與組立數量尚未保留給本訂單，品檢入庫後仍須重新檢查庫存。</div>`+
       shortages.map(item=>{
         const activeInbound=pickShortageActiveInbound(item);
         const activeAssembly=pickShortageActiveAssemblies(item,orderId);
-        const inboundLine=activeInbound.length?activeInbound.slice(0,3).map(ib=>`${escapeHtml(ib.no||'入料單')}：${escapeHtml(ib.qcStatus||'待品檢')}／${escapeHtml(ib.stStatus||'待入庫')}，數量 ${Number(ib.qty)||0}`).join('<br>'):fallback?'備援紀錄未找到；主資料尚無法確認':'已載入入料中未找到進行中紀錄';
-        const assemblyLine=activeAssembly.length?activeAssembly.slice(0,3).map(o=>`<button class="btn btn-ghost btn-xs" data-order-id="${escapeHtml(o.id)}" onclick="openPickShortageAssembly(this.dataset.orderId)">${escapeHtml(o.no||'組立單')} · ${escapeHtml(o.status||'待排程')}</button>`).join(' '):'已載入訂單中未找到進行中組立單';
-        const inboundButton=activeInbound.length&&ROLES[ROLE]?.tabs.includes('inbound')?` <button class="btn btn-ghost btn-xs" data-search="${escapeHtml(activeInbound[0].no||item.code||'')}" onclick="openPickShortageInbound(this.dataset.search)">查看入料</button>`:'';
+        const inboundLines=renderPickShortageRecords(activeInbound,'入料','單據數量合計',
+          fallback?'備援紀錄未找到；主資料尚無法確認':'已載入入料中未找到進行中紀錄',(ib,qty)=>
+          `<div class="work-item" style="margin-top:4px">${escapeHtml(ib.no||'入料單')} · ${escapeHtml(ib.qcStatus||'品檢狀態未記錄')}／${escapeHtml(ib.stStatus||'入庫狀態未記錄')} · 數量 ${qty}${canViewInbound&&ib.id?` <button type="button" class="btn btn-ghost btn-sm" data-inbound-id="${escapeHtml(ib.id)}" onclick="openPickShortageInbound(this.dataset.inboundId)">查看入料</button>`:''}</div>`);
+        const assemblyLines=renderPickShortageRecords(activeAssembly,'組立','計畫數量合計',
+          '已載入訂單中未找到進行中組立單',(o,qty)=>
+          `<div class="work-item" style="margin-top:4px">${escapeHtml(o.no||'組立單')} · ${escapeHtml(o.status||'狀態未記錄')} · 計畫數量 ${qty}${canViewOrder&&o.id?` <button type="button" class="btn btn-ghost btn-sm" data-order-id="${escapeHtml(o.id)}" onclick="openPickShortageAssembly(this.dataset.orderId)">查看組立進度</button>`:''}</div>`);
         const createAssembly=!activeAssembly.length&&pickShortageCanAssemble(item)&&dashboardCanCreateOrder()?` <button class="btn btn-blue btn-xs" data-material-id="${escapeHtml(item.id)}" onclick="openPickShortageNewAssembly('${orderId}',this.dataset.materialId)">建立組立單</button>`:'';
         const createInbound=!fallback&&!activeInbound.length&&dashboardCanCreateInbound()?` <button class="btn btn-ghost btn-xs" data-material-id="${escapeHtml(item.id)}" onclick="openPickShortageNewInbound('${orderId}',this.dataset.materialId)">實物已到 → 新增入料</button>`:'';
-        return `<div style="padding:9px 0;border-top:1px solid var(--border);font-size:.76rem"><b>${escapeHtml(item.code||item.name||'料件')}</b> · 缺 ${Math.max(0,Number(item.needed||0)-(Number(item.stock)||0))}<div style="margin-top:4px">入料：${inboundLine}${inboundButton}${createInbound}</div><div style="margin-top:4px">組立：${assemblyLine}${createAssembly}</div></div>`;
+        return `<div style="padding:9px 0;border-top:1px solid var(--border);font-size:.76rem;overflow-wrap:anywhere"><b>${escapeHtml(item.code||item.name||'料件')}</b> · 缺 ${pickShortageQuantityLabel(Math.max(0,Number(item.needed||0)-(Number(item.stock)||0)))}<div style="margin-top:6px">${inboundLines}${createInbound}</div><div style="margin-top:8px">${assemblyLines}${createAssembly}</div></div>`;
       }).join('');
   }catch(e){
     if(host.isConnected)host.innerHTML='<b>缺料後續追蹤</b><div style="margin-top:5px;color:var(--amber)">入料資料讀取失敗，無法確認是否已有補料紀錄；請稍後重新開啟領料檢查。</div>';

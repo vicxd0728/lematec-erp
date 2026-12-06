@@ -28,6 +28,8 @@ function setup(orders = []) {
     _bomDataReady: false,
     isShopeeProductionOrder: order => ['shopee','蝦皮'].includes(order.orderType) || (!order.orderType && String(order.matCode||order.product||'').startsWith('S-')),
     isSfgProductionOrder: order => ['sfg','半成品'].includes(order.orderType) || (!order.orderType && String(order.no||'').startsWith('SFG-')),
+    isPickingShortage: pick => /缺料/.test(pick.status||''),
+    isPickingPicked: pick => /已領料|已確認扣料/.test(pick.status||''),
     todayStr: () => '2026-10-02',
     taipeiDateKey: () => '2026-10-09',
     isFresh: () => true,
@@ -37,7 +39,7 @@ function setup(orders = []) {
     TOKEN: 'fixture',
     canonicalPageId: value => String(value || '').replace(/-/g,'').toLowerCase(),
     ORDER_PICKING_INACTIVE_STATUSES: new Set(['取消','已沖銷']),
-    ROLES: {purchase:{tabs:['orders','qc','schedule']},qc:{tabs:['qc','schedule']},viewer:{tabs:['schedule']}},
+    ROLES: {purchase:{tabs:['orders','qc','schedule']},qc:{tabs:['qc','schedule']},viewer:{tabs:['schedule']},manager:{tabs:['orders','picking','schedule']}},
   });
   vm.runInContext(moduleCode, ctx);
   return ctx;
@@ -630,6 +632,43 @@ test('production queue tab is visible only to the existing manager and Vic roles
   assert.match(ctx.renderProgressCenter(),/待安排生產/);
   ctx.TOKEN='';
   assert.doesNotMatch(ctx.renderProgressCenter(),/待安排生產/);
+});
+test('production queue keeps scheduling and picking independent and opens only the exact linked pick',()=>{
+  const ctx=setup();
+  ctx.ROLE='manager';
+  ctx.scheduleCanEdit=()=>true;
+  ctx.mapSupabasePick=row=>row;
+  const opened=[],messages=[];
+  ctx.showPickingRecordDetails=pick=>opened.push(pick.id);
+  ctx.showToast=message=>messages.push(message);
+  const orders=[{id:'order-a',no:'QA-A',orderType:'半成品',qty:20,productId:'mat-a'},
+    {id:'order-b',no:'QA-B',orderType:'半成品',qty:15,productId:'mat-b'}];
+  const picks=[
+    {id:'pick-a',pick_number:'PK-SAME',source_order_notion_page_id:'ordera',status:'缺料待補'},
+    {id:'pick-b',pick_number:'PK-SAME',source_order_notion_page_id:'order-b',status:'已領料'},
+    {id:'inactive',source_order_notion_page_id:'order-a',status:'已沖銷'},
+  ];
+  const rows=ctx.productionQueueRows(orders,[{ref:'order-a'}],picks);
+  const first=rows.find(row=>row.id==='order-a'),second=rows.find(row=>row.id==='order-b');
+  assert.equal(first.scheduleState,'已有排程');
+  assert.equal(first.pickingState,'缺料待補');
+  assert.match(first.next,/補料/);
+  assert.equal(second.scheduleState,'未查到排程');
+  assert.equal(second.pickingState,'已領料');
+  assert.equal(ctx.productionQueueRows([orders[0]],null,[])[0].scheduleState,'未能確認');
+  assert.equal(ctx.productionQueueRows([orders[0]],[],null)[0].pickingState,'未能確認');
+  ctx.fixtureRows=rows;
+  vm.runInContext("productionQueue={owner:TOKEN,role:ROLE,rows:fixtureRows,total:2,missing:[],readAt:''}",ctx);
+  const markup=ctx.renderProductionQueue();
+  assert.match(markup,/<b>排程<\/b> · 已有排程<br><b>領料<\/b> · 缺料待補/);
+  assert.match(markup,/data-order-id="order-a" data-pick-id="pick-a"/);
+  assert.doesNotMatch(markup,/data-pick-id="inactive"|>安排生產</);
+  ctx.openProductionQueuePick('order-a','pick-b');
+  assert.equal(messages.length,1);
+  ctx.openProductionQueuePick('order-a','pick-a');
+  ctx.ROLE='viewer';
+  ctx.openProductionQueuePick('order-b','pick-b');
+  assert.deepEqual(opened,['pick-a']);
 });
 test('production queue rejects an incomplete source with a repeating pagination cursor',async()=>{
   const ctx=setup();

@@ -30,7 +30,7 @@ jobs:
           node --test tests/corder_identity_guard.cjs
           node --test tests/lookup_workbench.cjs
           node --test tests/qc_batch_recovery.cjs
-          node --test tests/picking_record_details.cjs
+          node --test tests/picking_record_details.cjs tests/pick_shortage_followups.cjs
           node --test tests/corder_recovery.cjs
           node --test tests/inventory_health_cache.cjs
           node --test tests/corder_import_results.cjs
