@@ -3,6 +3,7 @@ export const pauseReasons = {
 };
 export const workstationRoles = ['vic','manager','purchase','warehouse'];
 export const workstationId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+export const floorActions=['start','pause','resume','report','finish','rework_done'];
 
 const transitions = {
   unassigned: {dispatch:'ready'},
@@ -144,7 +145,7 @@ function reject(status, message) {
 }
 
 export function openLedger(events, append, job) {
-  function accept(command, now = Date.now(), actorRole) {
+  function accept(command, now = Date.now(), actorRole, actorAccess=null) {
     if (!command || command.workUnitId !== job.workUnitId) reject(404, '找不到這筆組立工單。');
     const {requestId, expectedVersion, type, occurredAt, quantityDelta: inputDelta,
       correctsEventId, correctedQuantity,reopensEventId,reworkQuantity,reworkEventId,finishEventId} = command;
@@ -155,7 +156,9 @@ export function openLedger(events, append, job) {
     const partialClose = type === 'short_close';
     const reopen = type === 'reopen';
     const openRework=type==='rework_open',finishRework=type==='rework_done';
-    if (!workstationRoles.includes(actorRole)) reject(403, '目前 ERP 角色無法執行生產回報。');
+    if (!workstationRoles.includes(actorRole)&&!(actorRole==='floor'&&actorAccess&&floorActions.includes(type))) {
+      reject(403, '目前角色不得執行這項生產操作。');
+    }
     let quantityDelta = inputDelta;
     if (typeof requestId !== 'string' || !workstationId.test(requestId) ||
         !Number.isSafeInteger(expectedVersion) || !Number.isSafeInteger(quantityDelta) ||
@@ -174,7 +177,8 @@ export function openLedger(events, append, job) {
           (!finishRework||(prior.reworkQuantity===reworkQuantity&&prior.reworkEventId===reworkEventId)) && (type!=='pause' ||
           ((prior.pauseReason??null)===pauseReason&&(prior.pauseNote??'')===pauseNote));
       if (prior.expectedVersion !== expectedVersion || prior.type !== type ||
-          prior.actor !== actorRole || prior.occurredAt !== occurredAt || !sameDetails) {
+          prior.actor !== actorRole || (prior.actorAccess?.id??null)!==(actorAccess?.id??null) ||
+          prior.occurredAt !== occurredAt || !sameDetails) {
         reject(409, '送出編號已用於另一筆內容。請重新讀取工單。');
       }
       return {event: prior, duplicate: true};
@@ -272,6 +276,7 @@ export function openLedger(events, append, job) {
       eventId: job.workUnitId + ':' + (state.version + 1), requestId, expectedVersion, schemaVersion: 1,
       organizationId: job.organizationId, orderId: job.orderId, lineId: job.lineId,
       workUnitId: job.workUnitId, stationId: job.stationId, actor:actorRole,
+      ...(actorAccess?{actorAccess:{id:actorAccess.id,label:actorAccess.label}}:{}),
       sourceRef: job.orderId + '/' + job.lineId, type, occurredAt,
       receivedAt: new Date(now).toISOString(), quantityDelta,
       from: state.status, to: next,
@@ -314,13 +319,54 @@ function projectTotals(batches) {
   return {allocated,quantity,handedOff,started};
 }
 
+function accessTable(sql) {
+  sql.exec('CREATE TABLE IF NOT EXISTS floor_access (id TEXT PRIMARY KEY, digest TEXT UNIQUE NOT NULL, label TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, creator TEXT NOT NULL, revoked_at INTEGER)');
+}
+
+function accessGrant(sql,digest,now) {
+  const row=[...sql.exec('SELECT id,label,expires_at FROM floor_access WHERE digest=? AND expires_at>? AND revoked_at IS NULL',digest,now)][0];
+  if(!row)reject(401,'現場操作碼無效、已到期或已停用。');
+  return row;
+}
+
+function manageAccess(sql,payload,now) {
+  const {kind,actorRole,id,digest,label}=payload;
+  if(!['vic','manager'].includes(actorRole))reject(403,'此角色不可管理現場操作碼。');
+  if(kind==='access-list'){
+    return {grants:[...sql.exec('SELECT id,label,expires_at,created_at,creator FROM floor_access WHERE expires_at>? AND revoked_at IS NULL ORDER BY created_at DESC',now)]};
+  }
+  if(!workstationId.test(id||''))reject(400,'操作編號無效。');
+  if(kind==='access-revoke'){
+    sql.exec('UPDATE floor_access SET revoked_at=? WHERE id=? AND revoked_at IS NULL',now,id);
+    return {revoked:true};
+  }
+  if(kind!=='access-create'||!/^[0-9a-f]{64}$/.test(digest||'')||typeof label!=='string'||!label.trim()||label.length>48){
+    reject(400,'請填寫現場人員名稱。');
+  }
+  if([...sql.exec('SELECT id FROM floor_access WHERE id=?',id)].length)reject(409,'此操作碼已建立，請查看管理清單。');
+  const expiresAt=now+12*60*60*1000;
+  sql.exec('INSERT INTO floor_access (id,digest,label,created_at,expires_at,creator) VALUES (?,?,?,?,?,?)',
+    id,digest,label.trim(),now,expiresAt,actorRole);
+  return {grant:{id,label:label.trim(),expires_at:expiresAt}};
+}
+
 function atomicWorkstation(sql,payload,now) {
+  accessTable(sql);
+  if(['access-list','access-create','access-revoke'].includes(payload.kind))return manageAccess(sql,payload,now);
+  const actorAccess=payload.actorRole==='floor'?accessGrant(sql,payload.digest,now):null;
+  if(payload.kind==='access-check')return {grant:actorAccess};
   sql.exec('CREATE TABLE IF NOT EXISTS floor_batches (id TEXT PRIMARY KEY, order_id TEXT NOT NULL, job TEXT NOT NULL, created_at INTEGER NOT NULL)');
   sql.exec('CREATE INDEX IF NOT EXISTS floor_batches_order ON floor_batches(order_id)');
   sql.exec('CREATE TABLE IF NOT EXISTS floor_events (batch_id TEXT NOT NULL, sequence INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(batch_id,sequence))');
   sql.exec('CREATE TABLE IF NOT EXISTS floor_samples (batch_id TEXT PRIMARY KEY, product_id TEXT NOT NULL, station_id TEXT NOT NULL, ms_per_unit REAL NOT NULL, submitted_at INTEGER NOT NULL)');
   sql.exec('CREATE INDEX IF NOT EXISTS floor_samples_history ON floor_samples(product_id,station_id,submitted_at)');
   sql.exec('CREATE TABLE IF NOT EXISTS floor_totals (order_id TEXT PRIMARY KEY, body TEXT NOT NULL)');
+  if(payload.kind==='access-order'){
+    if(!actorAccess||![...sql.exec('SELECT id FROM floor_batches WHERE order_id=? LIMIT 1',payload.orderId)].length){
+      reject(404,'找不到已派工的組立單。');
+    }
+    return {allowed:true};
+  }
   if(payload.kind==='list'){
     const ids=Array.isArray(payload.ids)?[...new Set(payload.ids)]:[];
     const rows=[];
@@ -333,6 +379,7 @@ function atomicWorkstation(sql,payload,now) {
   const {source,command,actorRole}=payload;
   const rows=[...sql.exec('SELECT * FROM floor_batches WHERE order_id=? ORDER BY created_at,id',source.id)];
   const read=()=>rows.map(row=>batchState(sql,row,source,now));
+  if(actorAccess&&!rows.length)reject(404,'此組立單尚未派工。');
   if(payload.kind==='read')return {batches:read(),pauseReasons};
   if(!command||!workstationId.test(command.requestId||'')||!workstationId.test(command.workUnitId||'')) {
     reject(400,'缺少有效的操作或批次編號。');
@@ -378,7 +425,7 @@ function atomicWorkstation(sql,payload,now) {
   const ledger=openLedger(existingEvents,event=>{
     sql.exec('INSERT INTO floor_events (batch_id,sequence,body) VALUES (?,?,?)',row.id,existingEvents.length+1,JSON.stringify(event));
   },job);
-  const receipt=ledger.accept(command,now,actorRole);
+  const receipt=ledger.accept(command,now,actorRole,actorAccess);
   const saved=ledger.state();
   if(!receipt.duplicate&&saved.handoff&&saved.timing.state==='complete'&&saved.timing.activeMs>0&&
     saved.quantity===job.quantity&&saved.reworkReport?.registered===0&&!saved.events.some(event=>event.type==='short_close')){
@@ -395,7 +442,7 @@ function atomicWorkstation(sql,payload,now) {
 export async function workstationStorage(request,storage) {
   try {
     const payload=await request.json();
-    if(!workstationRoles.includes(payload.actorRole))reject(403,'目前角色不可使用生產回報。');
+    if(!workstationRoles.includes(payload.actorRole)&&payload.actorRole!=='floor')reject(403,'目前角色不可使用生產回報。');
     return Response.json(storage.transactionSync(()=>atomicWorkstation(storage.sql,payload,Date.now())));
   } catch (error) {
     return Response.json({error:error.status?error.message:'生產回報服務暫未確認。請重新讀取或續接原操作。'},

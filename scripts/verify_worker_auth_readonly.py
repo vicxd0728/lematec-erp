@@ -53,6 +53,20 @@ def main():
             "Authorization": f"Bearer {token}", "User-Agent": user_agent, "X-ERP-Role": "manager",
         }
         print("Workstation unauthorized reads denied: PASS", flush=True)
+        with urlopen(Request(workstation + "access-codes", headers=floor_headers), timeout=30) as response:
+            setup = json.load(response)
+        if setup.get("enabled") is not True or not isinstance(setup.get("grants"), list):
+            raise RuntimeError("Standalone workstation credentials are not configured")
+        try:
+            urlopen(Request(workstation + "access", headers={
+                "Authorization": "Workstation " + "0" * 40, "User-Agent": user_agent,
+            }), timeout=30).close()
+        except HTTPError as error:
+            if error.code != 401:
+                raise RuntimeError(f"Invalid standalone code returned HTTP {error.code}") from None
+        else:
+            raise RuntimeError("Invalid standalone code unexpectedly accepted")
+        print("Standalone workstation access configuration and invalid-code rejection: PASS", flush=True)
         with urlopen(Request(workstation + "orders", headers=floor_headers), timeout=60) as response:
             floor = json.load(response)
         rows = floor.get("orders")

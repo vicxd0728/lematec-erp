@@ -7,7 +7,7 @@ const { webcrypto } = require('node:crypto');
 
 const source = readFileSync(path.join(__dirname, '../cloudflare-worker-green-wave-c22f-FULL-UPDATED.js'), 'utf8')
   .replace(/^export default /m, 'globalThis.worker = ')
-  .replace(/^import \{workstationStorage,workstationRoles,workstationId\} from '\.\/erp-workstation-core\.mjs';\r?\n/m, '')
+  .replace(/^import \{[^\n]+\} from '\.\/erp-workstation-core\.mjs';\r?\n/m, '')
   .replace(/^export class ProductionScheduleGuard/m, 'class ProductionScheduleGuard');
 
 const id = '55555555-5555-4555-8555-555555555555';

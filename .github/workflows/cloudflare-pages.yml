@@ -57,6 +57,9 @@ jobs:
           cp erp-action-receipts.js _publish/erp-action-receipts.js
           cp erp-purchase-ledger.js _publish/erp-purchase-ledger.js
           cp erp-workstation.js _publish/erp-workstation.js
+          mkdir -p _publish/workstation
+          cp erp-workstation-floor.html _publish/workstation/index.html
+          cp erp-workstation-floor.js _publish/erp-workstation-floor.js
           cp erp-themes.css _publish/erp-themes.css
           python - <<'PY'
           import os
@@ -71,6 +74,11 @@ jobs:
           source = source.replace('src="./erp-purchase-ledger.js"', f'src="./erp-purchase-ledger.js?build={version}"')
           source = source.replace('src="./erp-workstation.js"', f'src="./erp-workstation.js?build={version}"')
           path.write_text(source.replace(marker, f'<span class="topbar-version" data-erp-version>{version}</span>'), encoding='utf-8', newline='\n')
+          floor_path = Path('_publish/workstation/index.html')
+          floor = floor_path.read_text(encoding='utf-8')
+          for asset in ('erp-workstation.js', 'erp-workstation-floor.js'):
+              floor = floor.replace(f'src="/{asset}"', f'src="/{asset}?build={version}"')
+          floor_path.write_text(floor.replace('__FLOOR_VERSION__', version), encoding='utf-8', newline='\n')
           print(f'ERP Pages version: {version}')
           PY
           if [ -n "$SUPABASE_ANON_KEY" ]; then
@@ -152,3 +160,34 @@ jobs:
             exit 1
           fi
           npx wrangler@latest pages deploy _publish --project-name=lematec-erp --branch=main
+
+      - name: Verify standalone floor entry and version
+        env:
+          ERP_PAGES_RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          python - <<'PY'
+          import os
+          import time
+          from urllib.request import Request, urlopen
+
+          base = 'https://lematec-erp.pages.dev'
+          version = 'V.' + os.environ['ERP_PAGES_RUN_NUMBER']
+          def get(path):
+              with urlopen(Request(base + path, headers={'User-Agent': 'lematec-floor-release/1.0'}), timeout=15) as response:
+                  return response.read().decode('utf-8')
+
+          for _ in range(10):
+              try:
+                  home = get('/workstation/?verify=' + str(time.time_ns()))
+                  scripts = ['/erp-workstation-floor.js?build=', '/erp-workstation.js?build=']
+                  if ('id="floor-signin-form"' in home and all(path + version in home for path in scripts)
+                      and '/api/workstation/access' in get(scripts[0] + version)
+                      and '/api/workstation/' in get(scripts[1] + version)):
+                      print('Standalone floor entry and both scripts verified for ' + version)
+                      break
+              except (OSError, UnicodeError):
+                  pass
+              time.sleep(4)
+          else:
+              raise SystemExit('Could not verify the standalone floor entry')
+          PY

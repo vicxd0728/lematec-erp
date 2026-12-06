@@ -6,11 +6,15 @@
     finish:'登記完工',handoff:'登記交品管',correct:'更正回報',short_close:'部分結案',reopen:'重新開啟',
     rework_open:'登記返工',rework_done:'回報返工完成'};
   let owner, role, board, detail, activeBatch, busy=false, pending, selected, filter='all', query='', loadSequence=0;
-  const key='erp-workstation-pending-v1';
+  const floor=window.erpWorkstationFloor;
+  const key=floor?'erp-floor-pending-v1':'erp-workstation-pending-v1';
+  const token=()=>floor?floor.token():TOKEN;
+  const activeRole=()=>floor?'floor':ROLE;
+  const loginId=()=>floor?floor.id():'';
   const host=()=>document.getElementById('erp-workstation');
   const date=new Intl.DateTimeFormat('zh-TW',{timeZone:'Asia/Taipei',dateStyle:'short',timeStyle:'short',hour12:false});
-  function allowed(){return !!TOKEN&&roles.includes(ROLE);}
-  function sameSession(){return owner===TOKEN&&role===ROLE&&allowed();}
+  function allowed(){return !!token()&&!!(floor||roles.includes(ROLE));}
+  function sameSession(){return owner===token()&&role===activeRole()&&allowed();}
   function element(tag,text='',classname=''){
     const node=document.createElement(tag);
     if(text)node.textContent=text;
@@ -34,25 +38,26 @@
     node.textContent=text;node.className=error?'info-warn':'';
   }
   async function api(path,body){
-    const options={headers:erpWorkerHeaders(),signal:AbortSignal.timeout(18000),cache:'no-store'};
+    const options={headers:floor?{Authorization:'Workstation '+token()}:erpWorkerHeaders(),signal:AbortSignal.timeout(18000),cache:'no-store'};
     if(body){
       options.method='POST';
       options.headers['Content-Type']='application/json';
       options.body=JSON.stringify(body);
     }
-    const response=await fetch(PROXY+'/api/workstation/'+path,options);
+    const response=await fetch((floor?floor.proxy:PROXY)+'/api/workstation/'+path,options);
     let data;
     try{data=await response.json();}catch{throw Error('生產回報服務暫時無法確認。');}
+    if(floor&&response.status===401)floor.expired(data.error);
     return {data,status:response.status,ok:response.ok};
   }
   function initial(){
     if(!allowed())return;
     if(!sameSession()){
-      owner=TOKEN;role=ROLE;board=detail=selected=activeBatch=null;
+      owner=token();role=activeRole();board=detail=selected=activeBatch=null;
       busy=false;filter='all';query='';pending=null;
       try{
         const stored=JSON.parse(sessionStorage.getItem(key)||'null');
-        if(stored?.role===role&&stored.command?.orderId)pending=stored.command;
+        if(stored?.role===role&&(stored.loginId||'')===loginId()&&stored.command?.orderId)pending=stored.command;
       }catch{}
     }
     render();
@@ -107,10 +112,15 @@
     const main=host();
     if(!main||!sameSession())return;
     main.replaceChildren();
-    main.append(element('h2','現場生產回報'));
+    main.append(element('h2',floor&&!selected?'選擇要組裝的工單':'現場生產回報'));
     const header=stack();
     if(selected)header.append(control('返回訂單',()=>{activeBatch=null;load(null);}));
     header.append(control('重新讀取',()=>load()));
+    if(!floor){
+      const link=element('a','開啟現場子系統','btn btn-ghost');
+      link.href='/workstation/';link.target='_blank';link.rel='noopener';header.append(link);
+      if(!selected&&['vic','manager'].includes(role))header.append(control('管理現場操作碼',()=>showAccess(main)));
+    }
     main.append(header);
     const status=element('p');
     status.setAttribute('role','status');status.dataset.workstationMessage='';
@@ -128,7 +138,9 @@
     search.type='search';search.placeholder='搜尋單號或料號';search.setAttribute('aria-label','搜尋單號或料號');search.value=query;
     const pick=element('select');
     pick.setAttribute('aria-label','現場狀態');
-    for(const [value,label] of [['all','全部'],['waiting','待生產'],['active','生產中／待交接'],['handed','已交接']]){
+    const filters=[['all','全部'],['waiting','待生產'],['active','生產中／待交接']];
+    if(!floor)filters.push(['handed','已交接']);
+    for(const [value,label] of filters){
       const option=element('option',label);option.value=value;pick.append(option);
     }
     pick.value=filter;
@@ -143,13 +155,13 @@
         return (filter==='all'||filter===stage)&&[order.number,order.sku].some(value=>String(value||'').toLowerCase().includes(term));
       });
       list.replaceChildren();
-      if(!result.length)list.append(element('p','沒有符合條件的組立單。','empty'));
+      if(!result.length)list.append(element('p',floor&&!board.length?'目前沒有已派給現場的組立工單。完成派工後，按「重新讀取」。':'沒有符合條件的組立單。','empty'));
       for(const order of result){
         const card=element('section','','info-box');
         const progress=order.progress;
         const stage=progress?.handedOff>0&&progress.handedOff===order.planned?'已交接':progress?.started?'生產中／待交接':'待生產';
         card.append(element('strong',order.number||'原單未編號'),
-          element('p',(order.sku||'料件待核對')+' · ERP '+order.erpStatus+' · 現場 '+stage),
+          element('p',(order.sku||'料件待核對')+(floor?'':' · ERP '+order.erpStatus)+' · '+stage),
           element('p','完成 '+(progress?.quantity||0)+' / '+(order.planned??'—')+' 件'+(order.due?' · 交期 '+order.due:'')),
           control('開啟組立單',()=>{if(!pending){activeBatch=null;load(order.id);}},true));
         list.append(card);
@@ -185,7 +197,7 @@
     if(source.block)main.append(element('p',source.block,'info-warn'));
     const same=batches.every(batch=>batch.sourceMatches);
     if(batches.length&&!same&&source.writable)main.append(element('p','物料、領料單或訂購數量已變更。請先與生管核對。','info-warn'));
-    if(source.writable&&same&&!pending&&source.planned>allocated){
+    if(!floor&&source.writable&&same&&!pending&&source.planned>allocated){
       const qty=number(source.planned-allocated);qty.value=String(source.planned-allocated);
       const from=element('input'),to=element('input');from.type=to.type='datetime-local';
       const form=formAction(main,'確認派工',[['本批派工件數',qty]],()=>begin('dispatch',null,0,{
@@ -202,7 +214,7 @@
     main.append(tabs);
     const batch=batches.find(row=>row.job.workUnitId===activeBatch);
     if(batch)renderBatch(main,batch);
-    if(finished===source.planned&&batches.length&&batches.every(b=>b.status==='handedOff')&&source.erpStatus==='生產中'){
+    if(!floor&&finished===source.planned&&batches.length&&batches.every(b=>b.status==='handedOff')&&source.erpStatus==='生產中'){
       main.append(element('p','所有組立批次已登記交接。請在原訂單切換至待檢驗，品檢依 ERP 既有流程執行。','info-box'),
         control('開啟原訂單狀態',()=>{
           const original=orders.find(order=>canonicalPageId(order.id)===canonicalPageId(source.id));
@@ -225,14 +237,16 @@
         '完工時間未定 · '+(batch.job.window?'需復工、累積實績或確認後續可用時段':'本批未設定可用組裝時段')));
     if(batch.pause)panel.append(element('p','暫停原因 '+(detail.pauseReasons[batch.pause.reason]||'待核對')+
       (batch.pause.note?' · '+batch.pause.note:'')));
-    if(batch.handoff)panel.append(element('p','交接回執 '+batch.handoff.eventId+' · '+batch.handoff.handoffQuantity+' 件'));
+    if(batch.handoff&&!floor)panel.append(element('p','交接回執 '+batch.handoff.eventId+' · '+batch.handoff.handoffQuantity+' 件'));
+    if(floor&&batch.status==='done')panel.append(element('p','本批已完工，等待生管確認送檢。','info-box'));
     if(detail.source.writable&&batch.sourceMatches&&!pending)batchActions(panel,batch);
     const history=element('details');
     history.append(element('summary','操作回執 '+batch.events.length+' 筆'));
     const list=element('ol');
     for(const event of [...batch.events].reverse()){
       list.append(element('li',date.format(new Date(event.occurredAt))+' · '+(actions[event.type]||event.type)+
-        (event.quantityDelta?' · '+event.quantityDelta+' 件':'')+' · '+(ROLES[event.actor]?.label||event.actor)));
+        (event.quantityDelta?' · '+event.quantityDelta+' 件':'')+' · '+
+        (event.actorAccess?.label||(floor?event.actor:ROLES[event.actor]?.label)||event.actor)));
     }
     history.append(list);panel.append(history);main.append(panel);
   }
@@ -266,17 +280,17 @@
       reason.addEventListener('change',()=>{text.required=reason.value==='other';});
       formAction(panel,actions.pause,[['原因',reason],['說明',text]],()=>send('pause',0,{pauseReason:reason.value,pauseNote:text.value}));
     }
-    if(batch.status==='done'){
+    if(!floor&&batch.status==='done'){
       const text=note(batch.timing.state==='review');
       formAction(panel,actions.handoff,[['交接備註',text]],()=>send('handoff',0,{finishEventId:batch.finishEventId,reason:text.value}));
     }
-    if(batch.status==='shortClosed'){
+    if(!floor&&batch.status==='shortClosed'){
       const reason=note(true);
       formAction(panel,actions.reopen,[['重新開啟原因',reason]],()=>send('reopen',0,{
         reopensEventId:batch.shortClose.eventId,reason:reason.value,
       }));
     }
-    if(['running','paused'].includes(batch.status)&&batch.quantity>0&&!batch.rework){
+    if(!floor&&['running','paused'].includes(batch.status)&&batch.quantity>0&&!batch.rework){
       const tools=element('details');tools.append(element('summary','更正／返工'));
       const qty=number(batch.quantity),reason=note(true);
       formAction(tools,actions.rework_open,[['返工件數',qty],['原因',reason]],()=>send('rework_open',0,{
@@ -306,7 +320,7 @@
     const requestId=crypto.randomUUID();
     const command={type,requestId,workUnitId:batch?.job.workUnitId||requestId,orderId:selected,
       expectedVersion:batch?.version||0,occurredAt:new Date().toISOString(),quantityDelta,...extra};
-    try{sessionStorage.setItem(key,JSON.stringify({role,command}));}
+    try{sessionStorage.setItem(key,JSON.stringify({role,loginId:loginId(),command}));}
     catch{message('無法保存這筆操作的續接編號。請允許瀏覽器儲存再重試。',true);return;}
     pending=command;submit(command);
   }
@@ -342,5 +356,62 @@
       if(batch)node.textContent='組裝 '+stopwatch(batch,true)+' ／ 暫停 '+stopwatch(batch,false);
     }
   },1000);
+
+  async function showAccess(main){
+    let panel=main.querySelector('[data-floor-access]');
+    if(panel){panel.remove();return;}
+    panel=element('section','','info-box');panel.dataset.floorAccess='';
+    main.insertBefore(panel,main.children[2]||null);
+    const ownerAtOpen=owner,roleAtOpen=role;
+    const stillOpen=()=>panel.isConnected&&owner===ownerAtOpen&&role===roleAtOpen&&sameSession();
+    const feedback=element('p','正在讀取操作碼…');feedback.setAttribute('role','status');
+    const output=element('div'),grants=element('div');
+    panel.append(element('h3','現場操作碼'),element('p','給現場人員使用。操作碼有效 12 小時，可隨時停用。'),feedback,output,grants);
+    async function refresh(){
+      const result=await api('access-codes');
+      if(!stillOpen())return;
+      if(!result.ok)throw Error(result.data.error);
+      grants.replaceChildren();
+      feedback.textContent=result.data.grants.length?'目前有效 '+result.data.grants.length+' 組':'目前沒有有效操作碼。';
+      for(const grant of result.data.grants){
+        const row=stack();
+        row.append(element('span',grant.label+' · 至 '+date.format(new Date(grant.expires_at))),
+          button('停用',async()=>{
+            if(!confirm('停用 '+grant.label+' 的現場操作碼？'))return;
+            try{
+              const result=await api('access-codes',{type:'revoke',id:grant.id});
+              if(!result.ok)throw Error(result.data.error);
+              output.replaceChildren();await refresh();
+            }catch(error){if(stillOpen())feedback.textContent=error.message;}
+          }));
+        grants.append(row);
+      }
+      return result.data.enabled;
+    }
+    try{
+      if(!await refresh())return;
+      const label=element('input');label.required=true;label.maxLength=48;
+      const form=formAction(panel,'建立操作碼',[['現場人員名稱',label]],async()=>{
+        if(form.dataset.submitting)return;
+        form.dataset.submitting='1';
+        output.replaceChildren();
+        feedback.textContent='正在建立…';
+        try{
+          const result=await api('access-codes',{type:'create',id:crypto.randomUUID(),label:label.value});
+          if(!stillOpen())return;
+          if(!result.ok)throw Error(result.data.error);
+          const code=element('input');code.readOnly=true;code.value=result.data.code;
+          code.setAttribute('aria-label','新現場操作碼');
+          output.append(code,button('複製操作碼',async()=>{
+            try{await navigator.clipboard.writeText(code.value);feedback.textContent='已複製操作碼。';}
+            catch{code.select();feedback.textContent='已選取操作碼，可手動複製。';}
+          }));
+          label.value='';
+          await refresh();
+        }catch(error){if(stillOpen())feedback.textContent=error.message;}
+        finally{delete form.dataset.submitting;}
+      });
+    }catch(error){if(stillOpen())feedback.textContent=error.message;}
+  }
   window.erpWorkstation={allowed,initial,reset(){loadSequence++;owner=role=board=detail=selected=activeBatch=pending=null;busy=false;}};
 })();

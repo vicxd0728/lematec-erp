@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src https://green-wave-c22f.vic-e93.workers.dev; img-src 'self'; form-action 'none'; base-uri 'none'">
+<title>現場組裝工作站</title>
+<style>
+:root{color-scheme:light;font-family:system-ui,"Microsoft JhengHei",sans-serif;color:#102a34;background:#edf4f5}
+*{box-sizing:border-box}body{margin:0}header{background:#12323e;color:#fff}.header,main{max-width:760px;margin:auto;padding:16px}
+.header{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}.header strong{font-size:1.15rem}
+h1,h2,h3,h4,p{margin:0 0 12px;overflow-wrap:anywhere}h1{font-size:1.75rem}h4{font-size:1.15rem}p,li,summary{line-height:1.5}
+main{padding-bottom:40px}section{margin-bottom:12px}.intro,.version{color:#4a5f67}.header .version{color:#d1e0e5}
+.card,.info-box,.info-warn{padding:14px;margin:12px 0;border-radius:10px;background:#fff;border:1px solid #bdcfd3}
+.info-warn{background:#fff4df;color:#6a350b;border-color:#c49565}.empty{padding:16px 0}
+input,button,select,textarea{font:inherit;border:1px solid #53747e;border-radius:8px;background:#fff;color:#102a34;padding:10px 12px;min-height:52px;max-width:100%}
+button{font-weight:700;cursor:pointer}button:disabled{opacity:.53;cursor:default}
+.btn-green,.primary{background:#0d5648;color:#fff;border-color:#0d5648}.btn-ghost{background:#f8fdfd;color:#103943}
+.header button{background:#fff;color:#103943}
+input:focus-visible,button:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible{outline:3px solid #005a88;outline-offset:2px}
+form{display:grid;gap:8px;margin:10px 0}label{display:grid;gap:5px;font-weight:650}ol{padding-left:26px}
+summary{cursor:pointer;min-height:44px;padding:9px 0}[hidden]{display:none!important}
+@media(max-width:520px){h1{font-size:1.5rem}.info-box .btn-green{min-height:52px!important}.info-box, .card{padding:12px}}
+</style>
+<script defer src="/erp-workstation-floor.js"></script>
+<script defer src="/erp-workstation.js"></script>
+</head>
+<body>
+<header><div class="header"><strong>LEMATEC · 現場組裝</strong><span class="version">__FLOOR_VERSION__</span>
+  <span id="floor-person" hidden></span><button id="floor-logout" type="button" hidden>登出工作站</button></div></header>
+<main>
+  <section id="floor-signin" class="card">
+    <h1>現場組裝工作站</h1>
+    <p class="intro">貼上生管提供的現場操作碼，就能選擇已派工的組立單。</p>
+    <form id="floor-signin-form">
+      <label for="floor-code">現場操作碼</label>
+      <input id="floor-code" type="password" autocomplete="off" spellcheck="false" required>
+      <button class="primary" type="submit">進入工作站</button>
+    </form>
+    <p id="floor-status" role="status" aria-live="polite"></p>
+  </section>
+  <section id="erp-workstation" aria-label="組裝工單" hidden></section>
+</main>
+</body>
+</html>

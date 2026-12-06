@@ -2,6 +2,8 @@
 
 ## Formal production reporting
 
+- `/workstation/` is the separate phone-friendly floor entry. Vic or 廠長 generates and can revoke 12-hour workstation access codes from the existing management view. The floor page sends only the access code, shows dispatched work, and can start, pause, resume, report, finish and report rework completion. A floor code cannot reach general ERP routes, dispatch, change inventory or manage codes. The Worker retains the ERP source credential server-side.
+
 - Progress Center → 現場生產 uses formal assembly orders, exact Notion order and product IDs, and the ERP operational roles already responsible for production. The board distinguishes the Notion order status from the physical assembly events and does not expose customer or pricing fields.
 - Dispatch and operator actions re-read the exact order and Supabase picking proof. A production-specific SQLite object ID under the existing Worker binding keeps event records, batch quantities, receipts and samples independent of the schedule guard and stock transactions. Pilot sessions and samples are never migrated. A retained event receipt is replayed with the same request ID.
 - Valid handed-off batches build a 180-day, same-item and same-station timing baseline. A calendar ETA requires five valid samples plus a confirmed batch work window entered at dispatch. Pauses, uncertain timing and exhausted windows leave the date unset. Handoff links to the existing ERP order status action for warehouse/production and to the existing QC flow afterwards.

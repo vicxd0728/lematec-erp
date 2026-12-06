@@ -1,4 +1,4 @@
-import {workstationStorage,workstationRoles,workstationId} from './erp-workstation-core.mjs';
+import {workstationStorage,workstationRoles,workstationId,floorActions} from './erp-workstation-core.mjs';
 
 export default {
   async fetch(request, env) {
@@ -674,37 +674,72 @@ async function workstationSource(env,organizationId,order) {
 
 async function erpWorkstation(request,env,cors,url) {
   const reply=(body,status=200)=>Response.json(body,{status,headers:{...cors,'Cache-Control':'no-store'}});
-  if(!(await erpClientAuthorized(request)))return unauthorizedErpClient(cors);
-  const actorRole=cleanText(request.headers.get('X-ERP-Role')).toLowerCase();
-  if(!workstationRoles.includes(actorRole))return reply({error:'目前 ERP 角色不可使用現場生產回報。'},403);
+  const operatorCode=request.headers.get('Authorization')?.match(/^Workstation ([0-9a-f]{40})$/i)?.[1]?.toLowerCase();
+  if(!operatorCode&&!(await erpClientAuthorized(request)))return unauthorizedErpClient(cors);
+  const actorRole=operatorCode?'floor':cleanText(request.headers.get('X-ERP-Role')).toLowerCase();
+  if(!operatorCode&&!workstationRoles.includes(actorRole))return reply({error:'目前 ERP 角色不可使用現場生產回報。'},403);
   const list=request.method==='GET'&&url.pathname==='/api/workstation/orders';
   const read=request.method==='GET'&&url.pathname==='/api/workstation/order';
   const write=request.method==='POST'&&url.pathname==='/api/workstation/events';
-  if(!list&&!read&&!write)return reply({error:'找不到生產回報操作。'},404);
+  const access=request.method==='GET'&&url.pathname==='/api/workstation/access';
+  const accessList=request.method==='GET'&&url.pathname==='/api/workstation/access-codes';
+  const accessWrite=request.method==='POST'&&url.pathname==='/api/workstation/access-codes';
+  if(!list&&!read&&!write&&!access&&!accessList&&!accessWrite)return reply({error:'找不到生產回報操作。'},404);
+  if((accessList||accessWrite)&&!['vic','manager'].includes(actorRole))return reply({error:'此角色不可管理現場操作碼。'},403);
+  if(access&&!operatorCode)return reply({error:'請使用現場操作碼。'},401);
+  const serviceToken=cleanText(env.WORKSTATION_NOTION_TOKEN);
+  if(operatorCode&&!serviceToken)return reply({error:'現場登入服務尚未接通。'},503);
   let command;
-  if(write){
+  if(write||accessWrite){
     if(!/^application\/json(?:;|$)/i.test(request.headers.get('Content-Type')||''))return reply({error:'操作格式不符。'},415);
     if(Number(request.headers.get('Content-Length'))>8192)return reply({error:'操作內容過長。'},413);
     const raw=await request.text();
     if(raw.length>8192)return reply({error:'操作內容過長。'},413);
     try{command=JSON.parse(raw);}catch{return reply({error:'操作格式不符。'},400);}
   }
+  if(write&&operatorCode&&!floorActions.includes(command?.type))return reply({error:'此操作請由生管在 ERP 處理。'},403);
   const id=cleanText(write?command?.orderId:url.searchParams.get('id')).toLowerCase();
-  if(!list&&!workstationId.test(id))return reply({error:'缺少有效的原訂單 ID。'},400);
+  if((read||write)&&!workstationId.test(id))return reply({error:'缺少有效的原訂單 ID。'},400);
   try{
     const {organization}=await getSupabaseInventoryContext(env);
     const stub=env.PRODUCTION_SCHEDULE_GUARD.get(env.PRODUCTION_SCHEDULE_GUARD.idFromName('erp-workstation:v1:'+organization.id));
+    const hash=async code=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(code))),
+      byte=>byte.toString(16).padStart(2,'0')).join('');
+    const digest=operatorCode?await hash(operatorCode):undefined;
+    const notionToken=operatorCode?serviceToken:erpBearerToken(request);
     const store=async payload=>{
-      const response=await stub.fetch('https://erp-internal/workstation',{method:'POST',body:JSON.stringify({...payload,actorRole})});
+      const response=await stub.fetch('https://erp-internal/workstation',{method:'POST',body:JSON.stringify({...payload,actorRole,digest:digest??payload.digest})});
       return {data:await response.json(),status:response.status};
     };
+    if(operatorCode){
+      const result=await store(read||write?{kind:'access-order',orderId:id}:{kind:'access-check'});
+      if(result.status!==200||access)return reply(result.data,result.status);
+    }
+    if(accessList){
+      const {data,status}=await store({kind:'access-list'});
+      return reply({...data,enabled:!!serviceToken},status);
+    }
+    if(accessWrite){
+      const grantId=cleanText(command?.id);
+      if(!workstationId.test(grantId)||!['create','revoke'].includes(command?.type))return reply({error:'現場操作碼管理格式不符。'},400);
+      if(command.type==='revoke'){
+        const {data,status}=await store({kind:'access-revoke',id:grantId});
+        return reply(data,status);
+      }
+      if(!serviceToken)return reply({error:'尚未接通現場登入服務。'},503);
+      const code=Array.from(crypto.getRandomValues(new Uint8Array(20)),byte=>byte.toString(16).padStart(2,'0')).join('');
+      const {data,status}=await store({kind:'access-create',id:grantId,label:cleanText(command?.label),digest:await hash(code)});
+      return reply(status===200?{...data,code}:data,status);
+    }
     if(list){
-      const orders=await workstationOrderPages(erpBearerToken(request));
+      const orders=await workstationOrderPages(notionToken);
       const {data,status}=await store({kind:'list',ids:orders.map(order=>order.id)});
       if(status!==200)return reply(data,status);
-      return reply({source:'notion',readAt:new Date().toISOString(),orders:orders.map(order=>({...order,progress:data.totals[order.id]||null}))});
+      const visible=operatorCode?orders.filter(order=>data.totals[order.id]?.allocated>0&&
+        ['待排程','生產中'].includes(order.erpStatus)):orders;
+      return reply({source:'notion',readAt:new Date().toISOString(),orders:visible.map(order=>({...order,progress:data.totals[order.id]||null}))});
     }
-    const page=await corderRecoveryNotion(erpBearerToken(request),id);
+    const page=await corderRecoveryNotion(notionToken,id);
     const order=workstationCandidate(page);
     if(!order||order.id!==id)return reply({error:'找不到相符的 ERP 組立訂單。'},404);
     const source=await workstationSource(env,organization.id,order);
