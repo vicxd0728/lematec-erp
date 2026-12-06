@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src https://green-wave-c22f.vic-e93.workers.dev; img-src 'self'; form-action 'none'; base-uri 'none'">
-<title>現場組裝工作站</title>
+<title>生管工作站</title>
 <style>
 :root{color-scheme:light;font-family:system-ui,"Microsoft JhengHei",sans-serif;color:#102a34;background:#edf4f5}
 *{box-sizing:border-box}body{margin:0}header{background:#12323e;color:#fff}.header,main{max-width:760px;margin:auto;padding:16px}
@@ -27,11 +27,11 @@ summary{cursor:pointer;min-height:44px;padding:9px 0}[hidden]{display:none!impor
 <script defer src="/erp-workstation.js"></script>
 </head>
 <body>
-<header><div class="header"><strong>LEMATEC · 現場組裝</strong><span class="version">__FLOOR_VERSION__</span>
+<header><div class="header"><strong>LEMATEC · 生管工作站</strong><span class="version">__FLOOR_VERSION__</span>
   <span id="floor-person" hidden></span><button id="floor-logout" type="button" hidden>登出工作站</button></div></header>
 <main>
   <section id="floor-signin" class="card">
-    <h1>現場組裝工作站</h1>
+    <h1>生管工作站</h1>
     <p class="intro">使用原本的 ERP 帳號，選「生管」登入。</p>
     <p><a id="floor-login-link" href="/?workstation=1">前往 ERP 登入</a></p>
     <form id="floor-signin-form" hidden>
@@ -39,7 +39,7 @@ summary{cursor:pointer;min-height:44px;padding:9px 0}[hidden]{display:none!impor
     </form>
     <p id="floor-status" role="status" aria-live="polite">正在開啟工作站…</p>
   </section>
-  <section id="erp-workstation" aria-label="組裝工單" hidden></section>
+  <section id="erp-workstation" aria-label="生管訂單" hidden></section>
 </main>
 </body>
 </html>

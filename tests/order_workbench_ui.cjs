@@ -8,7 +8,7 @@ test('order status counts share search type date hide and deadline population wi
  {no:'B',orderType:'domestic',created:'2025-01-01',status:'待排程'},
  {no:'A4',orderType:'domestic',created:'2026-11-17',status:'已完成'}];
  const filters={q:'A',type:'domestic',date:'7',hide:true,deadline:'overdue',status:'待排程'};
- const c=vm.createContext({orders:rows,SORT:{},dashboardCanCreateOrder:()=>false,isViewOnly:()=>true,getOrderFilters:()=>filters,getOrderSearchDraft:()=>'',
+ const c=vm.createContext({orders:rows,ROLE:'warehouse',SORT:{},dashboardCanCreateOrder:()=>false,isViewOnly:()=>true,getOrderFilters:()=>filters,getOrderSearchDraft:()=>'',
  applyDateFilterValue:(_v,x)=>x.filter(o=>o.created>='2026-11-10'),searchIncludesAll:(s,q)=>s.includes(q),orderSearchBlob:o=>o.no,todayStr:()=> '2026-11-17',escapeHtml:esc});
  const prefix=source('function _renderOrdersList(','  const orderBrief=');
  vm.runInContext(source('function isShopeeProductionOrder(','function floorWorkOrderLink('),c);

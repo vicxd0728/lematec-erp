@@ -2207,10 +2207,14 @@ function erpOrderMatchesType(o,type){
   if(type==='overseas')return !isShopeeProductionOrder(o)&&!isSfgProductionOrder(o)&&(!o.orderType||['overseas','國外'].includes(o.orderType));
   return true;
 }
+function erpOrderInProductionScope(o){
+  return !!o&&(isSfgProductionOrder(o)||!isShopeeProductionOrder(o));
+}
 function floorWorkOrderLink(o){
-  if(!isSfgProductionOrder(o)||!['待排程','待生產','生產中'].includes(o.status))return '';
+  if(!erpOrderInProductionScope(o)||!['待排程','生產中','待檢驗','品檢異常','待出貨'].includes(o.status))return '';
   const id=String(o.id||'').match(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i)?.[0];
-  return id?`<a class="btn btn-ghost btn-xs" href="/workstation/?order=${id}" target="_blank" rel="noopener">現場工單 ↗</a>`:'';
+  const label=isSfgProductionOrder(o)?'現場工單':'生管進度';
+  return id?`<a class="btn btn-ghost btn-xs" href="/workstation/?order=${id}" target="_blank" rel="noopener">${label} ↗</a>`:'';
 }
 function resolveOrderPickPlan(o){
   if(!o)throw new Error('找不到訂單，請同步後重試');
@@ -7886,7 +7890,10 @@ async function startApp(){
   updateLiveClock();
   const homepage=ROLE==='production'?'schedule':'dashboard';
   CURRENT_TAB=homepage;
-  if(ROLE==='production')progressCenterView='workstation';
+  if(ROLE==='production'){
+    progressCenterView='workstation';
+    if(progressOrderType==='shopee')progressOrderType='all';
+  }
   const ri=ROLES[ROLE];
   document.body.classList.toggle('view-only-role',isViewOnly());
   document.body.classList.toggle('ai-role',ROLE==='ai');
@@ -13579,6 +13586,7 @@ function progressResetFilters(){
 }
 function setProgressOrderType(type){
   if(!['all','domestic','overseas','sfg','shopee'].includes(type))return;
+  if(ROLE==='production'&&type==='shopee')return;
   progressOrderType=type;progressCenterFilter='all';progressOrderVisibleLimit=40;
   if(CURRENT_TAB==='schedule')renderTab('schedule');
 }
@@ -13878,7 +13886,8 @@ function renderProductionQueue(){
 function renderProgressOrders(){
   if(!window._coreLoaded&&!orders.length)return '<div class="info-warn" role="status">訂單資料尚未載入，暫不顯示進度數字；請等待主資料載入或使用右上角同步。</div>';
   const today=todayStr();
-  const active=orders.filter(o=>erpOrderMatchesType(o,progressOrderType)&&o.status!=='已完成'&&o.status!=='取消');
+  const active=orders.filter(o=>(ROLE!=='production'||erpOrderInProductionScope(o))&&
+    erpOrderMatchesType(o,progressOrderType)&&o.status!=='已完成'&&o.status!=='取消');
   const soonDay=taipeiDateKey(new Date(Date.now()+7*86400000));
   const scoped=active.filter(o=>!progressCenterSearch||searchIncludesAll(orderSearchBlob(o),progressCenterSearch));
   const summary=progressOrderOverview(scoped,today,soonDay);
@@ -13908,7 +13917,7 @@ function renderProgressOrders(){
     return due||created||number;
   });
   return `${!isFresh('core')?'<div class="info-warn" role="status" style="margin-bottom:12px">訂單資料可能不是最新；需要即時數字請先使用右上角同步。</div>':''}<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:16px">${counts.map(([label,value,color,filter])=>`<button type="button" class="panel" style="padding:14px;text-align:left;cursor:pointer;border-color:${progressCenterFilter===filter?color:'var(--border)'}" aria-pressed="${progressCenterFilter===filter}" onclick="setProgressCenterFilter('${filter}')"><div style="color:var(--text2);font-size:.75rem">${label}</div><strong style="display:block;color:${color};font-size:1.6rem;margin-top:5px">${value}</strong></button>`).join('')}</div>
-    <div class="panel" style="padding:12px;display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px"><input class="inp" id="progressOrderSearch" aria-label="搜尋訂單號、客戶或料號" placeholder="搜尋訂單號、客戶或料號" value="${escapeHtml(progressCenterSearchDraft)}" style="flex:1;min-width:180px" oninput="progressCenterSearchDraft=this.value" oncompositionstart="this._composing=true" oncompositionend="this._composing=false;progressCenterSearchDraft=this.value" onkeydown="if(event.key==='Enter'&&!event.isComposing&&!this._composing){event.preventDefault();setProgressCenterSearch(this.value)}"><button type="button" class="btn btn-ghost btn-sm" onclick="setProgressCenterSearch(document.getElementById('progressOrderSearch').value)">搜尋</button><select class="inp" aria-label="訂單類型" style="width:auto;max-width:100%" onchange="setProgressOrderType(this.value)">${[['all','所有 ERP 訂單'],['domestic','國內訂單'],['overseas','國外訂單'],['sfg','組立單'],['shopee','蝦皮補庫']].map(([v,l])=>`<option value="${v}" ${progressOrderType===v?'selected':''}>${l}</option>`).join('')}</select><select class="inp" aria-label="訂單排序" style="width:auto;max-width:100%" onchange="setProgressOrderSort(this.value)">${[['due','交期最早'],['new','最新建立'],['number','單號由小到大'],['quantity','訂購數量最多']].map(([v,l])=>`<option value="${v}" ${progressOrderSort===v?'selected':''}>${l}</option>`).join('')}</select><select class="inp" aria-label="篩選訂單進度" style="width:auto;min-width:130px" onchange="setProgressCenterFilter(this.value)">${[['all','全部未結案'],['overdue','已逾交期'],['soon','7 天內交期（含今天）'],['today','今天到期'],['later','8 天後'],['missingDue','未填交期'],['invalidDue','交期異常'],['production','待排程／生產中'],['inspection','待檢驗（含異常）'],['qcException','品檢異常'],['shipping','待出貨'],...PROGRESS_ORDER_STAGES.map(stage=>['stage:'+stage,stage]),['stageOther','其他狀態']].map(([v,l])=>`<option value="${v}" ${progressCenterFilter===v?'selected':''}>${l}</option>`).join('')}</select><button type="button" class="btn btn-ghost btn-sm" onclick="progressResetFilters()">清除搜尋與篩選</button><span style="width:100%;font-size:.72rem;color:var(--text3)">搜尋按 Enter 或搜尋鍵套用；輸入文字會保留。已套用：${escapeHtml(progressCenterSearch||'全部')} · 符合 ${filtered.length}／${active.length} 筆未結案訂單。上方統計依類型及搜尋計算。</span></div>
+    <div class="panel" style="padding:12px;display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px"><input class="inp" id="progressOrderSearch" aria-label="搜尋訂單號、客戶或料號" placeholder="搜尋訂單號、客戶或料號" value="${escapeHtml(progressCenterSearchDraft)}" style="flex:1;min-width:180px" oninput="progressCenterSearchDraft=this.value" oncompositionstart="this._composing=true" oncompositionend="this._composing=false;progressCenterSearchDraft=this.value" onkeydown="if(event.key==='Enter'&&!event.isComposing&&!this._composing){event.preventDefault();setProgressCenterSearch(this.value)}"><button type="button" class="btn btn-ghost btn-sm" onclick="setProgressCenterSearch(document.getElementById('progressOrderSearch').value)">搜尋</button><select class="inp" aria-label="訂單類型" style="width:auto;max-width:100%" onchange="setProgressOrderType(this.value)">${[['all',ROLE==='production'?'全部生管訂單':'所有 ERP 訂單'],['domestic','國內訂單'],['overseas','國外訂單'],['sfg','組立單'],['shopee','蝦皮補庫']].filter(([v])=>ROLE!=='production'||v!=='shopee').map(([v,l])=>`<option value="${v}" ${progressOrderType===v?'selected':''}>${l}</option>`).join('')}</select><select class="inp" aria-label="訂單排序" style="width:auto;max-width:100%" onchange="setProgressOrderSort(this.value)">${[['due','交期最早'],['new','最新建立'],['number','單號由小到大'],['quantity','訂購數量最多']].map(([v,l])=>`<option value="${v}" ${progressOrderSort===v?'selected':''}>${l}</option>`).join('')}</select><select class="inp" aria-label="篩選訂單進度" style="width:auto;min-width:130px" onchange="setProgressCenterFilter(this.value)">${[['all','全部未結案'],['overdue','已逾交期'],['soon','7 天內交期（含今天）'],['today','今天到期'],['later','8 天後'],['missingDue','未填交期'],['invalidDue','交期異常'],['production','待排程／生產中'],['inspection','待檢驗（含異常）'],['qcException','品檢異常'],['shipping','待出貨'],...PROGRESS_ORDER_STAGES.map(stage=>['stage:'+stage,stage]),['stageOther','其他狀態']].map(([v,l])=>`<option value="${v}" ${progressCenterFilter===v?'selected':''}>${l}</option>`).join('')}</select><button type="button" class="btn btn-ghost btn-sm" onclick="progressResetFilters()">清除搜尋與篩選</button><span style="width:100%;font-size:.72rem;color:var(--text3)">搜尋按 Enter 或搜尋鍵套用；輸入文字會保留。已套用：${escapeHtml(progressCenterSearch||'全部')} · 符合 ${filtered.length}／${active.length} 筆未結案訂單。上方統計依類型及搜尋計算。</span></div>
     ${renderProgressOrderCharts(summary)}
     <div class="panel" style="padding:16px;margin-bottom:14px">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px"><div><strong>未結案訂單明細</strong><div style="font-size:.75rem;color:var(--text3);margin-top:3px">待排程是 ERP 尚待安排，生產中以 ERP 原單狀態為準。每筆依原訂單記錄計算。</div></div>${!ROLES[ROLE]?.tabs.includes('orders')||!progressCompareStatus()?'':`<button class="btn btn-ghost btn-sm" onclick="progressOpenOrderComparison()">到訂單核對 →</button>`}</div>
@@ -18135,7 +18144,7 @@ function renderOrders(){
   const warnDays = window._deadlineWarn;
 
   // ── Tab 切換 ──
-  const soonOrders = window._coreLoaded?orderDeadlineQueue(orders,warnDays).map(x=>x.order):[];
+  const soonOrders = window._coreLoaded?orderDeadlineQueue(ROLE==='production'?orders.filter(erpOrderInProductionScope):orders,warnDays).map(x=>x.order):[];
 
   const tabs=`<div class="order-nav-bar order-source-links"><div class="order-nav-tabs">
     ${[['list','📋 訂單列表'],['deadline','⏰ 交期提醒'+(soonOrders.length?` (${soonOrders.length})`:'')],['calendar','📅 月曆']].map(([k,l])=>`
@@ -18262,13 +18271,13 @@ function _renderOrdersList(tabs, soonOrders=[]){
   const hideComp=!!filters.hide;
   // 預設依建立日期降冪排序
   const sorted=SORT['orders']?applySort('orders',[...orders]):[...orders].sort((a,b)=>(b.created||'').localeCompare(a.created||''));
-  let data=applyDateFilterValue(dateVal,sorted,'created');
+  let data=applyDateFilterValue(dateVal,ROLE==='production'?sorted.filter(erpOrderInProductionScope):sorted,'created');
   if(hideComp)data=data.filter(o=>o.status!=='已完成'&&o.status!=='取消');
 
   // ── 搜尋過濾 ──
   const _ordQ = String(filters.q||'').trim();
   const _ordDraft = getOrderSearchDraft();
-  const _ordType = filters.type||'all';
+  const _ordType = ROLE==='production'&&filters.type==='shopee'?'all':filters.type||'all';
   const _ordStatus = filters.status||'all';
   if(_ordQ) data=data.filter(o=>searchIncludesAll(orderSearchBlob(o),_ordQ));
   if(_ordType!=='all') data=data.filter(o=>erpOrderMatchesType(o,_ordType));
@@ -18313,8 +18322,8 @@ function _renderOrdersList(tabs, soonOrders=[]){
         <option value="all" ${_ordType==='all'?'selected':''}>全部類型</option>
         <option value="overseas" ${_ordType==='overseas'?'selected':''}>🌍 國外</option>
         <option value="domestic" ${_ordType==='domestic'?'selected':''}>🏠 國內</option>
-        <option value="sfg" ${_ordType==='sfg'?'selected':''}>📦 SFG</option>
-        <option value="shopee" ${_ordType==='shopee'?'selected':''}>🛒 蝦皮</option>
+        <option value="sfg" ${_ordType==='sfg'?'selected':''}>📦 組立單</option>
+        ${ROLE==='production'?'':`<option value="shopee" ${_ordType==='shopee'?'selected':''}>🛒 蝦皮</option>`}
       </select>
       <select class="inp" id="orderDateFilter" onchange="updateOrderFilter('date',this.value)">
         <option value="7d" ${dateVal==='7d'?'selected':''}>近7天</option><option value="month" ${dateVal==='month'?'selected':''}>當月</option><option value="1" ${dateVal==='1'?'selected':''}>近1個月</option><option value="3" ${dateVal==='3'?'selected':''}>近3個月</option><option value="6" ${dateVal==='6'?'selected':''}>近半年</option><option value="0" ${dateVal==='0'?'selected':''}>全部</option>
@@ -18528,7 +18537,7 @@ function orderCalendarData(rows){
 }
 function openOrderCalendarDay(date){
   if(!window._coreLoaded)return showToast('訂單資料尚未載入，請先同步','warn');
-  const rows=orderCalendarData(orders).days[date]||[];
+  const rows=orderCalendarData(ROLE==='production'?orders.filter(erpOrderInProductionScope):orders).days[date]||[];
   const host=document.getElementById('modalInner');
   host.innerHTML=`<div class="order-calendar-detail"><h3>${escapeHtml(date)} · 交期訂單 ${rows.length} 筆</h3>
     <p>依目前已載入資料；不含已完成與取消。${!isFresh('core')?'資料快照待同步，請確認最新狀態。':''}</p>
@@ -18551,7 +18560,7 @@ function _renderOrderCalendar(tabs){
   const today = new Date(); today.setHours(0,0,0,0);
 
   // 建立交期 dayMap
-  const {days:deadlineMap,undated}=orderCalendarData(orders);
+  const {days:deadlineMap,undated}=orderCalendarData(ROLE==='production'?orders.filter(erpOrderInProductionScope):orders);
 
   // 月份數量選擇
   const monthCtrl=`<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;flex-wrap:wrap;gap:8px">

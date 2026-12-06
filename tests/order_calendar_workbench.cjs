@@ -3,7 +3,7 @@ const {test}=require('node:test');
 const html=fs.readFileSync(require('node:path').join(__dirname,'../index.html'),'utf8');
 function setup(){
  const host={innerHTML:''};let opens=0;
- const ctx=vm.createContext({window:{_coreLoaded:true,_ORD_CAL_YEAR:2026,_ORD_CAL_MONTH:12,_ORD_CAL_MONTHS:2},orders:[],
+ const ctx=vm.createContext({window:{_coreLoaded:true,_ORD_CAL_YEAR:2026,_ORD_CAL_MONTH:12,_ORD_CAL_MONTHS:2},orders:[],ROLE:'warehouse',
   todayStr:()=> '2026-10-15',isFresh:()=>true,orderCustomerLabel:o=>o.customer||'—',pill:s=>s,
   escapeHtml:v=>String(v??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])),
   document:{getElementById:()=>host},showToast:()=>{},openSharedModal:()=>opens++});

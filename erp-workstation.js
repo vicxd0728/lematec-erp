@@ -7,7 +7,8 @@
     rework_open:'登記返工',rework_done:'回報返工完成'};
   let owner, role, board, detail, activeBatch, busy=false, pending, selected, filter='all', query='', loadSequence=0;
   let syncing=false, syncFailed=false, drawBoard=null;
-  let boardSort='due';
+  let boardSort='due',boardKind='all';
+  const orderKinds={assembly:'組立單',domestic:'國內訂單',overseas:'國外訂單',other:'其他訂單'};
   const floor=window.erpWorkstationFloor;
   const key=floor?'erp-floor-pending-v1':'erp-workstation-pending-v1';
   const token=()=>floor?floor.token():TOKEN;
@@ -59,7 +60,7 @@
     if(!allowed())return;
     if(!sameSession()){
       owner=token();role=activeRole();board=detail=selected=activeBatch=null;
-      busy=false;filter='all';query='';pending=null;
+      busy=false;filter='all';query='';pending=null;boardKind='all';
       try{
         const stored=JSON.parse(sessionStorage.getItem(key)||'null');
         if(stored?.role===role&&(stored.loginId||'')===loginId()&&stored.command?.orderId)pending=stored.command;
@@ -152,7 +153,7 @@
     if(!main||!sameSession())return;
     drawBoard=null;
     main.replaceChildren();
-    main.append(element('h2',floor&&!selected?'選擇要組裝的工單':'現場生產回報'));
+    main.append(element('h2',selected?'訂單進度':'生管訂單清單'));
     const header=stack();
     if(selected)header.append(control('返回訂單',()=>{activeBatch=null;load(null);}));
     header.append(control('重新讀取',()=>load()));
@@ -177,12 +178,17 @@
     search.type='search';search.placeholder='搜尋單號或料號';search.setAttribute('aria-label','搜尋單號或料號');search.value=query;
     const pick=element('select');
     pick.setAttribute('aria-label','ERP 訂單狀態');
-    const filters=[['all','全部'],['待排程','待排程'],['生產中','生產中']];
-    if(!operatorView())filters.push(['待檢驗','待檢驗']);
+    const filters=[['all','所有未結案狀態'],['待排程','待排程'],['生產中','生產中'],['待檢驗','待檢驗'],['待出貨','待出貨']];
     for(const [value,label] of filters){
       const option=element('option',label);option.value=value;pick.append(option);
     }
     pick.value=filter;
+    const kind=element('select');
+    kind.setAttribute('aria-label','訂單類型');
+    for(const [value,label] of [['all','所有訂單類型'],...Object.entries(orderKinds)]){
+      const option=element('option',label);option.value=value;kind.append(option);
+    }
+    kind.value=boardKind;
     const sort=element('select');
     sort.setAttribute('aria-label','工單排序');
     for(const [value,label] of [['due','交期最早'],['new','最新建立'],['number','單號由小到大'],['quantity','訂購數量最多']]){
@@ -191,11 +197,12 @@
     sort.value=boardSort;
     const count=element('p');count.setAttribute('role','status');
     const controls=stack(),list=element('div');
-    controls.append(search,pick,sort);main.append(controls,count,list);
+    controls.append(search,kind,pick,sort);main.append(controls,count,list);
     function draw(){
-      filter=pick.value;query=search.value;boardSort=sort.value;
+      filter=pick.value;query=search.value;boardSort=sort.value;boardKind=kind.value;
       const terms=query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-      const matches=board.filter(order=>terms.every(term=>[order.number,order.sku].some(value=>String(value||'').toLowerCase().includes(term))));
+      const matches=board.filter(order=>(boardKind==='all'||boardKind===(order.kind||'assembly'))&&
+        terms.every(term=>[order.number,order.sku].some(value=>String(value||'').toLowerCase().includes(term))));
       const result=matches.filter(order=>filter==='all'||filter===order.erpStatus).sort((a,b)=>{
         const due=(a.due||'9999').localeCompare(b.due||'9999');
         const byNumber=(a.number||'').localeCompare(b.number||'','zh-Hant',{numeric:true});
@@ -204,22 +211,24 @@
         if(boardSort==='new')return (b.created||'').localeCompare(a.created||'')||due||byNumber;
         return due||byNumber;
       });
-      count.textContent='組立工單 '+result.length+' 筆 · 待排程 '+matches.filter(order=>order.erpStatus==='待排程').length+' · 生產中 '+matches.filter(order=>order.erpStatus==='生產中').length;
+      const counters=filters.slice(1).map(([status,label])=>label+' '+matches.filter(order=>order.erpStatus===status).length);
+      count.textContent='顯示 '+result.length+' / '+matches.length+' 筆 · '+counters.join(' · ');
       list.replaceChildren();
-      if(!result.length)list.append(element('p',floor&&!board.length?'目前沒有待生產或生產中的組立工單。ERP 有新工單時會自動顯示。':'沒有符合條件的組立單。','empty'));
+      if(!result.length)list.append(element('p',!board.length?'目前沒有未結案訂單。ERP 有新訂單時會自動顯示。':'沒有符合條件的訂單。','empty'));
       for(const order of result){
         const card=element('section','','info-box');
         const progress=order.progress;
+        const assembly=!order.kind||order.kind==='assembly';
         const stage=progress?.handedOff>0&&progress.handedOff===order.planned?'已交接':progress?.started?'已開工':'尚未開工';
         card.append(element('strong',order.number||'原單未編號'),
-          element('p',(order.sku||'料件待核對')+' · ERP '+order.erpStatus+' · 現場 '+stage),
-          element('p','完成 '+(progress?.quantity||0)+' / '+(order.planned??'—')+' 件'+(order.due?' · 交期 '+order.due:'')),
-          control('開啟組立單',()=>{if(!pending){activeBatch=null;load(order.id);}},true));
+          element('p',(orderKinds[order.kind]||'組立單')+' · '+(order.sku||'料件待核對')+' · ERP '+order.erpStatus+(assembly?' · 現場 '+stage:'')),
+          element('p',(assembly?'完成 '+(progress?.quantity||0)+' / ':'訂購 ')+(order.planned??'—')+' 件'+(order.due?' · 交期 '+order.due:'')),
+          control(assembly?'開啟組立單':'查看訂單',()=>{if(!pending){activeBatch=null;load(order.id);}},true));
         list.append(card);
       }
     }
     drawBoard=draw;
-    search.addEventListener('input',draw);pick.addEventListener('change',draw);sort.addEventListener('change',draw);draw();
+    search.addEventListener('input',draw);kind.addEventListener('change',draw);pick.addEventListener('change',draw);sort.addEventListener('change',draw);draw();
   }
   function number(max){
     const input=element('input');
@@ -242,6 +251,13 @@
   }
   function renderOrder(main){
     const {source,batches}=detail;
+    if(source.kind&&source.kind!=='assembly'){
+      main.append(element('h3',source.number+' · '+(source.sku||'料件待核對')),
+        element('p',orderKinds[source.kind]+' · ERP '+source.erpStatus),
+        element('p','訂購 '+(source.planned??'—')+' 件 · 交期 '+(source.due||'未填')),
+        element('p','此單可用於追蹤訂單進度；有組立作業時，請從對應組立單開工及報工。','info-box'));
+      return;
+    }
     const allocated=batches.reduce((total,b)=>total+b.job.quantity,0);
     const finished=batches.reduce((total,b)=>total+b.quantity,0);
     main.append(element('h3',source.number+' · '+(source.sku||'料件待核對')),

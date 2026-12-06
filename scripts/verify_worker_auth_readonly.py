@@ -59,7 +59,11 @@ def main():
                 raise RuntimeError("Production role failed shared ERP workstation login")
         with urlopen(Request(workstation + "orders?view=floor", headers=production_headers), timeout=60) as response:
             visible_orders = json.load(response).get("orders")
-        if not isinstance(visible_orders, list) or any(row.get("erpStatus") not in ("待排程", "待生產", "生產中") for row in visible_orders):
+        if not isinstance(visible_orders, list) or any(
+            row.get("erpStatus") not in ("待排程", "生產中", "待檢驗", "待出貨")
+            or row.get("kind") not in ("assembly", "domestic", "overseas", "other")
+            for row in visible_orders
+        ):
             raise RuntimeError("Invalid floor scope for the production role")
         print(f"Production role ERP login and active work scope confirmed: {len(visible_orders)} orders", flush=True)
         with urlopen(Request(workstation + "access-codes", headers=floor_headers), timeout=30) as response:
@@ -91,8 +95,8 @@ def main():
         rows = floor.get("orders")
         if floor.get("source") != "notion" or not isinstance(rows, list):
             raise RuntimeError("Workstation did not read the formal ERP order source")
-        print(f"Workstation formal order list read: {len(rows)} assembly orders", flush=True)
-        linked = next((row for row in rows if row.get("productId")), None)
+        print(f"Workstation formal order list read: {len(rows)} non-Shopee orders", flush=True)
+        linked = next((row for row in rows if row.get("kind") == "assembly" and row.get("productId")), None)
         if linked:
             with urlopen(Request(workstation + "order?" + urlencode({"id": linked["id"]}),
                                  headers=floor_headers), timeout=30) as response:

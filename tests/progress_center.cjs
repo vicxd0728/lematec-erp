@@ -325,6 +325,12 @@ test('order progress uses all ERP rows and can compare the same assembly status 
   ctx.switchTab=()=>{};
   ctx.progressOpenOrderComparison();
   assert.deepEqual(filters,{q:'SFG',type:'sfg',status:'待排程',date:'0',hide:true,deadline:''});
+  ctx.ROLE='production';
+  ctx.progressResetFilters();
+  const production=ctx.renderProgressOrders();
+  assert.match(production,/ORD-F/);
+  assert.match(production,/SFG-1/);
+  assert.doesNotMatch(production,/ORD-S|value="shopee"/);
 });
 
 test('progress charts reconcile status, type, and exclusive due-date buckets',()=>{

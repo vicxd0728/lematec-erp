@@ -181,17 +181,21 @@ test('pending invitation expiration and revocation leave the device unactivated'
   assert.equal((await send({kind:'access-list',actorRole:'manager'})).grants.length,0);
 });
 
-test('ERP shows one stable work link only for active assembly orders',()=>{
+test('ERP links active non-Shopee orders and omits closed or imported Shopee orders',()=>{
   const html=readFileSync(path.join(__dirname,'..','index.html'),'utf8');
-  const functions=html.slice(html.indexOf('function isSfgProductionOrder('),html.indexOf('function resolveOrderPickPlan('));
+  const functions=html.slice(html.indexOf('function isShopeeProductionOrder('),html.indexOf('function resolveOrderPickPlan('));
   const context=vm.createContext({});
   vm.runInContext(functions,context);
   const id=randomUUID(),order={id,orderType:'半成品',status:'待排程'};
   const link=context.floorWorkOrderLink(order);
   assert.ok(link.includes('/workstation/?order='+id));
   assert.equal(context.floorWorkOrderLink({...order,status:'生產中'}),link);
-  assert.equal(context.floorWorkOrderLink({...order,status:'待檢驗'}),'');
-  assert.equal(context.floorWorkOrderLink({...order,orderType:'國外'}),'');
+  assert.equal(context.floorWorkOrderLink({...order,status:'待檢驗'}),link);
+  assert.match(context.floorWorkOrderLink({...order,orderType:'國外',matCode:'S-SELLABLE'}),/生管進度/);
+  assert.match(context.floorWorkOrderLink({...order,orderType:'國內'}),/生管進度/);
+  assert.equal(context.floorWorkOrderLink({...order,orderType:'蝦皮'}),'');
+  assert.equal(context.floorWorkOrderLink({...order,orderType:'',matCode:'S-LEGACY'}),'');
+  assert.equal(context.floorWorkOrderLink({...order,status:'已完成'}),'');
   assert.equal(context.floorWorkOrderLink({...order,id:'not-an-order-id'}),'');
 });
 
@@ -216,7 +220,7 @@ test('worker denies anonymous and disallowed role requests and keeps exact order
     '訂單號':{title:[{plain_text:'SFG-ISOLATED'}]},'訂單類型':{select:{name:'半成品'}},
     '狀態':{select:{name:'生產中'}},'訂購數量':{number:10},'成品':{relation:[{id:productId}]},
   }};
-  let picked=6, stored, allowFloor=false, sourceReads=0;
+  let picked=6, stored, allowFloor=false, sourceReads=0, materialReads=0;
   const context=vm.createContext({
     Response, URL, AbortSignal, workstationId,workstationRoles,floorActions,crypto,TextEncoder,Uint8Array,
     BOARD_DB:{orders:db},canonicalNotionId:v=>String(v||'').replace(/-/g,'').toLowerCase(),
@@ -230,11 +234,12 @@ test('worker denies anonymous and disallowed role requests and keeps exact order
     },
     fetch:async (_url,opts)=>{
       const filters=JSON.parse(opts.body).filter.or;
-      assert.deepEqual(filters.map(item=>item.select.equals),['待排程','生產中','待檢驗']);
+      assert.deepEqual(filters.map(item=>item.select.equals),['待排程','生產中','待檢驗','待出貨']);
       return Response.json({results:[page],has_more:false});
     },
     getSupabaseInventoryContext:async()=>({organization:{id:org}}),
     supabaseFetch:async (_env,url,options)=>{
+      materialReads++;
       assert.equal(options,undefined);
       if(url.includes('/materials?')){assert.ok(url.includes(productId));return [{id:randomUUID(),sku:'CHECK-SKU'}];}
       assert.ok(url.includes('source_order_notion_page_id=eq.'+orderId));
@@ -283,13 +288,13 @@ test('worker denies anonymous and disallowed role requests and keeps exact order
   const newWork=await (await floorFetch(floorOrders)).json();
   assert.equal(newWork.orders[0].id,orderId);
   assert.equal(newWork.orders[0].progress,null);
-  for(const status of ['待排程','生產中']){
+  for(const status of ['待排程','生產中','待檢驗','待出貨']){
     page.properties['狀態'].select.name=status;
     const response=await floorFetch();
     assert.equal(response.status,200);
     assert.deepEqual((await response.json()).batches,[]);
   }
-  for(const status of ['待檢驗','取消']){
+  for(const status of ['已完成','取消']){
     page.properties['狀態'].select.name=status;
     assert.equal((await floorFetch()).status,404);
     assert.deepEqual((await (await floorFetch(floorOrders)).json()).orders,[]);
@@ -312,8 +317,26 @@ test('worker denies anonymous and disallowed role requests and keeps exact order
   assert.match(stored.inviteDigest,/^[0-9a-f]{64}$/);
   assert.match(stored.deviceDigest,/^[0-9a-f]{64}$/);
   assert.notEqual(stored.inviteDigest,stored.deviceDigest);
-  page.properties['訂單類型'].select.name='國外';
+  page.properties['料件編號']={rich_text:[{plain_text:'S-SELLABLE'}]};
+  for(const [type,kind] of [['國外','overseas'],['國內','domestic']]){
+    page.properties['訂單類型'].select.name=type;
+    const reads=materialReads;
+    const details=await (await floorFetch()).json();
+    assert.equal(details.source.kind,kind);
+    assert.equal(details.source.writable,false);
+    assert.deepEqual(details.batches,[]);
+    assert.equal((await (await floorFetch(floorOrders)).json()).orders[0].kind,kind);
+    const eventURL=new URL('https://offline.invalid/api/workstation/events');
+    const response=await context.erpWorkstation(new Request(eventURL,{method:'POST',headers:{
+      Authorization:'Bearer fake','X-ERP-Role':'production','Content-Type':'application/json',
+    },body:JSON.stringify({orderId,type:'start'})}),env,{},eventURL);
+    assert.equal(response.status,403);
+    assert.equal(materialReads,reads);
+  }
+  page.properties['訂單類型'].select.name='蝦皮';
   assert.equal((await floorFetch()).status,404);
   assert.deepEqual((await (await floorFetch(floorOrders)).json()).orders,[]);
-  assert.equal((await read('warehouse')).status,404);
+  page.properties['訂單類型'].select.name='';
+  page.properties['訂單號'].title[0].plain_text='LEGACY-SHOPEE';
+  assert.deepEqual((await (await floorFetch(floorOrders)).json()).orders,[]);
 });
