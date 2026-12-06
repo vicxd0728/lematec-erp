@@ -52,11 +52,13 @@ def main():
         floor_headers = {
             "Authorization": f"Bearer {token}", "User-Agent": user_agent, "X-ERP-Role": "manager",
         }
+        print("Workstation unauthorized reads denied: PASS", flush=True)
         with urlopen(Request(workstation + "orders", headers=floor_headers), timeout=60) as response:
             floor = json.load(response)
         rows = floor.get("orders")
         if floor.get("source") != "notion" or not isinstance(rows, list):
             raise RuntimeError("Workstation did not read the formal ERP order source")
+        print(f"Workstation formal order list read: {len(rows)} assembly orders", flush=True)
         linked = next((row for row in rows if row.get("productId")), None)
         if linked:
             with urlopen(Request(workstation + "order?" + urlencode({"id": linked["id"]}),

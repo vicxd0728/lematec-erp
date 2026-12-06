@@ -622,11 +622,13 @@ function workstationCandidate(page) {
 async function workstationOrderPages(token) {
   const rows=[],seen=new Set();
   let cursor;
+  // Match actual Notion select options. 品檢異常 is an ERP-derived display state.
+  const sourceStatuses=['待排程','生產中','待檢驗'];
   do {
     const response=await fetch('https://api.notion.com/v1/databases/'+BOARD_DB.orders+'/query',{
       method:'POST',headers:{Authorization:'Bearer '+token,'Notion-Version':'2022-06-28','Content-Type':'application/json'},
       body:JSON.stringify({page_size:100,...(cursor?{start_cursor:cursor}:{}),
-        filter:{or:['待排程','生產中','待檢驗','品檢異常'].map(equals=>({property:'狀態',select:{equals}}))}}),
+        filter:{or:sourceStatuses.map(equals=>({property:'狀態',select:{equals}}))}}),
       signal:AbortSignal.timeout(8000),
     });
     const data=await response.json();

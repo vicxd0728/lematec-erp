@@ -113,6 +113,11 @@ test('worker denies anonymous and disallowed role requests and keeps exact order
     erpClientAuthorized:async req=>req.headers.has('Authorization'),
     unauthorizedErpClient:()=>Response.json({error:'auth'},{status:401}),erpBearerToken:()=>'<test>',
     corderRecoveryNotion:async (_token,id)=>{assert.equal(id,orderId);return page;},
+    fetch:async (_url,opts)=>{
+      const filters=JSON.parse(opts.body).filter.or;
+      assert.deepEqual(filters.map(item=>item.select.equals),['待排程','生產中','待檢驗']);
+      return Response.json({results:[page],has_more:false});
+    },
     getSupabaseInventoryContext:async()=>({organization:{id:org}}),
     supabaseFetch:async (_env,url,options)=>{
       assert.equal(options,undefined);
@@ -123,6 +128,8 @@ test('worker denies anonymous and disallowed role requests and keeps exact order
     supabaseAll:async (_env,url)=>{assert.ok(url.includes('pick_list_id=eq.'+pickId));return [{required_quantity:10,picked_quantity:picked}];},
   });
   vm.runInContext(code,context);
+  const catalog=await context.workstationOrderPages('<test>');
+  assert.equal(catalog[0].id,orderId);
   const env={PRODUCTION_SCHEDULE_GUARD:{idFromName:name=>name,get:name=>({fetch:async (_url,options)=>{
     assert.equal(name,'erp-workstation:v1:'+org);
     stored=JSON.parse(options.body);
