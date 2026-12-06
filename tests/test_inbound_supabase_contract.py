@@ -21,8 +21,7 @@ def test_worker_exposes_complete_inbound_api():
 
 def test_inbound_list_paginates_beyond_postgrest_default_limit():
     assert "const receiptPath =" in WORKER
-    assert "await supabaseAll(env, receiptPath)" in WORKER
-    assert ").slice(0, limit)" in WORKER
+    assert "await supabaseAll(env, receiptPath, 1000, limit)" in WORKER
 
 
 def test_inbound_approval_has_stable_idempotency_key():

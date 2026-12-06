@@ -24,7 +24,7 @@ jobs:
           node --test tests/corder_workbench_selection.cjs
           node --test tests/order_part_selection.cjs
           node --test tests/order_pick_purpose.cjs
-          node --test tests/order_timeline.cjs tests/order_progress_summary.cjs
+          node --test tests/order_timeline.cjs tests/order_progress_summary.cjs tests/stock_log_paging.cjs
           node --test tests/operational_record_information.cjs
           node --test tests/inventory_record_information.cjs
           node --test tests/corder_identity_guard.cjs

@@ -38,8 +38,8 @@ jobs:
       - name: Verify Shopee one-to-one transfer safety
         run: node --test tests/shopee_transfer.cjs
 
-      - name: Verify read-only order timeline behavior
-        run: node --test tests/order_timeline.cjs
+      - name: Verify read-only order timeline and list reliability
+        run: node --test tests/order_timeline.cjs tests/operational_list_reliability.cjs
 
       - name: Verify Notion marketing schedule two-way UI contract
         run: node --test tests/marketing_schedule.cjs

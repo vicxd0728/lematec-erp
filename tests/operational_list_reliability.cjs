@@ -109,6 +109,41 @@ test('Supabase pagination fails clearly when a later page is malformed',async()=
   assert.deepEqual(offsets,['0','1']);
 });
 
+test('inbound list limits receipt reads and scopes details for a small result',async()=>{
+  const source=section(worker,'async function supabaseAll(','async function sha256Short(')
+    +section(worker,'function normalizeInboundRows(','// Supply-chain work is a tracking ledger.');
+  for(const requested of [1001,20]){
+    const receiptPages=[];
+    const detailFilters=[];
+    const ctx=vm.createContext({URL,cleanText:value=>String(value||''),cleanSku:value=>String(value||''),
+      getSupabaseInventoryContext:async()=>({organization:{id:'org'}}),
+      supabaseFetch:async(_env,url)=>{
+        const {pathname,searchParams:params}=new URL(`https://local${url}`);
+        const limit=Number(params.get('limit'));
+        const offset=Number(params.get('offset'));
+        if(pathname.endsWith('/inbound_receipts')){
+          receiptPages.push([limit,params.get('order')]);
+          return Array.from({length:Math.min(limit,2500-offset)},(_,index)=>({id:`r-${offset+index}`}));
+        }
+        const isItems=pathname.endsWith('/inbound_items');
+        const filter=params.get(isItems?'inbound_receipt_id':'id');
+        detailFilters.push(filter);
+        const ids=filter?filter.slice(4,-1).split(','):Array.from({length:2500},(_,i)=>`${isItems?'r':'m'}-${i}`);
+        return ids.slice(offset,offset+limit).map(id=>isItems?{id:`i-${id}`,inbound_receipt_id:id,material_id:id.replace('r-','m-')}:{id,sku:id});
+      },
+      respOK:(_cors,data)=>data,resp500:(_cors,error)=>({error}),taipeiISOString:()=>'',
+    });
+    vm.runInContext(source,ctx);
+    const result=await ctx.erpInboundList({url:`https://local/api/inbound/list?limit=${requested}`},{},{});
+    assert.equal(result.error,undefined);
+    assert.equal(result.rows.length,requested);
+    assert.equal(result.rows.at(-1).item.sku,`m-${requested-1}`);
+    assert.deepEqual(receiptPages.map(([limit])=>limit),requested===20?[20]:[1000,1]);
+    assert(receiptPages.every(([,order])=>order==='received_date.desc,created_at.desc,id.desc'));
+    if(requested===20)assert(detailFilters.length===2&&detailFilters.every(filter=>filter?.slice(4,-1).split(',').length===20));
+  }
+});
+
 test('stock-log 30 and 90 day filters use days and render only one page',()=>{
   const rows=Array.from({length:150},(_,i)=>({date:'2026-09-20',matName:'接頭',ref:`R-${i}`,qty:1,before:2,after:3,type:'領料'}));
   rows.push({date:'2026-07-20',matName:'舊單',ref:'JULY',qty:1,before:2,after:3,type:'領料'});

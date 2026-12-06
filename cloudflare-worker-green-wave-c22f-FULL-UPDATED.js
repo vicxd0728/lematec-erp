@@ -3202,11 +3202,11 @@ async function erpStockLogList(request, env, cors) {
     if (pendingNotion) {
       filters.push('or=(notion_page_id.is.null,notion_page_id.eq.)');
     }
-    filters.push('order=change_date.desc,created_at.desc');
+    filters.push('order=change_date.desc,created_at.desc,id.desc');
     filters.push(`limit=${limit + 1}`);
     filters.push(`offset=${offset}`);
-    const rows = await supabaseFetch(env, `/rest/v1/stock_logs_public?${filters.join('&')}`);
-    const rawRows = Array.isArray(rows) ? rows : [];
+    const rawRows = await supabaseFetch(env, `/rest/v1/stock_logs_public?${filters.join('&')}`);
+    if (!Array.isArray(rawRows)) throw new Error('庫存異動資料格式異常，請重新讀取');
     const hasMore = rawRows.length > limit;
     const visibleRows = rawRows.slice(0, limit).filter((row) => !isStockLogTestRow(row));
     return respOK(cors, {
@@ -4238,31 +4238,26 @@ async function erpInboundList(request, env, cors) {
     const organizationId = context.organization.id;
     const url = new URL(request.url);
     const requestedLimit = Number(url.searchParams.get('limit') || 5000);
-    const limit = Math.max(1, Math.min(10000, Number.isFinite(requestedLimit) ? requestedLimit : 5000));
-    const receiptPath = `/rest/v1/inbound_receipts?organization_id=eq.${encodeURIComponent(organizationId)}&archived_at=is.null&select=id,inbound_number,supplier_display,received_date,qc_status,stock_status,return_target,return_reason_type,return_reason,resubmitted_at,notes,notion_page_id,created_at,updated_at&order=received_date.desc,created_at.desc`;
-    const receipts = limit <= 1000
-      ? await supabaseFetch(env, `${receiptPath}&limit=${limit}`)
-      : (await supabaseAll(env, receiptPath)).slice(0, limit);
-    const receiptIds = (Array.isArray(receipts) ? receipts : []).map((row) => cleanText(row.id)).filter(Boolean);
-    let items = [];
-    if (receiptIds.length) {
-      items = await supabaseAll(
-        env,
-        `/rest/v1/inbound_items?organization_id=eq.${encodeURIComponent(organizationId)}&select=id,inbound_receipt_id,material_id,quantity,accepted_quantity,rejected_quantity,inventory_transaction_id,notes,notion_page_id,created_at,updated_at`
-      );
-      const wanted = new Set(receiptIds);
-      items = items.filter((row) => wanted.has(cleanText(row.inbound_receipt_id)));
-    }
+    const limit = Math.max(1, Math.min(10000, Number.isFinite(requestedLimit) ? Math.trunc(requestedLimit) : 5000));
+    const receiptPath = `/rest/v1/inbound_receipts?organization_id=eq.${encodeURIComponent(organizationId)}&archived_at=is.null&select=id,inbound_number,supplier_display,received_date,qc_status,stock_status,return_target,return_reason_type,return_reason,resubmitted_at,notes,notion_page_id,created_at,updated_at&order=received_date.desc,created_at.desc,id.desc`;
+    const receipts = await supabaseAll(env, receiptPath, 1000, limit);
+    const receiptIds = receipts.map((row) => cleanText(row.id)).filter(Boolean);
+    const relatedRows = async (path, column, ids) => {
+      if (!ids.length) return [];
+      // Scope small reads to their IDs. Large lists keep one paginated scan per table.
+      if (ids.length <= 100) return supabaseAll(env, `${path}&${column}=in.(${ids.map(encodeURIComponent).join(',')})`);
+      const wanted = new Set(ids);
+      return (await supabaseAll(env, path)).filter(row => wanted.has(cleanText(row[column])));
+    };
+    const items = await relatedRows(
+      `/rest/v1/inbound_items?organization_id=eq.${encodeURIComponent(organizationId)}&select=id,inbound_receipt_id,material_id,quantity,accepted_quantity,rejected_quantity,inventory_transaction_id,notes,notion_page_id,created_at,updated_at&order=created_at.asc,id.asc`,
+      'inbound_receipt_id', receiptIds,
+    );
     const materialIds = [...new Set(items.map((row) => cleanText(row.material_id)).filter(Boolean))];
-    let materials = [];
-    if (materialIds.length) {
-      materials = await supabaseAll(
-        env,
-        `/rest/v1/materials?organization_id=eq.${encodeURIComponent(organizationId)}&select=id,sku,name,material_type,notion_page_id`
-      );
-      const wanted = new Set(materialIds);
-      materials = materials.filter((row) => wanted.has(cleanText(row.id)));
-    }
+    const materials = await relatedRows(
+      `/rest/v1/materials?organization_id=eq.${encodeURIComponent(organizationId)}&select=id,sku,name,material_type,notion_page_id&order=id.asc`,
+      'id', materialIds,
+    );
     return respOK(cors, {
       ok: true,
       source: 'supabase',

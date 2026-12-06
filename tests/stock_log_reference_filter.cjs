@@ -50,3 +50,32 @@ test('invalid operation report date range is rejected before database access',as
   assert.equal(result.status,400);
   assert.equal(s.paths.length,0);
 });
+
+test('stock log pagination fixes the order of same-timestamp records',async()=>{
+  const s=setup();
+  const all=[{id:5},{id:4},{id:3},{id:2},{id:1}];
+  s.ctx.supabaseFetch=async(_env,path)=>{
+    const params=new URL('https://erp.example'+path).searchParams;
+    const offset=Number(params.get('offset'));
+    const limit=Number(params.get('limit'));
+    // Simulate the database choosing a different tied-row order on a later page.
+    const ordered=params.get('order')==='change_date.desc,created_at.desc,id.desc'||offset===0?all:[all[4],...all.slice(0,4)];
+    return ordered.slice(offset,offset+limit);
+  };
+  const found=[];
+  let offset=0;
+  for(let page=0;page<3&&offset!==null;page++){
+    const result=await s.ctx.erpStockLogList({url:`https://erp.example/api/stock-log/list?mode=all&limit=2&offset=${offset}`},{},{});
+    found.push(...result.rows.map(row=>row.id));
+    offset=result.next_offset;
+  }
+  assert.equal(offset,null);
+  assert.deepEqual(found,[5,4,3,2,1]);
+});
+
+test('stock log fails rather than reporting no activity for a malformed database reply',async()=>{
+  const s=setup();
+  s.ctx.supabaseFetch=async()=>({unexpected:true});
+  const result=await s.ctx.erpStockLogList({url:'https://erp.example/api/stock-log/list?mode=all'},{},{});
+  assert.equal(result.status,500);
+});

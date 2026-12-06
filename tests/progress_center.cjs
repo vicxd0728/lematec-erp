@@ -636,6 +636,30 @@ test('production queue rejects an incomplete source with a repeating pagination 
   ctx.orderTimelineNotion=async()=>({results:[],has_more:true,next_cursor:'repeated'});
   await assert.rejects(ctx.readProductionQueuePages('fixture',{}),/資料分頁未完成/);
 });
+
+test('production queue stops an earlier read after a role change with the same token',async()=>{
+  const ctx=setup();
+  ctx.ROLE='manager';
+  ctx.DB={orders:'orders',schedule:'schedule'};
+  ctx.AbortSignal=AbortSignal;
+  ctx.pickingWorkerRequest=async()=>({source:'supabase',rows:[]});
+  ctx.fetchWorkerInventoryVersions=async()=>null;
+  let release;
+  const firstPage=new Promise(resolve=>{release=resolve;});
+  const calls=[];
+  ctx.orderTimelineNotion=async(_method,path,body)=>{
+    calls.push({path,cursor:body.start_cursor,role:ctx.ROLE});
+    if(path.includes('/orders/')&&!body.start_cursor&&ctx.ROLE==='manager')return firstPage;
+    return {results:[],has_more:false};
+  };
+  const first=ctx.loadProductionQueue();
+  ctx.ROLE='vic';
+  await ctx.loadProductionQueue();
+  release({results:[],has_more:true,next_cursor:'old-page-2'});
+  await first;
+  assert(calls.some(call=>call.role==='vic'&&call.path.includes('/orders/')&&!call.cursor));
+  assert(!calls.some(call=>call.cursor==='old-page-2'));
+});
 test('production materials use matching official snapshots and suppress hints for protected rows',()=>{
   const ctx=setup();
   const versions={inventory:'inv-v1',bom:'bom-v1'};

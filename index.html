@@ -8058,6 +8058,7 @@ function markLoaded(key){window['_'+key+'Loaded']=true;window['_'+key+'LoadedAt'
 function isFresh(key,ttl=120000){return !!window['_'+key+'Loaded']&&Date.now()-(window['_'+key+'LoadedAt']||0)<ttl;}
 function resetRoleSessionRefreshState(){
   invalidateBackgroundDataRefresh();
+  productionQueue=null;
   if(_refreshTimer){clearTimeout(_refreshTimer);_refreshTimer=null;}
   _refreshing=false;
   window._backgroundRefreshing=false;
@@ -11996,10 +11997,15 @@ async function loadWorkerStockLog(mode='recent',days=FIRST_LOAD_DAYS){
     let data;
     try{data=text?JSON.parse(text):null;}catch{data={error:text};}
     if(!res.ok||data?.error) throw new Error(data?.error||text||`HTTP ${res.status}`);
-    rows.push(...(data?.rows||[]));
+    if(!Array.isArray(data?.rows))throw new Error('庫存異動資料格式異常，請重新讀取');
+    rows.push(...data.rows);
     hasMore=data?.has_more===true;
-    offset=Number(data?.next_offset||0);
-  }while(hasMore&&offset>0&&rows.length<maxRows);
+    if(hasMore){
+      const nextOffset=data.next_offset;
+      if(!Number.isSafeInteger(nextOffset)||nextOffset<=offset)throw new Error('庫存異動紀錄分頁未完成，請重新讀取');
+      offset=nextOffset;
+    }
+  }while(hasMore&&rows.length<maxRows);
   stockLogHasMore=hasMore;
   return mapSupabaseStockRows(rows);
 }
@@ -13643,11 +13649,15 @@ let productionQueue=null;
 function canViewProductionQueue(){
   return !!TOKEN&&['vic','manager'].includes(ROLE);
 }
+function currentProductionQueue(){
+  return canViewProductionQueue()&&productionQueue?.owner===TOKEN&&productionQueue.role===ROLE?productionQueue:null;
+}
 async function readProductionQueuePages(db,filter,maxPages=10,stillCurrent=()=>true){
   const rows=[];
   const seen=new Set();
   let cursor;
   for(let page=0;page<maxPages;page++){
+    if(!stillCurrent())throw Error('資料讀取已由新請求取代');
     const data=await orderTimelineNotion('POST',`databases/${db}/query`,{
       ...(filter?{filter}:{}),page_size:100,...(cursor?{start_cursor:cursor}:{})
     });
@@ -13690,23 +13700,25 @@ function productionQueueRows(orders,schedules,picks){
   return rows.sort((a,b)=>rank[a.status]-rank[b.status]||(a.due||'9999').localeCompare(b.due||'9999')||a.no.localeCompare(b.no));
 }
 async function loadProductionQueue(){
-  if(!canViewProductionQueue()||(productionQueue?.owner===TOKEN&&productionQueue.loading))return;
-  const snapshot={owner:TOKEN,loading:true};
+  if(!canViewProductionQueue()||currentProductionQueue()?.loading)return;
+  const snapshot={owner:TOKEN,role:ROLE,loading:true};
   productionQueue=snapshot;
+  const stillCurrent=()=>currentProductionQueue()===snapshot;
   const redraw=()=>{
-    if(CURRENT_TAB==='schedule'&&progressCenterView==='productionQueue'&&productionQueue===snapshot&&snapshot.owner===TOKEN)renderTab('schedule');
+    if(CURRENT_TAB==='schedule'&&progressCenterView==='productionQueue'&&stillCurrent())renderTab('schedule');
   };
   redraw();
   try{
     const [ordersRead,scheduleRead,pickRead,inventoryVersionRead]=await Promise.allSettled([
-      readProductionQueuePages(DB.orders,{property:'狀態',select:{equals:'待排程'}}),
-      readProductionQueuePages(DB.schedule,{property:'類型',select:{equals:'生產'}}),
+      readProductionQueuePages(DB.orders,{property:'狀態',select:{equals:'待排程'}},10,stillCurrent),
+      readProductionQueuePages(DB.schedule,{property:'類型',select:{equals:'生產'}},10,stillCurrent),
       pickingWorkerRequest('/api/picking/list?limit=5000').then(data=>{
         if(data.source!=='supabase'||!Array.isArray(data.rows)||data.rows.length>=5000)throw Error('領料清單未完整取得');
         return data.rows;
       }),
       fetchWorkerInventoryVersions({signal:AbortSignal.timeout(6000)}),
     ]);
+    if(!stillCurrent())return;
     if(ordersRead.status==='rejected')throw Error('訂單清單未完整取得，請稍後重試');
     const orders=ordersRead.value.filter(page=>!page.archived&&!page.in_trash).map(page=>{
       const p=page.properties||{}, relation=p['成品']?.relation||[];
@@ -13747,7 +13759,7 @@ function renderProductionQueueMaterials(row,current){
     <p>依本次核對的正式庫存快照。保留量、品檢隔離與現場條件需另行確認。</p></details>`;
 }
 function renderProductionQueue(){
-  const state=productionQueue?.owner===TOKEN?productionQueue:null;
+  const state=currentProductionQueue();
   const header='<section class="module-brief"><div><h2>待安排生產</h2><p>按原訂單逐筆核對組立需求。交期取自原單，開工日須等物料及現場確認。</p></div></section>';
   const refresh='<button type="button" class="btn btn-ghost btn-sm" onclick="loadProductionQueue()">重新核對來源</button>';
   if(state?.loading)return header+'<div class="loading-row" role="status">正在讀取訂單、排程與領料…</div>';
@@ -14621,8 +14633,8 @@ function resetScheduleFilters(redraw=true){
   if(redraw)renderCurrentSchedule();
 }
 function scheduleOpenQueueOrder(id){
-  if(!scheduleCanEdit()||productionQueue?.owner!==TOKEN)return;
-  const row=productionQueue.rows?.find(row=>row.id===id&&row.status==='待安排');
+  if(!scheduleCanEdit())return;
+  const row=currentProductionQueue()?.rows?.find(row=>row.id===id&&row.status==='待安排');
   if(!row||!schedulePageId(row.id))return;
   openModal('newSchedule',{name:[row.no,row.matCode].filter(Boolean).join(' · '),type:'生產',
     orderRef:row.id,orderLabel:row.no||'原訂單'});
