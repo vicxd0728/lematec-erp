@@ -180,8 +180,11 @@ jobs:
               try:
                   home = get('/workstation/?verify=' + str(time.time_ns()))
                   scripts = ['/erp-workstation-floor.js?build=', '/erp-workstation.js?build=']
-                  if ('id="floor-signin-form"' in home and all(path + version in home for path in scripts)
-                      and '/api/workstation/access' in get(scripts[0] + version)
+                  floor_script = get(scripts[0] + version)
+                  if ('id="floor-signin-form"' in home and 'id="floor-code"' not in home
+                      and all(path + version in home for path in scripts)
+                      and '/api/workstation/' in floor_script and "request('activate'," in floor_script
+                      and "request('access'," in floor_script
                       and '/api/workstation/' in get(scripts[1] + version)):
                       print('Standalone floor entry and both scripts verified for ' + version)
                       break
