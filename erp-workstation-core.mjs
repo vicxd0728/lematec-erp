@@ -1,0 +1,404 @@
+export const pauseReasons = {
+  materials:'待料', quality:'待品檢', equipment:'設備處理', handoff:'交班', other:'其他',
+};
+export const workstationRoles = ['vic','manager','purchase','warehouse'];
+export const workstationId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+const transitions = {
+  unassigned: {dispatch:'ready'},
+  ready: {start: 'running'},
+  running: {pause: 'paused', report: 'running', finish: 'done',correct:'running',short_close:'shortClosed',rework_open:'running',rework_done:'running'},
+  paused: {resume: 'running',correct:'paused',short_close:'shortClosed',rework_open:'paused'},
+  done: {},
+  shortClosed: {reopen:'paused'},
+};
+
+function nextStatus(job,status,type) {
+  if (job.source && status==='done' && type==='handoff') return 'handedOff';
+  const options=transitions[status];
+  return typeof type==='string'&&options&&Object.hasOwn(options,type)?options[type]:null;
+}
+
+function project(events,job) {
+  let status = job.source ? 'unassigned' : 'ready';
+  let quantity = 0, runningSince = null;
+  let startEvent = null, finishEvent = null, openSegment = null;
+  let dispatch = null, handoff = null;
+  let rework = null;
+  let activeMs = 0, pausedMs = 0, closedMs = 0, invalidTimeline = false;
+  let previousTime = -Infinity;
+  const segments = [], delayedEvents = [], reworkCases = [];
+  for (const event of events) {
+    const time = Date.parse(event.occurredAt);
+    const received = Date.parse(event.receivedAt);
+    const next = nextStatus(job,status,event.type);
+    if (!next || event.workUnitId !== job.workUnitId || event.from !== status || event.to !== next ||
+        !Number.isFinite(time) || !Number.isFinite(received) || time < previousTime) invalidTimeline = true;
+    previousTime = time;
+    if (['start','pause','resume','finish','short_close','reopen'].includes(event.type) &&
+        (received - time > 300_000 || time - received > 60_000)) delayedEvents.push(event.eventId);
+
+    const closing = event.type==='finish'||event.type==='short_close';
+    if (event.type === 'start') startEvent = event;
+    if (event.type === 'dispatch') {
+      if (!job.source?.pickingId||job.source.pickingId!==event.pickingId) invalidTimeline=true;
+      dispatch = event;
+    }
+    if (event.type === 'handoff') {
+      if (finishEvent?.type!=='finish'||finishEvent.eventId!==event.finishEventId||
+          event.handoffQuantity!==quantity||event.destination!=='quality') invalidTimeline=true;
+      handoff = event;
+    }
+    if (closing) finishEvent = event;
+    if (event.type === 'pause' || event.type === 'resume' || closing) {
+      const kind = event.type==='resume'||(closing&&status==='paused') ? 'pause' : 'work';
+      if (!openSegment || openSegment.kind !== kind || time < openSegment.time) {
+        invalidTimeline = true;
+      } else {
+        const durationMs = time - openSegment.time;
+        segments.push({kind, durationMs, startAt:openSegment.event.occurredAt, endAt:event.occurredAt,
+          ...(kind==='pause'?{pauseReason:openSegment.reason}:{}),
+          startEventId:openSegment.event.eventId, endEventId:event.eventId});
+        if (kind === 'work') activeMs += durationMs;
+        else pausedMs += durationMs;
+      }
+      openSegment = null;
+      runningSince = null;
+    }
+    if (event.type === 'start' || event.type === 'resume') {
+      openSegment = {kind:'work',time,event};
+      runningSince = time;
+    } else if (event.type === 'pause') {
+      openSegment = {kind:'pause',time,event,reason:event.pauseReason??null,note:event.pauseNote??''};
+    } else if (event.type === 'reopen') {
+      if (finishEvent?.type!=='short_close'||finishEvent.eventId!==event.reopensEventId) {
+        invalidTimeline = true;
+      } else {
+        const durationMs=time-Date.parse(finishEvent.occurredAt);
+        closedMs+=durationMs;
+        segments.push({kind:'closed',durationMs,startAt:finishEvent.occurredAt,endAt:event.occurredAt,
+          startEventId:finishEvent.eventId,endEventId:event.eventId});
+      }
+      finishEvent=null;
+      openSegment={kind:'pause',time,event,reason:'reopen',note:event.reason};
+    }
+
+    if (event.type==='rework_open') {
+      if(rework||!Number.isSafeInteger(event.reworkQuantity)||event.reworkQuantity<=0||event.reworkQuantity>quantity){
+        invalidTimeline=true;
+      } else {
+        rework={eventId:event.eventId,required:event.reworkQuantity,remaining:event.reworkQuantity,reason:event.reason,
+          openedAt:event.occurredAt,completedAt:null,completionEvents:[]};
+        reworkCases.push(rework);
+      }
+    } else if (event.type==='rework_done') {
+      if(!rework||event.reworkEventId!==rework.eventId||!Number.isSafeInteger(event.reworkQuantity)||
+        event.reworkQuantity<=0||event.reworkQuantity>rework.remaining){
+        invalidTimeline=true;
+      } else {
+        rework.remaining-=event.reworkQuantity;
+        rework.completionEvents.push({eventId:event.eventId,quantity:event.reworkQuantity});
+        if(!rework.remaining){
+          rework.completedAt=event.occurredAt;
+          rework=null;
+        }
+      }
+    }
+    quantity += event.quantityDelta;
+    status = event.to;
+  }
+  const elapsedMs = startEvent && finishEvent
+    ? Date.parse(finishEvent.occurredAt) - Date.parse(startEvent.occurredAt) : null;
+  if (finishEvent && (elapsedMs === null || elapsedMs !== activeMs + pausedMs + closedMs)) invalidTimeline = true;
+  const timing = {
+    state: invalidTimeline ? 'invalid' : finishEvent ? (delayedEvents.length ? 'review' : 'complete') : 'pending',
+    startedAt: startEvent?.occurredAt ?? null,
+    finishedAt: !invalidTimeline ? finishEvent?.occurredAt ?? null : null,
+    activeMs: invalidTimeline ? null : activeMs,
+    pausedMs: invalidTimeline ? null : pausedMs,
+    closedMs: invalidTimeline ? null : closedMs,
+    elapsedMs: invalidTimeline ? null : elapsedMs,
+    segments: invalidTimeline ? [] : segments,
+    delayedEvents,
+  };
+  const pause = !invalidTimeline&&status==='paused'&&openSegment?.kind==='pause' ? {
+    reason:openSegment.reason, note:openSegment.note,
+    startedAt:openSegment.event.occurredAt,eventId:openSegment.event.eventId,
+  } : null;
+  const shortClose = finishEvent?.type==='short_close' ? {
+    remaining:finishEvent.remainingQuantity, reason:finishEvent.reason,eventId:finishEvent.eventId,
+  } : null;
+  const reworkReport=invalidTimeline?null:reworkCases.reduce((report,item)=>{
+    report.registered+=item.required;
+    report.completed+=item.required-item.remaining;
+    report.remaining+=item.remaining;
+    return report;
+  },{registered:0,completed:0,remaining:0,cases:reworkCases});
+  const activeRework=rework?{eventId:rework.eventId,required:rework.required,remaining:rework.remaining,reason:rework.reason}:null;
+  return {job, status, version: events.length, quantity, activeMs:timing.activeMs, runningSince, timing, pause, shortClose,
+    rework:activeRework,reworkReport,events,...(job.source?{dispatch,handoff,finishEventId:finishEvent?.eventId??null}:{})};
+}
+
+function reject(status, message) {
+  throw Object.assign(new Error(message), {status});
+}
+
+export function openLedger(events, append, job) {
+  function accept(command, now = Date.now(), actorRole) {
+    if (!command || command.workUnitId !== job.workUnitId) reject(404, '找不到這筆組立工單。');
+    const {requestId, expectedVersion, type, occurredAt, quantityDelta: inputDelta,
+      correctsEventId, correctedQuantity,reopensEventId,reworkQuantity,reworkEventId,finishEventId} = command;
+    const reason = typeof command.reason === 'string' ? command.reason.trim() : '';
+    const pauseReason = command.pauseReason ?? null;
+    const pauseNote = typeof command.pauseNote === 'string' ? command.pauseNote.trim() : '';
+    const correction = type === 'correct';
+    const partialClose = type === 'short_close';
+    const reopen = type === 'reopen';
+    const openRework=type==='rework_open',finishRework=type==='rework_done';
+    if (!workstationRoles.includes(actorRole)) reject(403, '目前 ERP 角色無法執行生產回報。');
+    let quantityDelta = inputDelta;
+    if (typeof requestId !== 'string' || !workstationId.test(requestId) ||
+        !Number.isSafeInteger(expectedVersion) || !Number.isSafeInteger(quantityDelta) ||
+        typeof occurredAt !== 'string' || !Number.isFinite(Date.parse(occurredAt))) {
+      reject(400, '操作資料不完整。請重新讀取工單後再操作。');
+    }
+    const prior = events.find(event => event.requestId === requestId);
+    if (prior) {
+      const sameDetails = correction
+        ? inputDelta === 0 && prior.correctsEventId === correctsEventId &&
+          prior.correctedQuantity === correctedQuantity && prior.reason === reason
+        : prior.quantityDelta === inputDelta && (!(partialClose||reopen)||prior.reason===reason) &&
+          (!reopen||prior.reopensEventId===reopensEventId) &&
+          (type!=='handoff'||(prior.finishEventId===finishEventId&&prior.reason===reason)) &&
+          (!openRework||(prior.reworkQuantity===reworkQuantity&&prior.reason===reason)) &&
+          (!finishRework||(prior.reworkQuantity===reworkQuantity&&prior.reworkEventId===reworkEventId)) && (type!=='pause' ||
+          ((prior.pauseReason??null)===pauseReason&&(prior.pauseNote??'')===pauseNote));
+      if (prior.expectedVersion !== expectedVersion || prior.type !== type ||
+          prior.actor !== actorRole || prior.occurredAt !== occurredAt || !sameDetails) {
+        reject(409, '送出編號已用於另一筆內容。請重新讀取工單。');
+      }
+      return {event: prior, duplicate: true};
+    }
+    const state = project(events,job);
+    if (state.timing.state === 'invalid') reject(409, '工時紀錄順序異常，請先由主管核對原始事件。');
+    if (expectedVersion !== state.version) reject(409, '工單已由另一個畫面更新。請核對最新狀態後再操作。');
+    const next = nextStatus(job,state.status,type);
+    if (!next) {
+      reject(409, '目前狀態無法執行這個動作。');
+    }
+    const previous = events.at(-1);
+    const time = Date.parse(occurredAt);
+    if (time > now + 60_000 || (previous && time < Date.parse(previous.occurredAt))) {
+      reject(400, '裝置時間早於前一筆操作或明顯超前。請核對裝置時間。');
+    }
+    let details = {};
+    if (type === 'pause') {
+      if ((pauseReason!==null&&(typeof pauseReason!=='string'||!Object.hasOwn(pauseReasons,pauseReason))) ||
+          pauseNote.length>160 || (!pauseReason&&pauseNote) ||
+          (pauseReason==='other'&&!pauseNote)) reject(400, '請選有效暫停原因。選「其他」時須填說明，最多 160 字。');
+      details = {pauseReason,pauseNote};
+    }
+    if (correction) {
+      const target = events.find(event => event.eventId === correctsEventId && event.type === 'report');
+      if (!target || inputDelta !== 0 || !Number.isSafeInteger(correctedQuantity) ||
+          correctedQuantity < 0 || !reason || reason.length > 200) {
+        reject(400, '請選原回報、填入非負整數及更正原因（最多 200 字）。');
+      }
+      const lastCorrection = events.findLast(event => event.correctsEventId === target.eventId);
+      const oldQuantity = lastCorrection?.correctedQuantity ?? target.quantityDelta;
+      quantityDelta = correctedQuantity - oldQuantity;
+      if (!quantityDelta || state.quantity + quantityDelta < 0 || state.quantity + quantityDelta > job.quantity) {
+        reject(400, '更正後總量須介於 0 與工單數量，且本次數量須有變動。');
+      }
+      if (state.rework&&state.quantity+quantityDelta<state.rework.remaining) {
+        reject(409, '更正後回報數量會低於待返工件數，請先核對返工紀錄。');
+      }
+      details = {correctsEventId:target.eventId, oldQuantity, correctedQuantity, reason};
+    } else if (type === 'report') {
+      if(state.rework) reject(409,'本批有返工待處理，請使用「回報返工完成」。');
+      if (quantityDelta <= 0 || quantityDelta > job.quantity - state.quantity) {
+        reject(400, '回報數量須為正整數，且不可超過剩餘數量。');
+      }
+    } else if (quantityDelta !== 0) reject(400, '請使用「回報數量」登記件數。');
+    if (type === 'finish' && state.quantity !== job.quantity) {
+      reject(400, '請先回報剩餘數量，再登記完工。');
+    }
+    if (type === 'dispatch') {
+      if (job.source?.pickingStatus!=='issued'||!job.source.pickingId) {
+        reject(409,'本批領料尚未確認。請由倉管核對領料後再派工。');
+      }
+      details={pickingId:job.source.pickingId};
+    }
+    if (type === 'handoff') {
+      if (finishEventId!==state.finishEventId||state.quantity!==job.quantity) {
+        reject(409,'完工回報已變更。請重新核對本批與完工回執。');
+      }
+      if (reason.length>200||(state.timing.state==='review'&&!reason)) {
+        reject(400,'工時有延遲時須填核對說明，最多 200 字。');
+      }
+      details={finishEventId,handoffQuantity:state.quantity,destination:'quality',reason};
+    }
+    if ((type==='finish'||partialClose)&&state.rework) {
+      reject(409, '本批仍有待返工件數，請先回報返工完成。');
+    }
+    if (openRework) {
+      if(state.rework) reject(409,'本批已有返工待處理，請先完成原返工。');
+      if(!Number.isSafeInteger(reworkQuantity)||reworkQuantity<=0||reworkQuantity>state.quantity||!reason||reason.length>200){
+        reject(400,'請填返工原因與件數。返工件數不得超過本批已回報數量。');
+      }
+      details={reworkQuantity,reason};
+    }
+    if (finishRework) {
+      if(!state.rework||reworkEventId!==state.rework.eventId) reject(409,'原返工紀錄已變更，請重新讀取本批。');
+      if(!Number.isSafeInteger(reworkQuantity)||reworkQuantity<=0||reworkQuantity>state.rework.remaining){
+        reject(400,'返工完成件數須為正整數，且不得超過待返工件數。');
+      }
+      details={reworkQuantity,reworkEventId};
+    }
+    if (partialClose) {
+      if (state.quantity<=0||state.quantity>=job.quantity||!reason||reason.length>200) {
+        reject(400, '部分結案須已有部分回報，並填入原因（最多 200 字）。');
+      }
+      details={reason,remainingQuantity:job.quantity-state.quantity};
+    }
+    if (reopen) {
+      if (!state.shortClose||reopensEventId!==state.shortClose.eventId||!reason||reason.length>200) {
+        reject(400, '請核對要接續的原結案，並填入重開原因（最多 200 字）。');
+      }
+      details={reason,reopensEventId};
+    }
+
+    const event = {
+      eventId: job.workUnitId + ':' + (state.version + 1), requestId, expectedVersion, schemaVersion: 1,
+      organizationId: job.organizationId, orderId: job.orderId, lineId: job.lineId,
+      workUnitId: job.workUnitId, stationId: job.stationId, actor:actorRole,
+      sourceRef: job.orderId + '/' + job.lineId, type, occurredAt,
+      receivedAt: new Date(now).toISOString(), quantityDelta,
+      from: state.status, to: next,
+      ...details,
+    };
+    append(event);
+    events.push(event);
+    return {event, duplicate: false};
+  }
+  return {accept, state: () => project(events,job)};
+}
+
+function readEvents(sql, id) {
+  return [...sql.exec('SELECT body FROM floor_events WHERE batch_id=? ORDER BY sequence', id)]
+    .map(row=>JSON.parse(row.body));
+}
+
+function batchState(sql,row,source,now) {
+  const job=JSON.parse(row.job);
+  const state=openLedger(readEvents(sql,row.id),null,job).state();
+  const rates=[...sql.exec('SELECT ms_per_unit FROM floor_samples WHERE product_id=? AND station_id=? AND submitted_at>=? ORDER BY submitted_at DESC LIMIT 100',
+    job.productId,job.stationId,now-180*86400000)].map(r=>r.ms_per_unit).sort((a,b)=>a-b);
+  const middle=Math.floor(rates.length/2);
+  const rate=rates.length%2?rates[middle]:(rates[middle-1]+rates[middle])/2;
+  const remaining=job.quantity-state.quantity;
+  const current=source?.pickingId===job.source.pickingId&&source?.productId===job.productId&&source?.planned===job.orderQuantity;
+  const workMs=rates.length>=5&&remaining>0&&!state.rework?Math.ceil(rate*remaining):null;
+  const window=job.window;
+  const projected=workMs&&window&&Math.max(now,window.from)+workMs;
+  const finishAt=projected&&projected<=window.to&&current&&source.writable&&state.status==='running'&&
+    ['pending','complete'].includes(state.timing.state)&&!state.timing.delayedEvents.length?new Date(projected).toISOString():null;
+  return {...state,sourceMatches:current,estimate:{sampleCount:rates.length,remaining,workMs,finishAt}};
+}
+
+function projectTotals(batches) {
+  const allocated=batches.reduce((total,b)=>total+b.job.quantity,0);
+  const quantity=batches.reduce((total,b)=>total+b.quantity,0);
+  const handedOff=batches.reduce((total,b)=>total+(b.status==='handedOff'?b.quantity:0),0);
+  const started=batches.some(b=>!['ready','unassigned'].includes(b.status));
+  return {allocated,quantity,handedOff,started};
+}
+
+function atomicWorkstation(sql,payload,now) {
+  sql.exec('CREATE TABLE IF NOT EXISTS floor_batches (id TEXT PRIMARY KEY, order_id TEXT NOT NULL, job TEXT NOT NULL, created_at INTEGER NOT NULL)');
+  sql.exec('CREATE INDEX IF NOT EXISTS floor_batches_order ON floor_batches(order_id)');
+  sql.exec('CREATE TABLE IF NOT EXISTS floor_events (batch_id TEXT NOT NULL, sequence INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(batch_id,sequence))');
+  sql.exec('CREATE TABLE IF NOT EXISTS floor_samples (batch_id TEXT PRIMARY KEY, product_id TEXT NOT NULL, station_id TEXT NOT NULL, ms_per_unit REAL NOT NULL, submitted_at INTEGER NOT NULL)');
+  sql.exec('CREATE INDEX IF NOT EXISTS floor_samples_history ON floor_samples(product_id,station_id,submitted_at)');
+  sql.exec('CREATE TABLE IF NOT EXISTS floor_totals (order_id TEXT PRIMARY KEY, body TEXT NOT NULL)');
+  if(payload.kind==='list'){
+    const ids=Array.isArray(payload.ids)?[...new Set(payload.ids)]:[];
+    const rows=[];
+    for(let offset=0;offset<ids.length;offset+=80){
+      const chunk=ids.slice(offset,offset+80);
+      rows.push(...sql.exec('SELECT order_id,body FROM floor_totals WHERE order_id IN ('+chunk.map(()=>'?').join(',')+')',...chunk));
+    }
+    return {totals:Object.fromEntries(rows.map(row=>[row.order_id,JSON.parse(row.body)]))};
+  }
+  const {source,command,actorRole}=payload;
+  const rows=[...sql.exec('SELECT * FROM floor_batches WHERE order_id=? ORDER BY created_at,id',source.id)];
+  const read=()=>rows.map(row=>batchState(sql,row,source,now));
+  if(payload.kind==='read')return {batches:read(),pauseReasons};
+  if(!command||!workstationId.test(command.requestId||'')||!workstationId.test(command.workUnitId||'')) {
+    reject(400,'缺少有效的操作或批次編號。');
+  }
+  let row=rows.find(item=>item.id===command.workUnitId);
+  const dispatch=command.type==='dispatch';
+  const existingEvents=row?readEvents(sql,row.id):[];
+  const prior=existingEvents.find(event=>event.requestId===command.requestId);
+  if(!prior&&!source.writable)reject(409,source.block||'原訂單目前無法操作。');
+  if(dispatch&&!row){
+    const quantity=command.batchQuantity;
+    if(command.workUnitId!==command.requestId||!Number.isSafeInteger(quantity)||quantity<=0)reject(400,'派工件數須為正整數。');
+    if(rows.some(item=>JSON.parse(item.job).productId!==source.productId||
+      JSON.parse(item.job).source.pickingId!==source.pickingId||
+      JSON.parse(item.job).orderQuantity!==source.planned))reject(409,'已派工的訂單來源有異動，請先人工核對。');
+    const allocated=rows.reduce((total,item)=>total+JSON.parse(item.job).quantity,0);
+    if(allocated+quantity>source.planned)reject(409,'派工數量超過原單剩餘可派工數量。');
+    let window=null;
+    if(command.windowFrom||command.windowTo){
+      const from=Date.parse(command.windowFrom),to=Date.parse(command.windowTo);
+      if(!Number.isFinite(from)||!Number.isFinite(to)||to<=from||to-from>16*60*60*1000||to<=now){
+        reject(400,'請填一段尚未結束的組裝時段，結束須晚於開始，且單段不得超過 16 小時。');
+      }
+      window={from,to};
+    }
+    const job={workUnitId:command.workUnitId,orderId:source.id,lineId:source.productId,productId:source.productId,
+      organizationId:source.organizationId,stationId:'assembly',sku:source.sku,unit:'件',quantity,
+      orderQuantity:source.planned,batch:rows.length+1,window,source:{pickingId:source.pickingId,pickingStatus:'issued'}};
+    row={id:job.workUnitId,job:JSON.stringify(job)};
+    sql.exec('INSERT INTO floor_batches (id,order_id,job,created_at) VALUES (?,?,?,?)',row.id,source.id,row.job,now);
+    rows.push(row);
+  }
+  if(!row)reject(404,'找不到這張訂單的批次。');
+  const job=JSON.parse(row.job);
+  if(dispatch&&command.batchQuantity!==job.quantity)reject(409,'原派工件數不同，請重新讀取批次。');
+  if(dispatch&&((job.window?.from??null)!==(command.windowFrom?Date.parse(command.windowFrom):null)||
+    (job.window?.to??null)!==(command.windowTo?Date.parse(command.windowTo):null))){
+    reject(409,'原派工時段不同，請重新讀取批次。');
+  }
+  if(!prior&&(source.productId!==job.productId||source.pickingId!==job.source.pickingId||source.planned!==job.orderQuantity)){
+    reject(409,'原訂單料件、數量或領料單已變更，請先人工核對。');
+  }
+  const ledger=openLedger(existingEvents,event=>{
+    sql.exec('INSERT INTO floor_events (batch_id,sequence,body) VALUES (?,?,?)',row.id,existingEvents.length+1,JSON.stringify(event));
+  },job);
+  const receipt=ledger.accept(command,now,actorRole);
+  const saved=ledger.state();
+  if(!receipt.duplicate&&saved.handoff&&saved.timing.state==='complete'&&saved.timing.activeMs>0&&
+    saved.quantity===job.quantity&&saved.reworkReport?.registered===0&&!saved.events.some(event=>event.type==='short_close')){
+    sql.exec('INSERT INTO floor_samples (batch_id,product_id,station_id,ms_per_unit,submitted_at) VALUES (?,?,?,?,?)',
+      row.id,job.productId,job.stationId,saved.timing.activeMs/job.quantity,now);
+  }
+  const batches=read();
+  const totals=projectTotals(batches);
+  sql.exec('INSERT INTO floor_totals (order_id,body) VALUES (?,?) ON CONFLICT(order_id) DO UPDATE SET body=excluded.body',
+    source.id,JSON.stringify(totals));
+  return {...receipt,batches,totals,pauseReasons};
+}
+
+export async function workstationStorage(request,storage) {
+  try {
+    const payload=await request.json();
+    if(!workstationRoles.includes(payload.actorRole))reject(403,'目前角色不可使用生產回報。');
+    return Response.json(storage.transactionSync(()=>atomicWorkstation(storage.sql,payload,Date.now())));
+  } catch (error) {
+    return Response.json({error:error.status?error.message:'生產回報服務暫未確認。請重新讀取或續接原操作。'},
+      {status:error.status||500});
+  }
+}

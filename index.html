@@ -2136,6 +2136,7 @@ html[data-theme="warm"] #themePanel{
 
 <script src="./erp-action-receipts.js"></script>
 <script src="./erp-purchase-ledger.js"></script>
+<script src="./erp-workstation.js"></script>
 <style>
 .pl-chart-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.pl-chart{min-width:0}.pl-chart ol{list-style:none;padding:0;margin:0}.pl-chart li{margin:14px 0}.pl-chart li>div:first-child{display:flex;justify-content:space-between;gap:12px;overflow-wrap:anywhere}.pl-chart li b{flex-shrink:0}.pl-bar-track{height:10px;background:var(--bg3);border-radius:6px;overflow:hidden;margin-top:6px}.pl-bar-track span{display:block;height:100%;background:var(--accent,var(--cyan));border-radius:6px}.pl-source-tools{padding:10px 0}.pl-source-tools summary{cursor:pointer;min-height:44px;line-height:44px}.pl-pending-list .btn{min-height:44px}@media(max-width:700px){.pl-chart-grid{grid-template-columns:1fr}}
 .dash-kpi-grid:has(>.pl-overview-kpi){grid-template-columns:repeat(4,minmax(0,1fr))}@media(max-width:700px){.dash-kpi-grid:has(>.pl-overview-kpi){grid-template-columns:repeat(2,minmax(0,1fr))}}
@@ -8059,6 +8060,7 @@ function isFresh(key,ttl=120000){return !!window['_'+key+'Loaded']&&Date.now()-(
 function resetRoleSessionRefreshState(){
   invalidateBackgroundDataRefresh();
   productionQueue=null;
+  window.erpWorkstation?.reset();
   if(_refreshTimer){clearTimeout(_refreshTimer);_refreshTimer=null;}
   _refreshing=false;
   window._backgroundRefreshing=false;
@@ -13510,8 +13512,9 @@ const PROGRESS_DUE_BUCKETS=[
 ];
 
 function setProgressCenterView(view){
-  if(!['orders','supply','legacy','productionQueue'].includes(view))return;
+  if(!['orders','supply','legacy','productionQueue','workstation'].includes(view))return;
   if(view==='productionQueue'&&!canViewProductionQueue())return;
+  if(view==='workstation'&&!window.erpWorkstation?.allowed())return;
   if(view==='supply')supplyOrderContext='';
   progressCenterView=view;
   if(view==='legacy'&&(!scheduleIsCurrentSession()||!scheduleReadAt)){
@@ -13637,9 +13640,14 @@ function renderProgressOrderCharts(summary){
 function renderProgressCenter(){
   const tabs=[['orders','📋 訂單進度'],['supply','🔗 供應鏈追蹤'],['legacy','📅 生產排程']];
   if(canViewProductionQueue())tabs.push(['productionQueue','待安排生產']);
+  if(window.erpWorkstation?.allowed())tabs.push(['workstation','現場生產']);
   const nav=`<div style="display:flex;gap:6px;flex-wrap:wrap;margin:0 0 16px" role="tablist" aria-label="進度中心檢視">${tabs.map(([key,label])=>`<button type="button" class="btn ${progressCenterView===key?'btn-blue':'btn-ghost'} btn-sm" role="tab" aria-selected="${progressCenterView===key}" onclick="setProgressCenterView('${key}')">${label}</button>`).join('')}</div>`;
   const intro=`<div class="info-warn" style="margin-bottom:14px;background:rgba(45,212,191,.07);border-color:rgba(45,212,191,.22);color:var(--text)"><b>進度中心</b>：訂單狀態來自現有訂單；外包流轉與庫存出入是不同紀錄，不能用「加工完成」取代品檢或入庫。</div>`;
   if(progressCenterView==='productionQueue'&&canViewProductionQueue())return intro+nav+renderProductionQueue();
+  if(progressCenterView==='workstation'&&window.erpWorkstation?.allowed()){
+    requestAnimationFrame(()=>{if(CURRENT_TAB==='schedule'&&progressCenterView==='workstation')window.erpWorkstation.initial();});
+    return nav+'<section id="erp-workstation" aria-label="現場生產回報"></section>';
+  }
   if(progressCenterView==='legacy')return nav+renderSchedule();
   if(progressCenterView==='supply')return intro+nav+renderSupplyChainFoundation();
   return intro+nav+renderProgressOrders();

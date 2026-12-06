@@ -1,5 +1,12 @@
 # LEMATEC ERP Codex Handoff
 
+## Formal production reporting
+
+- Progress Center → 現場生產 uses formal assembly orders, exact Notion order and product IDs, and the ERP operational roles already responsible for production. The board distinguishes the Notion order status from the physical assembly events and does not expose customer or pricing fields.
+- Dispatch and operator actions re-read the exact order and Supabase picking proof. A production-specific SQLite object ID under the existing Worker binding keeps event records, batch quantities, receipts and samples independent of the schedule guard and stock transactions. Pilot sessions and samples are never migrated. A retained event receipt is replayed with the same request ID.
+- Valid handed-off batches build a 180-day, same-item and same-station timing baseline. A calendar ETA requires five valid samples plus a confirmed batch work window entered at dispatch. Pauses, uncertain timing and exhausted windows leave the date unset. Handoff links to the existing ERP order status action for warehouse/production and to the existing QC flow afterwards.
+- Roll back the Worker and Pages version together if needed. Existing event records remain available for a subsequent compatible deployment. Release acceptance uses isolated SQLite business actions and an authenticated read-only production order/picking readback.
+
 ## English customer video copy 2026-11-03
 
 - User clarified this is an ERP fix: 影音專區「複製給客戶」 must copy English intro/follow-up rather than Traditional Chinese. Change the shared copyVideoLibraryItem share branch used by both preview and list cards. Keep original video title/URL verbatim, link-only mode unchanged, and internal UI language unchanged. No message is sent to any customer. SW83.

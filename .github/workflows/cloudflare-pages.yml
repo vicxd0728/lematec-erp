@@ -56,6 +56,7 @@ jobs:
           cp index.html _publish/index.html
           cp erp-action-receipts.js _publish/erp-action-receipts.js
           cp erp-purchase-ledger.js _publish/erp-purchase-ledger.js
+          cp erp-workstation.js _publish/erp-workstation.js
           cp erp-themes.css _publish/erp-themes.css
           python - <<'PY'
           import os
@@ -68,6 +69,7 @@ jobs:
               raise SystemExit('ERP version marker missing or duplicated')
           version = f"V.{os.environ['ERP_PAGES_RUN_NUMBER']}"
           source = source.replace('src="./erp-purchase-ledger.js"', f'src="./erp-purchase-ledger.js?build={version}"')
+          source = source.replace('src="./erp-workstation.js"', f'src="./erp-workstation.js?build={version}"')
           path.write_text(source.replace(marker, f'<span class="topbar-version" data-erp-version>{version}</span>'), encoding='utf-8', newline='\n')
           print(f'ERP Pages version: {version}')
           PY

@@ -37,6 +37,34 @@ def main():
         else:
             raise RuntimeError("Anonymous protected read was unexpectedly accepted")
         print("Anonymous protected Worker read denied: PASS")
+        workstation = "https://green-wave-c22f.vic-e93.workers.dev/api/workstation/"
+        for role, expected in ((None, 401), ("viewer", 403)):
+            denied = {"User-Agent": user_agent}
+            if role:
+                denied.update({"Authorization": f"Bearer {token}", "X-ERP-Role": role})
+            try:
+                urlopen(Request(workstation + "orders", headers=denied), timeout=30).close()
+            except HTTPError as error:
+                if error.code != expected:
+                    raise RuntimeError(f"Workstation read access expected {expected}, got {error.code}") from None
+            else:
+                raise RuntimeError("An unauthorized workstation read was unexpectedly accepted")
+        floor_headers = {
+            "Authorization": f"Bearer {token}", "User-Agent": user_agent, "X-ERP-Role": "manager",
+        }
+        with urlopen(Request(workstation + "orders", headers=floor_headers), timeout=60) as response:
+            floor = json.load(response)
+        rows = floor.get("orders")
+        if floor.get("source") != "notion" or not isinstance(rows, list):
+            raise RuntimeError("Workstation did not read the formal ERP order source")
+        linked = next((row for row in rows if row.get("productId")), None)
+        if linked:
+            with urlopen(Request(workstation + "order?" + urlencode({"id": linked["id"]}),
+                                 headers=floor_headers), timeout=30) as response:
+                scope = json.load(response)
+            if scope.get("source", {}).get("id") != linked["id"] or not isinstance(scope.get("batches"), list):
+                raise RuntimeError("Workstation did not read back the selected exact order")
+        print(f"Workstation formal read: {len(rows)} orders, exact order detail {'PASS' if linked else 'unavailable (no linked candidate)'}, unauthorized reads denied")
         # Nonexistent exact-match references prove filtering without creating test data.
         for path in ('/api/picking/list?order_id=00000000-0000-4000-8000-000000000000',
                      '/api/stock-log/list?mode=all&ref_no=ERP_READONLY_ABSENT_20260907'):

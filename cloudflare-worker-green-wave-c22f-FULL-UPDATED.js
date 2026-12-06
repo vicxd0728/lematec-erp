@@ -1,3 +1,5 @@
+import {workstationStorage,workstationRoles,workstationId} from './erp-workstation-core.mjs';
+
 export default {
   async fetch(request, env) {
     const cors = {
@@ -10,6 +12,7 @@ export default {
     const url = new URL(request.url);
     const roleDenied = await enforceErpRouteRole(request, env, cors, url.pathname, request.method);
     if (roleDenied) return roleDenied;
+    if(url.pathname.startsWith('/api/workstation/'))return erpWorkstation(request,env,cors,url);
     if(url.pathname.startsWith('/api/purchase-ledger/'))return erpPurchaseLedger(request,env,cors,url);
     if(url.pathname==='/api/orders/stock-audit'&&request.method==='GET')return erpOrderStockAction(request,env,cors);
     if(url.pathname==='/api/orders/stock-action'&&request.method==='POST')return erpOrderStockAction(request,env,cors);
@@ -544,6 +547,7 @@ export class ProductionScheduleGuard {
   }
 
   async fetch(request) {
+    if(new URL(request.url).pathname==='/workstation')return workstationStorage(request,this.storage);
     if (this.writing) {
       return scheduleWriteError(409, 'schedule_busy', '另一筆排程修改正在儲存。請等候後重新核對。');
     }
@@ -600,6 +604,114 @@ const BOARD_DB = {
   leave: '897e8784-4c2d-452c-a045-c568e175e6d5',
   schedule: 'c66f324d-59c6-4276-bdc5-b0ec915c9c20',
 };
+
+function workstationCandidate(page) {
+  const p=page?.properties||{};
+  const title=entries=>(entries||[]).map(item=>item.plain_text||item.text?.content||'').join('').trim();
+  const number=title(p['訂單號']?.title);
+  const type=propSelect(p,'訂單類型').toLowerCase();
+  const refs=p['成品']?.relation||[];
+  const isAssembly=['sfg','半成品'].includes(type)||(!type&&number.startsWith('SFG-'));
+  if(page?.object!=='page'||page.archived||page.in_trash||!workstationId.test(page.id||'')||
+    canonicalNotionId(page.parent?.database_id)!==canonicalNotionId(BOARD_DB.orders)||!isAssembly)return null;
+  return {id:page.id.toLowerCase(),number,erpStatus:propSelect(p,'狀態'),due:propDate(p,'交期'),
+    planned:p['訂購數量']?.number,productId:refs.length===1&&!p['成品']?.has_more&&workstationId.test(refs[0]?.id||'')?refs[0].id:null,
+    sku:title(p['料件編號']?.rich_text)};
+}
+
+async function workstationOrderPages(token) {
+  const rows=[],seen=new Set();
+  let cursor;
+  do {
+    const response=await fetch('https://api.notion.com/v1/databases/'+BOARD_DB.orders+'/query',{
+      method:'POST',headers:{Authorization:'Bearer '+token,'Notion-Version':'2022-06-28','Content-Type':'application/json'},
+      body:JSON.stringify({page_size:100,...(cursor?{start_cursor:cursor}:{}),
+        filter:{or:['待排程','生產中','待檢驗','品檢異常'].map(equals=>({property:'狀態',select:{equals}}))}}),
+      signal:AbortSignal.timeout(8000),
+    });
+    const data=await response.json();
+    if(!response.ok||!Array.isArray(data.results))throw Error('無法讀取原訂單');
+    rows.push(...data.results.map(workstationCandidate).filter(Boolean));
+    if(!data.has_more)break;
+    cursor=data.next_cursor;
+    if(!cursor||seen.has(cursor))throw Error('原訂單讀取未完成');
+    seen.add(cursor);
+  }while(true);
+  return rows.sort((a,b)=>(a.due||'9999').localeCompare(b.due||'9999')||a.number.localeCompare(b.number));
+}
+
+async function workstationSource(env,organizationId,order) {
+  const source={...order,organizationId,pickingId:null,pickingNumber:'',writable:false};
+  if(!order.productId||!Number.isSafeInteger(order.planned)||order.planned<=0) {
+    return {...source,block:'原訂單數量或單一料件關聯待核對。'};
+  }
+  const org=encodeURIComponent(organizationId);
+  const [materials,picks]=await Promise.all([
+    supabaseFetch(env,`/rest/v1/materials?organization_id=eq.${org}&notion_page_id=eq.${encodeURIComponent(order.productId)}&archived_at=is.null&select=id,sku&limit=2`),
+    supabaseFetch(env,`/rest/v1/pick_lists?organization_id=eq.${org}&source_order_notion_page_id=eq.${order.id}&archived_at=is.null&select=id,status,pick_number,production_quantity&limit=100`),
+  ]);
+  if(!Array.isArray(materials)||!Array.isArray(picks))throw Error('正式來源格式異常');
+  if(materials.length!==1||!cleanText(materials[0].sku))return {...source,block:'找不到唯一的正式物料，請核對料件主檔。'};
+  source.sku=materials[0].sku;
+  const active=picks.filter(pick=>!['取消','已取消','已沖銷','已退料','作廢','封存'].includes(pick.status));
+  if(picks.length>=100||active.length>1)return {...source,block:'有效領料單不唯一，請由倉管核對原領料。'};
+  const pick=active[0];
+  if(!pick)return {...source,block:'尚未找到此訂單的正式領料單。'};
+  source.pickingId=pick.id;
+  source.pickingNumber=pick.pick_number;
+  if(!workstationId.test(pick.id||'')||!['已領料','已確認扣料'].includes(pick.status)||Number(pick.production_quantity)!==order.planned) {
+    return {...source,block:'領料尚未完成或生產數量不一致，請由倉管核對。'};
+  }
+  const items=await supabaseAll(env,`/rest/v1/pick_items?organization_id=eq.${org}&pick_list_id=eq.${pick.id}&select=required_quantity,picked_quantity`);
+  if(!items.length||items.some(row=>!(Number(row.required_quantity)>0)||Number(row.required_quantity)!==Number(row.picked_quantity))) {
+    return {...source,block:'領料明細尚未全數確認，請由倉管核對。'};
+  }
+  if(!['待排程','生產中'].includes(order.erpStatus))return {...source,block:'原訂單已離開生產階段，僅供查閱。'};
+  return {...source,writable:true,block:''};
+}
+
+async function erpWorkstation(request,env,cors,url) {
+  const reply=(body,status=200)=>Response.json(body,{status,headers:{...cors,'Cache-Control':'no-store'}});
+  if(!(await erpClientAuthorized(request)))return unauthorizedErpClient(cors);
+  const actorRole=cleanText(request.headers.get('X-ERP-Role')).toLowerCase();
+  if(!workstationRoles.includes(actorRole))return reply({error:'目前 ERP 角色不可使用現場生產回報。'},403);
+  const list=request.method==='GET'&&url.pathname==='/api/workstation/orders';
+  const read=request.method==='GET'&&url.pathname==='/api/workstation/order';
+  const write=request.method==='POST'&&url.pathname==='/api/workstation/events';
+  if(!list&&!read&&!write)return reply({error:'找不到生產回報操作。'},404);
+  let command;
+  if(write){
+    if(!/^application\/json(?:;|$)/i.test(request.headers.get('Content-Type')||''))return reply({error:'操作格式不符。'},415);
+    if(Number(request.headers.get('Content-Length'))>8192)return reply({error:'操作內容過長。'},413);
+    const raw=await request.text();
+    if(raw.length>8192)return reply({error:'操作內容過長。'},413);
+    try{command=JSON.parse(raw);}catch{return reply({error:'操作格式不符。'},400);}
+  }
+  const id=cleanText(write?command?.orderId:url.searchParams.get('id')).toLowerCase();
+  if(!list&&!workstationId.test(id))return reply({error:'缺少有效的原訂單 ID。'},400);
+  try{
+    const {organization}=await getSupabaseInventoryContext(env);
+    const stub=env.PRODUCTION_SCHEDULE_GUARD.get(env.PRODUCTION_SCHEDULE_GUARD.idFromName('erp-workstation:v1:'+organization.id));
+    const store=async payload=>{
+      const response=await stub.fetch('https://erp-internal/workstation',{method:'POST',body:JSON.stringify({...payload,actorRole})});
+      return {data:await response.json(),status:response.status};
+    };
+    if(list){
+      const orders=await workstationOrderPages(erpBearerToken(request));
+      const {data,status}=await store({kind:'list',ids:orders.map(order=>order.id)});
+      if(status!==200)return reply(data,status);
+      return reply({source:'notion',readAt:new Date().toISOString(),orders:orders.map(order=>({...order,progress:data.totals[order.id]||null}))});
+    }
+    const page=await corderRecoveryNotion(erpBearerToken(request),id);
+    const order=workstationCandidate(page);
+    if(!order||order.id!==id)return reply({error:'找不到相符的 ERP 組立訂單。'},404);
+    const source=await workstationSource(env,organization.id,order);
+    const {data,status}=await store({kind:read?'read':'event',source,command});
+    return reply(status===200?{...data,source}:data,status);
+  }catch{
+    return reply({error:'暫時無法確認原訂單或領料。請重新讀取，已送出操作請續接原回執。'},503);
+  }
+}
 
 async function erpBoardSummary(request, env, cors) {
   try {

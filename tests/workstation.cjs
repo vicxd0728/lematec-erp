@@ -1,0 +1,146 @@
+const assert=require('node:assert/strict');
+const {test}=require('node:test');
+const {DatabaseSync}=require('node:sqlite');
+const {randomUUID}=require('node:crypto');
+const {readFileSync}=require('node:fs');
+const path=require('node:path');
+const vm=require('node:vm');
+
+async function fixture(){
+  const {workstationStorage}=await import('../erp-workstation-core.mjs');
+  const db=new DatabaseSync(':memory:');
+  const storage={sql:{exec(query,...args){
+    const statement=db.prepare(query);
+    return query.startsWith('SELECT')?statement.all(...args):statement.run(...args);
+  }},transactionSync(fn){
+    db.exec('BEGIN');
+    try{const result=fn();db.exec('COMMIT');return result;}
+    catch(error){db.exec('ROLLBACK');throw error;}
+  }};
+  const source={id:randomUUID(),organizationId:randomUUID(),sku:'ISOLATED-SKU',productId:randomUUID(),
+    planned:10,pickingId:randomUUID(),writable:true};
+  const now=Date.now()-100000;
+  const command=(type,unit,version,seconds,quantityDelta=0,other={})=>({
+    type,workUnitId:unit,requestId:randomUUID(),expectedVersion:version,quantityDelta,
+    occurredAt:new Date(now+seconds*1000).toISOString(),...other,
+  });
+  async function send(payload,expected=200){
+    const req=new Request('https://internal.invalid/workstation',{method:'POST',body:JSON.stringify({
+      kind:'event',actorRole:'warehouse',source,...payload,
+    })});
+    const response=await workstationStorage(req,storage);
+    const data=await response.json();
+    assert.equal(response.status,expected,JSON.stringify(data));
+    return data;
+  }
+  return {source,command,send,db,now};
+}
+
+test('protects exact source, atomically limits split quantities and replays original dispatch',async()=>{
+  const {source,command,send}=await fixture();
+  const id=randomUUID(),dispatch=command('dispatch',id,0,0,0,{requestId:id,batchQuantity:6});
+  await send({actorRole:'viewer',command:dispatch},403);
+  await send({source:{...source,writable:false,block:'待領料'},command:dispatch},409);
+  assert.equal((await send({kind:'read'})).batches.length,0);
+  const first=await send({command:dispatch});
+  assert.equal(first.batches[0].status,'ready');
+  assert.equal((await send({command:dispatch})).duplicate,true);
+  await send({command:{...dispatch,batchQuantity:7}},409);
+  assert.equal((await send({kind:'read',source:{...source,id:randomUUID()}})).batches.length,0);
+  const other=randomUUID();
+  await send({command:command('dispatch',other,0,10,0,{requestId:other,batchQuantity:5})},409);
+  const start=command('start',id,1,10);
+  await send({source:{...source,pickingId:randomUUID()},command:start},409);
+  await send({command:start});
+  assert.equal((await send({kind:'read'})).batches[0].status,'running');
+});
+
+test('records net and paused time, deduplicates reports and hands off exactly one sample',async()=>{
+  const {source,command,send,db}=await fixture();
+  const id=randomUUID();
+  await send({command:command('dispatch',id,0,0,0,{requestId:id,batchQuantity:10})});
+  await send({command:command('start',id,1,10)});
+  const report=command('report',id,2,20,4);
+  assert.equal((await send({command:report})).totals.quantity,4);
+  assert.equal((await send({command:report})).totals.quantity,4);
+  await send({command:command('pause',id,3,30,0,{pauseReason:'handoff'})});
+  await send({command:command('resume',id,4,50)});
+  await send({command:command('report',id,5,60,7)},400);
+  await send({command:command('report',id,5,60,6)});
+  const finish=(await send({command:command('finish',id,6,70)})).event;
+  const handoff=command('handoff',id,7,80,0,{finishEventId:finish.eventId});
+  const receipt=await send({command:handoff});
+  assert.deepEqual(receipt.totals,{allocated:10,quantity:10,handedOff:10,started:true});
+  assert.equal(receipt.batches[0].timing.activeMs,40000);
+  assert.equal(receipt.batches[0].timing.pausedMs,20000);
+  assert.equal(receipt.batches[0].estimate.sampleCount,1);
+  assert.equal((await send({source:{...source,writable:false},command:handoff})).duplicate,true);
+  assert.equal(db.prepare('SELECT count(*) n FROM floor_samples').get().n,1);
+  const list=await send({kind:'list',ids:[source.id]});
+  assert.equal(list.totals[source.id].handedOff,10);
+  assert.deepEqual((await send({kind:'list',ids:[randomUUID()]})).totals,{});
+});
+
+test('calendar finish needs a confirmed window, enough history and a running batch',async()=>{
+  const {source,command,send,db}=await fixture();
+  const id=randomUUID(),windowFrom=new Date(Date.now()-60000).toISOString(),windowTo=new Date(Date.now()+3600000).toISOString();
+  await send({command:command('dispatch',id,0,0,0,{requestId:id,batchQuantity:10,windowFrom,windowTo})});
+  for(let i=0;i<5;i++){
+    db.prepare('INSERT INTO floor_samples VALUES (?,?,?,?,?)').run(randomUUID(),source.productId,'assembly',60000,Date.now());
+  }
+  const running=await send({command:command('start',id,1,10)});
+  assert.equal(running.batches[0].estimate.workMs,600000);
+  assert.ok(running.batches[0].estimate.finishAt);
+  const pause=await send({command:command('pause',id,2,20,0,{pauseReason:'materials'})});
+  assert.equal(pause.batches[0].estimate.workMs,600000);
+  assert.equal(pause.batches[0].estimate.finishAt,null);
+});
+
+test('worker denies anonymous and disallowed role requests and keeps exact order and picking validation read-only',async()=>{
+  const {workstationId,workstationRoles}=await import('../erp-workstation-core.mjs');
+  const source=readFileSync(path.join(__dirname,'..','cloudflare-worker-green-wave-c22f-FULL-UPDATED.js'),'utf8');
+  const code=source.slice(source.indexOf('function workstationCandidate('),source.indexOf('async function erpBoardSummary('));
+  const orderId=randomUUID(),db=randomUUID(),productId=randomUUID(),pickId=randomUUID(),org=randomUUID();
+  const page={object:'page',id:orderId,parent:{database_id:db},properties:{
+    '訂單號':{title:[{plain_text:'SFG-ISOLATED'}]},'訂單類型':{select:{name:'半成品'}},
+    '狀態':{select:{name:'生產中'}},'訂購數量':{number:10},'成品':{relation:[{id:productId}]},
+  }};
+  let picked=6, stored;
+  const context=vm.createContext({
+    Response, URL, AbortSignal, workstationId,workstationRoles,
+    BOARD_DB:{orders:db},canonicalNotionId:v=>String(v||'').replace(/-/g,'').toLowerCase(),
+    propSelect:(p,key)=>p[key]?.select?.name||'',propDate:()=>'',cleanText:v=>String(v||'').trim(),
+    erpClientAuthorized:async req=>req.headers.has('Authorization'),
+    unauthorizedErpClient:()=>Response.json({error:'auth'},{status:401}),erpBearerToken:()=>'<test>',
+    corderRecoveryNotion:async (_token,id)=>{assert.equal(id,orderId);return page;},
+    getSupabaseInventoryContext:async()=>({organization:{id:org}}),
+    supabaseFetch:async (_env,url,options)=>{
+      assert.equal(options,undefined);
+      if(url.includes('/materials?')){assert.ok(url.includes(productId));return [{id:randomUUID(),sku:'CHECK-SKU'}];}
+      assert.ok(url.includes('source_order_notion_page_id=eq.'+orderId));
+      return [{id:pickId,pick_number:'PK-ISOLATED',status:'已領料',production_quantity:10}];
+    },
+    supabaseAll:async (_env,url)=>{assert.ok(url.includes('pick_list_id=eq.'+pickId));return [{required_quantity:10,picked_quantity:picked}];},
+  });
+  vm.runInContext(code,context);
+  const env={PRODUCTION_SCHEDULE_GUARD:{idFromName:name=>name,get:name=>({fetch:async (_url,options)=>{
+    assert.equal(name,'erp-workstation:v1:'+org);
+    stored=JSON.parse(options.body);
+    return Response.json({batches:[]});
+  }})}};
+  const url=new URL('https://offline.invalid/api/workstation/order?id='+orderId);
+  const read=async (role,auth=true)=>context.erpWorkstation(new Request(url,{headers:{
+    'X-ERP-Role':role,...(auth?{Authorization:'Bearer fake'}:{}),
+  }}),env,{},url);
+  assert.equal((await read('warehouse',false)).status,401);
+  assert.equal((await read('viewer')).status,403);
+  assert.equal(stored,undefined);
+  assert.equal((await read('warehouse')).status,200);
+  assert.equal(stored.source.writable,false);
+  picked=10;
+  assert.equal((await read('purchase')).status,200);
+  assert.equal(stored.source.writable,true);
+  assert.equal(stored.source.pickingId,pickId);
+  page.properties['訂單類型'].select.name='國外';
+  assert.equal((await read('warehouse')).status,404);
+});
