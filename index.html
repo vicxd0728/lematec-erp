@@ -9537,6 +9537,7 @@ function clearOrderSearch(){
 }
 function resetOrderListFilters(){
   Object.assign(getOrderFilters(),{q:'',type:'all',status:'all',date:'0',hide:false,deadline:''});
+  clearOrderOverdueFilter();
   setOrderSearchDraft('');
   clearTimeout(window._orderFilterTimer);
   renderTab('orders');
@@ -9736,6 +9737,7 @@ function dismissActionReceipt(id){
 function switchTab(tab){
   const previousTab=CURRENT_TAB;
   if(tab==='inventory')window._inventorySub='stock';
+  if(previousTab==='orders'&&previousTab!==tab)clearOrderOverdueFilter();
   if(previousTab!==tab)window._pendingTabRefresh='';
   CURRENT_TAB=tab;
   document.querySelectorAll('.tab-btn').forEach((b,i)=>{
@@ -18240,6 +18242,7 @@ function locateDeadlineOrder(id){
   const order=orders.find(o=>o.id===id);if(!order)return showToast('訂單尚未載入，請重新整理','warn');
   const filters=getOrderFilters();
   Object.assign(filters,{q:order.no||order.matCode||order.product||'',type:'all',status:'all',date:'0',hide:false,deadline:''});
+  clearOrderOverdueFilter();
   setOrderSearchDraft(filters.q);window._ORD_SUB='list';renderTab('orders');
 }
 function renderOrders(){
@@ -18286,6 +18289,7 @@ function openShortageSourceOrder(orderId){
   if(!order)return showToast('來源訂單尚未載入，請重新整理','warn');
   const filters=getOrderFilters();
   filters.q=order.no||'';filters.type='all';filters.status='all';filters.date='0';filters.hide=false;filters.deadline='';
+  clearOrderOverdueFilter();
   setOrderSearchDraft(filters.q);window._ORD_SUB='list';
   closeModal();switchTab('orders');
 }
@@ -18473,6 +18477,9 @@ function _renderOrdersList(tabs, soonOrders=[]){
   </table></div></div></div>`;
 }
 let orderOverdueView=null;
+function clearOrderOverdueFilter(){
+  if(orderOverdueView)orderOverdueView.only=false;
+}
 function paintOrderOverdueList(root,state){
   const filter=root.querySelector('[data-overdue-filter]');
   const rows=[...root.querySelectorAll('[data-order-list-row]')];

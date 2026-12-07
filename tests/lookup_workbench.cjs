@@ -2,7 +2,7 @@ const {test}=require('node:test'),assert=require('node:assert/strict'),vm=requir
 const html=fs.readFileSync(path.join(__dirname,'../index.html'),'utf8');
 const cut=(a,b)=>html.slice(html.indexOf(a),html.indexOf(b,html.indexOf(a)));
 function setup(mats=[]){let rendered=0;const c=vm.createContext({window:{},mats,clearTimeout,escapeHtml:s=>String(s).replaceAll('<','&lt;').replaceAll('>','&gt;'),renderTab:()=>rendered++});
- vm.runInContext(cut('function getOrderFilters(','function getCorderSearchDraft(')+cut('function renderOrderProduct(','function _renderOrdersList(')+cut('function getInventoryFilterState(','function _invQuick('),c);
+ vm.runInContext(cut('function getOrderFilters(','function getCorderSearchDraft(')+cut('function renderOrderProduct(','function _renderOrdersList(')+cut('function getInventoryFilterState(','function _invQuick(')+cut('let orderOverdueView=null;','function paintOrderOverdueList('),c);
  return {c,rendered:()=>rendered};}
 test('unresolved relation retains original order product and code, clearly labeled and escaped',()=>{
  const {c}=setup();const out=c.renderOrderProduct({productId:'missing',product:'<sample>',matCode:'Y-123'});
@@ -14,7 +14,9 @@ test('resolved master remains preferred; no name or code is invented for a blank
 });
 test('reset clears all independent order filters and draft, preserves sort outside filter state',()=>{
  const {c,rendered}=setup();Object.assign(c.getOrderFilters(),{q:'a',type:'sfg',status:'已完成',date:'7d',hide:true,deadline:'overdue'});c.setOrderSearchDraft('unsent');
+ vm.runInContext('orderOverdueView={only:true}',c);
  c.resetOrderListFilters();assert.equal(c.getOrderSearchDraft(),'');assert.equal(c.getOrderFilters().date,'0');assert.equal(c.getOrderFilters().type,'all');
+ assert.equal(vm.runInContext('orderOverdueView.only',c),false);
  assert.equal(c.getOrderFilters().status,'all');assert.equal(c.getOrderFilters().hide,false);assert.equal(c.getOrderFilters().deadline,'');assert.equal(rendered(),1);
 });
 test('clear range preserves SKU/type/selection context and never calls any inventory write',()=>{

@@ -8,6 +8,7 @@ function setup(){
   showToast:()=>{},renderTab:()=>{},escapeHtml:v=>String(v??'').replace(/</g,'&lt;').replace(/"/g,'&quot;'),
   isFresh:()=>true,orderCustomerLabel:o=>o.customer||'—',getOrderFilters:()=>ctx.filters,setOrderSearchDraft:q=>ctx.draft=q,filters:{}});
  vm.runInContext(html.slice(html.indexOf('function orderDeadlineDays('),html.indexOf('function renderOrders(')),ctx);
+ vm.runInContext(html.slice(html.indexOf('let orderOverdueView=null;'),html.indexOf('function paintOrderOverdueList(')),ctx);
  vm.runInContext(html.slice(html.indexOf('function _renderDeadlineTab('),html.indexOf('function _renderOrderCalendar(')),ctx);
  return {ctx,input,storage};
 }
@@ -35,5 +36,7 @@ test('scope counts share the queue and actual order state replaces ephemeral bus
 });
 test('locating an order clears conflicting filters and preserves business data',()=>{
  const {ctx}=setup();ctx.orders=[{id:'a',no:'ORD-X',status:'生產中'}];Object.assign(ctx.filters,{type:'domestic',status:'取消',date:'7d',hide:true,deadline:'overdue'});
+ vm.runInContext('orderOverdueView={only:true}',ctx);
  const before=JSON.stringify(ctx.orders);ctx.locateDeadlineOrder('a');assert.equal(ctx.draft,'ORD-X');assert.equal(ctx.filters.status,'all');assert.equal(ctx.filters.date,'0');assert.equal(ctx.filters.hide,false);assert.equal(ctx.filters.deadline,'');assert.equal(ctx.window._ORD_SUB,'list');assert.equal(JSON.stringify(ctx.orders),before);
+ assert.equal(vm.runInContext('orderOverdueView.only',ctx),false);
 });
