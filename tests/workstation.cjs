@@ -386,7 +386,7 @@ test('approved SKU frequency caps the random draw separately from the overall sh
 });
 
 test('worker denies anonymous and disallowed role requests and keeps exact order and picking validation read-only',async()=>{
-  const {workstationId,workstationRoles,floorActions}=await import('../erp-workstation-core.mjs');
+  const {workstationId,workstationRoles,floorActions,orderWorkActions}=await import('../erp-workstation-core.mjs');
   const source=readFileSync(path.join(__dirname,'..','cloudflare-worker-green-wave-c22f-FULL-UPDATED.js'),'utf8');
   const code=source.slice(source.indexOf('const workstationFloorStatus='),source.indexOf('async function erpBoardSummary('));
   const orderId=randomUUID(),db=randomUUID(),productId=randomUUID(),pickId=randomUUID(),org=randomUUID();
@@ -396,7 +396,7 @@ test('worker denies anonymous and disallowed role requests and keeps exact order
   }};
   let picked=6, stored, allowFloor=false, sourceReads=0, materialReads=0;
   const context=vm.createContext({
-    Response, URL, AbortSignal, workstationId,workstationRoles,floorActions,crypto,TextEncoder,Uint8Array,
+    Response, URL, AbortSignal, workstationId,workstationRoles,floorActions,orderWorkActions,crypto,TextEncoder,Uint8Array,
     BOARD_DB:{orders:db},canonicalNotionId:v=>String(v||'').replace(/-/g,'').toLowerCase(),
     propSelect:(p,key)=>p[key]?.select?.name||'',propDate:()=>'',cleanText:v=>String(v||'').trim(),
     erpClientAuthorized:async req=>req.headers.has('Authorization'),
@@ -529,4 +529,84 @@ test('worker denies anonymous and disallowed role requests and keeps exact order
   page.properties['訂單類型'].select.name='';
   page.properties['訂單號'].title[0].plain_text='LEGACY-SHOPEE';
   assert.deepEqual((await (await floorFetch(floorOrders)).json()).orders,[]);
+});
+
+test('workstation schedules before issue, rejects competing demand and keeps one plan through retry or change',async t=>{
+  const now=Date.parse('2026-12-07T10:00:00+08:00');
+  t.mock.method(Date,'now',()=>now);
+  const {source,send,run,db}=await fixture();
+  const material=randomUUID();
+  const planning={items:[{id:material,sku:'LIMITED',need:60000,stock:100000}],releasedClaims:[]};
+  const first={...source,kind:'domestic',erpStatus:'待排程',writable:false,planning};
+  const second={...first,id:randomUUID()};
+  const plan=(extra={})=>({type:'plan-order',requestId:randomUUID(),expectedVersion:0,
+    startAt:'2026-12-08T09:30:00+08:00',issueBy:'2026-12-08T09:00:00+08:00',...extra});
+  const submit=(source,command,actorRole='production')=>({kind:'order-work-event',source,actorRole,command});
+  await send(submit(first,plan(),'warehouse'),403);
+  await send(submit(first,plan({issueBy:'2026-12-09T09:00:00+08:00'})),400);
+  const a=plan(),b=plan();
+  const results=await Promise.all([run(submit(first,a)),run(submit(second,b))]);
+  assert.deepEqual(results.map(r=>r.status).sort(),[200,409]);
+  const [saved,rejected,receipt]=results[0].status===200?[first,second,a]:[second,first,b];
+  assert.equal((await send(submit(saved,receipt))).duplicate,true);
+  await send(submit(saved,{...receipt,issueBy:'2026-12-08T08:00:00+08:00'}),409);
+  const shift=plan({expectedVersion:1,issueBy:'2026-12-08T08:30:00+08:00'});
+  const updated=await send(submit(saved,shift));
+  assert.equal(updated.orderWork.version,2);
+  assert.equal(updated.orderWork.plan.issueBy,'2026-12-08T00:30:00.000Z');
+  assert.equal(db.prepare('SELECT count(*) n FROM floor_order_work').get().n,1);
+  const board=await send({kind:'list',ids:[saved.id,rejected.id],includeOrderWork:true});
+  assert.equal(board.orderWork[saved.id].plan.issueBy,updated.orderWork.plan.issueBy);
+  assert.equal(board.orderWork[rejected.id],undefined);
+  const staleProof={...rejected,planning:{...planning,releasedClaims:[[saved.id,1]]}};
+  await send(submit(staleProof,plan()),409);
+  const proven={...rejected,planning:{...planning,releasedClaims:[[saved.id,2]]}};
+  assert.ok((await send(submit(proven,plan()))).orderWork.plan);
+  const cancel={type:'clear-order-plan',requestId:randomUUID(),expectedVersion:2};
+  assert.equal((await send(submit(saved,cancel))).orderWork.plan,null);
+  assert.equal((await send(submit(saved,cancel))).duplicate,true);
+  assert.equal(db.prepare('SELECT count(*) n FROM floor_batches').get().n,0);
+});
+
+test('customer progress is order-level, prevents double entry when assembly is linked and guards new unissued orders',async ()=>{
+  const {source,send,db}=await fixture();
+  const customer={...source,kind:'overseas',erpStatus:'生產中',writable:false};
+  const submit=(original,command)=>send({kind:'order-work-event',source:original,command,actorRole:'production'});
+  const report={type:'record-order-progress',requestId:randomUUID(),expectedVersion:0,completedQuantity:4,workNote:'整備完成'};
+  for(const original of [{...customer,linkedAssembly:[{id:randomUUID()}]},{...customer,erpStatus:'待排程'},
+    {...customer,kind:'assembly'},{...customer,erpStatus:'待出貨'}]){
+    await send({kind:'order-work-event',source:original,command:report,actorRole:'production'},409);
+  }
+  assert.equal((await submit(customer,report)).orderWork.progress.quantity,4);
+  assert.equal((await submit(customer,report)).duplicate,true);
+  await send({kind:'order-work-event',source:customer,actorRole:'production',
+    command:{...report,requestId:randomUUID(),expectedVersion:1,completedQuantity:11}},400);
+  await send({kind:'order-work-event',source:customer,actorRole:'production',
+    command:{...report,requestId:randomUUID(),expectedVersion:1,completedQuantity:2,workNote:''}},400);
+  assert.equal((await submit(customer,{...report,requestId:randomUUID(),expectedVersion:1,completedQuantity:2})).orderWork.progress.quantity,2);
+  assert.equal(db.prepare('SELECT count(*) n FROM floor_events').get().n,0);
+});
+
+test('shared ERP work and standalone order progress retain one reporting owner',async t=>{
+  const now=Date.parse('2026-12-07T10:00:00+08:00');
+  t.mock.method(Date,'now',()=>now);
+  const {source,send}=await fixture();
+  const order={...source,erpStatus:'生產中',kind:'domestic',customerProduction:true};
+  const standalone={...order,customerProduction:false};
+  const entry=()=>({type:'record-order-progress',requestId:randomUUID(),expectedVersion:0,completedQuantity:3});
+  const target=()=>({type:'daily-plan',requestId:randomUUID(),workUnitId:randomUUID(),day:'2026-12-07',
+    target:5,materialsReady:true,planVersion:0});
+  await send({kind:'event',erpPlanning:true,source:order,command:target(),actorRole:'production'});
+  await send({kind:'order-work-event',includeOrderWork:true,source:standalone,command:entry(),actorRole:'production'},409);
+  assert.equal((await send({kind:'read',includeOrderWork:true,source:standalone})).nativeCustomerWork,true);
+  const another={...order,id:randomUUID()};
+  await send({kind:'order-work-event',includeOrderWork:true,source:{...another,customerProduction:false},command:entry(),actorRole:'production'});
+  await send({kind:'event',erpPlanning:true,source:another,command:target(),actorRole:'production'},409);
+  const third={...order,id:randomUUID()};
+  const child={...source,kind:'assembly',erpStatus:'生產中',id:randomUUID(),number:'SFG-BOUND'};
+  await send({kind:'event',erpPlanning:true,source:third,linkedOrder:child,actorRole:'production',
+    command:{type:'link-assembly',requestId:randomUUID(),workUnitId:randomUUID(),assemblyId:child.id}});
+  const linked=await send({kind:'read',includeOrderWork:true,source:{...third,customerProduction:false}});
+  assert.equal(linked.linkedAssembly.id,child.id);
+  await send({kind:'order-work-event',includeOrderWork:true,source:{...third,customerProduction:false},command:entry(),actorRole:'production'},409);
 });

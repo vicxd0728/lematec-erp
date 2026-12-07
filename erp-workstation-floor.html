@@ -150,6 +150,9 @@ summary { cursor: pointer; min-height: 48px; padding: 12px 0; font-weight: 700; 
 .ws-row .btn-green:not(:disabled):hover { background: #f3dacc; }
 
 .ws-identity { background: var(--surface); border: 1px solid var(--line); border-inline-start: 4px solid var(--accent); border-radius: var(--radius); padding: 13px 15px; margin: 10px 0; display: grid; gap: 4px; }
+.ws-work-plan { display: grid; gap: 7px; }
+.ws-work-plan a { justify-self: start; }
+.ws-work-plan form { margin: 0; }
 .ws-identity-meta { display: flex; gap: 4px 16px; flex-wrap: wrap; }
 .ws-batch { display: grid; gap: 10px; }
 .ws-batch-head { display: grid; gap: 7px; }
@@ -252,7 +255,7 @@ summary { cursor: pointer; min-height: 48px; padding: 12px 0; font-weight: 700; 
 <script defer src="/erp-workstation.js"></script>
 </head>
 <body>
-<header><div class="header"><div class="brand"><strong>LEMATEC · 生管工作站</strong><span class="version" data-floor-version>V.1</span></div>
+<header><div class="header"><div class="brand"><strong>LEMATEC · 生管工作站</strong><span class="version" data-floor-version>V.2</span></div>
   <div class="session"><span id="floor-person" hidden></span><button id="floor-logout" type="button" hidden>登出工作站</button></div></div></header>
 <main>
   <section id="floor-signin" class="card">

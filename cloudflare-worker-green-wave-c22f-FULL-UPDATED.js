@@ -1,4 +1,4 @@
-import {workstationStorage,workstationRoles,workstationId,floorActions} from './erp-workstation-core.mjs';
+import {workstationStorage,workstationRoles,workstationId,floorActions,orderWorkActions} from './erp-workstation-core.mjs';
 
 export default {
   async scheduled(_controller,env){
@@ -670,6 +670,12 @@ async function runWorkstationQcSchedule(env){
   await store({kind:'qc-draw',orders});
 }
 
+const workstationActivePick=pick=>!['取消','已取消','已沖銷','已退料','作廢','封存'].includes(pick.status);
+const workstationIssuedPick=(pick,planned)=>workstationId.test(pick.id||'')&&
+  ['已領料','已確認扣料'].includes(pick.status)&&Number(pick.production_quantity)===planned;
+const workstationIssuedItems=items=>items.length>0&&items.every(row=>Number(row.required_quantity)>0&&
+  Number(row.required_quantity)===Number(row.picked_quantity));
+
 async function workstationSource(env,organizationId,order) {
   const source={...order,organizationId,pickingId:null,pickingNumber:'',writable:false};
   if(!workstationFloorStatus(order.erpStatus))return {...source,block:'原訂單已離開生產階段，僅供查閱。'};
@@ -684,20 +690,126 @@ async function workstationSource(env,organizationId,order) {
   if(!Array.isArray(materials)||!Array.isArray(picks))throw Error('正式來源格式異常');
   if(materials.length!==1||!cleanText(materials[0].sku))return {...source,block:'找不到唯一的正式物料，請核對料件主檔。'};
   source.sku=materials[0].sku;
-  const active=picks.filter(pick=>!['取消','已取消','已沖銷','已退料','作廢','封存'].includes(pick.status));
+  const active=picks.filter(workstationActivePick);
   if(picks.length>=100||active.length>1)return {...source,block:'有效領料單不唯一，請由倉管核對原領料。'};
   const pick=active[0];
   if(!pick)return {...source,block:'尚未找到此訂單的正式領料單。'};
   source.pickingId=pick.id;
   source.pickingNumber=pick.pick_number;
-  if(!workstationId.test(pick.id||'')||!['已領料','已確認扣料'].includes(pick.status)||Number(pick.production_quantity)!==order.planned) {
+  if(!workstationIssuedPick(pick,order.planned)) {
     return {...source,block:'領料尚未完成或生產數量不一致，請由倉管核對。'};
   }
   const items=await supabaseAll(env,`/rest/v1/pick_items?organization_id=eq.${org}&pick_list_id=eq.${pick.id}&select=required_quantity,picked_quantity`);
-  if(!items.length||items.some(row=>!(Number(row.required_quantity)>0)||Number(row.required_quantity)!==Number(row.picked_quantity))) {
+  if(!workstationIssuedItems(items)) {
     return {...source,block:'領料明細尚未全數確認，請由倉管核對。'};
   }
   return {...source,writable:true,block:''};
+}
+
+async function workstationPlanMaterials(env,context,source){
+  const {organization,warehouse}=context;
+  const org=encodeURIComponent(organization.id);
+  if(!source.productId||!Number.isSafeInteger(source.planned)||source.planned<=0){
+    return {reason:'原訂單缺單一料件關聯或有效數量。'};
+  }
+  const parents=await supabaseAll(env,'/rest/v1/materials?organization_id=eq.'+org+
+    '&notion_page_id=eq.'+source.productId+'&archived_at=is.null&select=id,sku');
+  if(parents.length!==1||!cleanSku(parents[0].sku))return {reason:'正式料件關聯待核對。'};
+  const parent=parents[0];
+  let quantities;
+  if(source.kind==='assembly'){
+    const headers=await supabaseAll(env,'/rest/v1/bom_headers?organization_id=eq.'+org+
+      '&parent_material_id=eq.'+parent.id+'&archived_at=is.null&select=id');
+    if(headers.length!==1)return {reason:'請核對此組立單的有效 BOM。'};
+    const items=await supabaseAll(env,'/rest/v1/bom_items?organization_id=eq.'+org+
+      '&bom_header_id=eq.'+headers[0].id+'&select=component_material_id,quantity');
+    if(!items.length||items.some(row=>row.component_material_id===parent.id))return {reason:'組立單缺有效 BOM 子件。'};
+    quantities=items.map(row=>({material_id:row.component_material_id,quantity:Number(row.quantity)*source.planned}));
+  }else if(cleanSku(parent.sku).startsWith('S-')){
+    try{quantities=await sSalesExpectedItems(env,organization.id,{parent,quantity:source.planned});}
+    catch{return {reason:'S- 訂單的正式 BOM 子件待核對。'};}
+  }else quantities=[{material_id:parent.id,quantity:source.planned}];
+  const needs=new Map();
+  for(const row of quantities){
+    const amount=Math.round(row.quantity*10000);
+    const total=(needs.get(row.material_id)||0)+amount;
+    if(!workstationId.test(row.material_id||'')||!Number.isSafeInteger(total)||amount<=0||
+       Math.abs(row.quantity-amount/10000)>1e-8)return {reason:'BOM 用量或單位待核對。'};
+    needs.set(row.material_id,total);
+  }
+  const ids=[...needs.keys()];
+  const result=[];
+  for(let offset=0;offset<ids.length;offset+=50){
+    const group=ids.slice(offset,offset+50);
+    const filter='&organization_id=eq.'+org;
+    const [materials,balances]=await Promise.all([
+      supabaseAll(env,'/rest/v1/materials?id=in.('+group.join(',')+')'+filter+'&archived_at=is.null&select=id,sku'),
+      supabaseAll(env,'/rest/v1/inventory_balances?material_id=in.('+group.join(',')+')'+filter+
+        '&warehouse_id=eq.'+encodeURIComponent(warehouse.id)+'&select=material_id,quantity'),
+    ]);
+    for(const id of group){
+      const material=materials.find(row=>row.id===id);
+      const rows=balances.filter(row=>row.material_id===id);
+      if(!material||rows.length>1)return {reason:'BOM 料件或正式庫存資料待核對。'};
+      const stock=Math.round(Number(rows[0]?.quantity??0)*10000);
+      if(!Number.isSafeInteger(stock))return {reason:'正式庫存數量待核對。'};
+      result.push({id,sku:material.sku,need:needs.get(id),stock});
+    }
+  }
+  return {items:result};
+}
+
+async function workstationIssuedOrders(env,organizationId,orders){
+  const ready=new Set();
+  const org=encodeURIComponent(organizationId);
+  for(let offset=0;offset<orders.length;offset+=50){
+    const group=orders.slice(offset,offset+50);
+    const picks=await supabaseAll(env,'/rest/v1/pick_lists?organization_id=eq.'+org+
+      '&source_order_notion_page_id=in.('+group.map(order=>order.id).join(',')+
+      ')&archived_at=is.null&select=id,source_order_notion_page_id,status,production_quantity');
+    const qualified=[];
+    for(const order of group){
+      const active=picks.filter(p=>p.source_order_notion_page_id===order.id&&workstationActivePick(p));
+      if(active.length===1&&workstationIssuedPick(active[0],order.planned))qualified.push(active[0]);
+    }
+    if(!qualified.length)continue;
+    const items=await supabaseAll(env,'/rest/v1/pick_items?organization_id=eq.'+org+
+      '&pick_list_id=in.('+qualified.map(p=>p.id).join(',')+')&select=pick_list_id,required_quantity,picked_quantity');
+    for(const pick of qualified){
+      if(workstationIssuedItems(items.filter(item=>item.pick_list_id===pick.id)))ready.add(pick.source_order_notion_page_id);
+    }
+  }
+  return ready;
+}
+
+async function workstationLinkedOrders(token,id){
+  const ids=[id,id.replaceAll('-','')];
+  const output=new Map();
+  let cursor;
+  const seen=new Set();
+  do{
+    const response=await fetch('https://api.notion.com/v1/databases/'+BOARD_DB.orders+'/query',{
+      method:'POST',headers:{Authorization:'Bearer '+token,'Notion-Version':'2022-06-28','Content-Type':'application/json'},
+      body:JSON.stringify({page_size:100,...(cursor?{start_cursor:cursor}:{}),
+        filter:{or:ids.map(value=>({property:'備註',rich_text:{contains:'['+value+']'}}))}}),
+      signal:AbortSignal.timeout(8000),
+    });
+    const data=await response.json();
+    if(!response.ok||!Array.isArray(data.results))throw Error('關聯組立單待核對');
+    for(const page of data.results){
+      const order=workstationCandidate(page);
+      const note=(page.properties?.['備註']?.rich_text||[]).map(part=>part.plain_text||part.text?.content||'').join('');
+      const linked=note.match(/缺料來源訂單：[^\[]*\[([0-9a-fA-F-]{32,36})\]/)?.[1];
+      if(order?.kind==='assembly'&&order.erpStatus!=='取消'&&linked&&canonicalNotionId(linked)===canonicalNotionId(id)){
+        output.set(order.id,order);
+      }
+    }
+    if(!data.has_more)break;
+    cursor=data.next_cursor;
+    if(!cursor||seen.has(cursor))throw Error('關聯組立單讀取未完成');
+    seen.add(cursor);
+  }while(true);
+  return [...output.values()];
 }
 
 async function erpWorkstation(request,env,cors,url) {
@@ -739,11 +851,17 @@ async function erpWorkstation(request,env,cors,url) {
     return reply({error:'無法識別此裝置，請重新開啟啟用連結。'},400);
   }
   const planningCommand=erpPlanning&&['daily-plan','link-assembly'].includes(command?.type);
-  if(write&&floorView&&!planningCommand&&!floorActions.includes(command?.type))return reply({error:'此操作須由主管在 ERP 處理。'},403);
+  const independent=url.searchParams.get('view')==='floor'&&!operatorCode;
+  const orderWork=write&&orderWorkActions.includes(command?.type);
+  if(orderWork&&(!independent||!['production','manager','vic'].includes(actorRole))){
+    return reply({error:'此操作只開放獨立工作站的生管與主管。'},403);
+  }
+  if(write&&floorView&&!orderWork&&!planningCommand&&!floorActions.includes(command?.type))return reply({error:'此操作須由主管在 ERP 處理。'},403);
   const id=cleanText(write?command?.orderId:url.searchParams.get('id')).toLowerCase();
   if((read||write)&&!workstationId.test(id))return reply({error:'缺少有效的原訂單 ID。'},400);
   try{
-    const {organization}=await getSupabaseInventoryContext(env);
+    const context=await getSupabaseInventoryContext(env);
+    const {organization}=context;
     const stub=env.PRODUCTION_SCHEDULE_GUARD.get(env.PRODUCTION_SCHEDULE_GUARD.idFromName('erp-workstation:v1:'+organization.id));
     const hash=async code=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(code))),
       byte=>byte.toString(16).padStart(2,'0')).join('');
@@ -784,11 +902,19 @@ async function erpWorkstation(request,env,cors,url) {
     }
     if(list){
       const orders=await workstationOrderPages(notionToken);
-      const {data,status}=await store({kind:'list',erpPlanning,ids:orders.filter(order=>erpPlanning||order.kind==='assembly').map(order=>order.id)});
+      const {data,status}=await store({kind:'list',erpPlanning,includeOrderWork:independent,
+        ids:orders.filter(order=>independent||erpPlanning||order.kind==='assembly').map(order=>order.id)});
       if(status!==200)return reply(data,status);
+      const planned=independent?orders.filter(order=>data.orderWork?.[order.id]?.plan&&workstationFloorStatus(order.erpStatus)):[];
+      let issued;
+      try{issued=await workstationIssuedOrders(env,organization.id,planned);}
+      catch{issued=null;}
       return reply({source:'notion',readAt:new Date().toISOString(),reportPeriod:data.period,orders:orders.map(order=>({...order,
-        progress:erpPlanning||order.kind==='assembly'?data.totals[order.id]||null:null,reporting:data.reporting?.[order.id]||null,
-        ...(erpPlanning?{daily:data.daily?.[order.id],linkedAssembly:data.links?.[order.id]}:{})}))});
+        progress:erpPlanning||independent||order.kind==='assembly'?data.totals[order.id]||null:null,reporting:data.reporting?.[order.id]||null,
+        ...(erpPlanning?{daily:data.daily?.[order.id],linkedAssembly:data.links?.[order.id]}:{}),
+        ...(independent?{orderWork:data.orderWork?.[order.id]||null,
+          issueState:planned.includes(order)?issued?(issued.has(order.id)?'issued':'pending'):'unknown':null}:{}),
+      }))});
     }
     let page;
     try{page=await corderRecoveryNotion(notionToken,id);}
@@ -802,7 +928,7 @@ async function erpWorkstation(request,env,cors,url) {
     if(read&&!workstationOpenStatuses.includes(order.erpStatus)&&!((customerProduction||order.kind==='assembly')&&url.searchParams.get('history')==='1')){
       return reply({error:'這張訂單已離開現場生產清單，請返回工單列表。'},404);
     }
-    if(order.kind!=='assembly'&&!customerProduction){
+    if(order.kind!=='assembly'&&!customerProduction&&(!independent||(write&&!orderWork))){
       if(write)return reply({error:'這張訂單可追蹤 ERP 進度。開工與報工請使用組立單。'},403);
       return reply({source:{...order,writable:false},batches:[],pauseReasons:{}});
     }
@@ -817,7 +943,35 @@ async function erpWorkstation(request,env,cors,url) {
       writable:workstationFloorStatus(order.erpStatus)&&!!order.productId&&Number.isSafeInteger(order.planned)&&order.planned>0}:
       await workstationSource(env,organization.id,order);
     if(customerProduction&&(!order.productId||!Number.isSafeInteger(order.planned)||order.planned<=0))source.block='請在 ERP 原訂單核對單一料件關聯及有效數量。';
-    const {data,status}=await store({kind:read?'read':'event',source,command,floorView,erpPlanning,linkedOrder});
+    if(independent&&workstationFloorStatus(order.erpStatus)&&(read||orderWork)){
+      if(order.kind!=='assembly'&&(read||command?.type==='record-order-progress')){
+        const links=await workstationLinkedOrders(notionToken,order.id);
+        if(links.length){
+          const linked=await store({kind:'list',ids:links.map(child=>child.id)});
+          if(linked.status!==200)return reply(linked.data,linked.status);
+          source.linkedAssembly=links.map(child=>({...child,progress:linked.data.totals[child.id]||null}));
+        }
+      }
+      let releasedClaims=[];
+      if(command?.type==='plan-order'&&!source.writable){
+        const index=await store({kind:'order-work-index'});
+        if(index.status!==200)return reply(index.data,index.status);
+        if(index.data.planned.length){
+          const active=await workstationOrderPages(notionToken,['待排程','生產中']);
+          const plans=new Map(index.data.planned);
+          const claims=active.filter(item=>plans.has(item.id));
+          const ready=await workstationIssuedOrders(env,organization.id,claims);
+          const activeIds=new Set(claims.map(item=>item.id));
+          releasedClaims=index.data.planned.filter(([id])=>ready.has(id)||!activeIds.has(id));
+        }
+      }
+      if(!source.writable&&(read||command?.type==='plan-order')){
+        try{source.planning={...await workstationPlanMaterials(env,context,source),releasedClaims};}
+        catch{source.planning={reason:'正式庫存暫時無法核對。'};}
+      }
+    }
+    const {data,status}=await store({kind:orderWork?'order-work-event':read?'read':'event',source,command,floorView,erpPlanning,linkedOrder,includeOrderWork:independent});
+    if(source.planning)delete source.planning.releasedClaims;
     if(status===200&&customerProduction)source.writable=data.customerReady===true;
     return reply(status===200?{...data,source}:data,status);
   }catch{

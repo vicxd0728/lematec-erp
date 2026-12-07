@@ -66,6 +66,28 @@ def main():
         ):
             raise RuntimeError("Invalid floor scope for the production role")
         print(f"Production role ERP login and active work scope confirmed: {len(visible_orders)} orders", flush=True)
+        if any("orderWork" not in row or "issueState" not in row for row in visible_orders):
+            raise RuntimeError("Standalone production planning fields missing")
+        sequence = [row for row in visible_orders if row["erpStatus"] in ("待排程", "生產中")]
+        customers = [row for row in sequence if row["kind"] in ("domestic", "overseas")]
+        warehouse_headers = {**floor_headers, "X-ERP-Role": "warehouse"}
+        with urlopen(Request(workstation + "orders?view=floor", headers=warehouse_headers), timeout=60) as response:
+            warehouse_orders = json.load(response).get("orders")
+        if not isinstance(warehouse_orders, list) or any(
+            row.get("issueState") not in (None, "issued", "pending", "unknown") or "orderWork" not in row
+            for row in warehouse_orders
+        ):
+            raise RuntimeError("Warehouse priority issue queue could not be read")
+        print(f"Standalone sequence read: {len(sequence)} active orders, {len(customers)} customer orders; warehouse issue read PASS", flush=True)
+        customer = next((row for row in customers if row["erpStatus"] == "生產中"), None)
+        if customer:
+            path = "order?" + urlencode({"view": "floor", "id": customer["id"]})
+            with urlopen(Request(workstation + path, headers=production_headers), timeout=60) as response:
+                detail = json.load(response)
+            if detail.get("source", {}).get("id") != customer["id"] or "orderWork" not in detail:
+                raise RuntimeError("Standalone customer progress detail could not be read")
+            print("Standalone customer progress original order read PASS", flush=True)
+
         qc_headers={**floor_headers,"X-ERP-Role":"qc"}
         with urlopen(Request(workstation + "qc-board",headers=qc_headers),timeout=30) as response:
             qc=json.load(response)
