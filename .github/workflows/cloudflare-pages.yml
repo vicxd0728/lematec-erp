@@ -63,6 +63,7 @@ jobs:
           cp erp-themes.css _publish/erp-themes.css
           python - <<'PY'
           import os
+          import re
           from pathlib import Path
 
           path = Path('_publish/index.html')
@@ -76,9 +77,13 @@ jobs:
           path.write_text(source.replace(marker, f'<span class="topbar-version" data-erp-version>{version}</span>'), encoding='utf-8', newline='\n')
           floor_path = Path('_publish/workstation/index.html')
           floor = floor_path.read_text(encoding='utf-8')
+          floor_versions = re.findall(r'<span class="version" data-floor-version>(V\.[1-9][0-9]*)</span>', floor)
+          if len(floor_versions) != 1:
+              raise SystemExit('Standalone floor version missing, invalid or duplicated')
           for asset in ('erp-workstation.js', 'erp-workstation-floor.js'):
               floor = floor.replace(f'src="/{asset}"', f'src="/{asset}?build={version}"')
-          floor_path.write_text(floor.replace('__FLOOR_VERSION__', version), encoding='utf-8', newline='\n')
+          floor_path.write_text(floor, encoding='utf-8', newline='\n')
+          print(f'Standalone floor version: {floor_versions[0]}')
           print(f'ERP Pages version: {version}')
           PY
           if [ -n "$SUPABASE_ANON_KEY" ]; then
@@ -168,10 +173,12 @@ jobs:
           python - <<'PY'
           import os
           import time
+          from pathlib import Path
           from urllib.request import Request, urlopen
 
           base = 'https://lematec-erp.pages.dev'
-          version = 'V.' + os.environ['ERP_PAGES_RUN_NUMBER']
+          build_version = 'V.' + os.environ['ERP_PAGES_RUN_NUMBER']
+          expected_floor = Path('_publish/workstation/index.html').read_text(encoding='utf-8')
           def get(path):
               with urlopen(Request(base + path, headers={'User-Agent': 'lematec-floor-release/1.0'}), timeout=15) as response:
                   return response.read().decode('utf-8')
@@ -180,14 +187,14 @@ jobs:
               try:
                   home = get('/workstation/?verify=' + str(time.time_ns()))
                   scripts = ['/erp-workstation-floor.js?build=', '/erp-workstation.js?build=']
-                  floor_script = get(scripts[0] + version)
-                  workstation_script = get(scripts[1] + version)
-                  if ('id="floor-login-link"' in home and 'id="floor-code"' not in home
-                      and all(path + version in home for path in scripts)
+                  floor_script = get(scripts[0] + build_version)
+                  workstation_script = get(scripts[1] + build_version)
+                  if (home == expected_floor and 'id="floor-login-link"' in home and 'id="floor-code"' not in home
+                      and all(path + build_version in home for path in scripts)
                       and '/api/workstation/access?view=floor' in floor_script
                       and '/api/workstation/' in workstation_script
                       and 'renderCheckpoints' in workstation_script and 'renderQc' in workstation_script):
-                      print('Standalone floor entry and both scripts verified for ' + version)
+                      print('Standalone floor entry and both scripts verified for ' + build_version)
                       break
               except (OSError, UnicodeError):
                   pass
