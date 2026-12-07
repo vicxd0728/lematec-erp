@@ -46,7 +46,12 @@ header {
 .brand { display: grid; gap: 2px; padding-inline-start: 12px; border-inline-start: 3px solid #e58c61; }
 .brand strong { font-size: 1rem; letter-spacing: .042em; }
 .version { color: #d8dad1; font-size: .79rem; }
-.session { display: flex; align-items: center; gap: 12px; font-size: .86rem; white-space: nowrap; }
+.session { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; font-size: .86rem; white-space: nowrap; }
+.erp-home-link {
+  display: inline-flex; align-items: center; min-height: 44px; padding: 8px 12px;
+  border: 1px solid #9caaa0; border-radius: 6px; color: #fff9ef; font-weight: 700; text-decoration: none;
+}
+.erp-home-link:hover { background: #3a433b; }
 main { padding-top: 22px; padding-bottom: 42px; }
 h1,h2,h3,h4,p { margin: 0; overflow-wrap: anywhere; }
 h1,h2 { font-size: clamp(1.56rem,3vw,2.12rem); line-height: 1.14; letter-spacing: .004em; }
@@ -86,7 +91,7 @@ input:focus-visible,button:focus-visible,select:focus-visible,textarea:focus-vis
   outline: 3px solid #166452;
   outline-offset: 2px;
 }
-.header button:focus-visible { outline-color: #b8e2cf; }
+.header :is(button,.erp-home-link):focus-visible { outline-color: #b8e2cf; }
 form { display: grid; gap: 10px; margin: 8px 0; }
 label { display: grid; gap: 5px; font-weight: 650; min-width: 0; }
 ol { padding-left: 24px; }
@@ -220,8 +225,8 @@ summary { cursor: pointer; min-height: 48px; padding: 12px 0; font-weight: 700; 
 }
 @media(max-width: 520px) {
   .header,main { padding-inline: 12px; }
-  .header { min-height: 59px; background: none; }
-  .header button { padding-inline: 8px; font-size: .78rem; }
+  .header { min-height: 59px; padding-block: 5px; background: none; }
+  .header :is(button,.erp-home-link) { padding-inline: 8px; font-size: .78rem; }
   .session { gap: 6px; }
   .brand { padding-inline-start: 8px; }
   .brand strong { font-size: .86rem; }
@@ -270,8 +275,8 @@ summary { cursor: pointer; min-height: 48px; padding: 12px 0; font-weight: 700; 
 <script defer src="/erp-workstation.js"></script>
 </head>
 <body>
-<header><div class="header"><div class="brand"><strong>LEMATEC · 生管工作站</strong><span class="version" data-floor-version>V.5</span></div>
-  <div class="session"><span id="floor-person" hidden></span><button id="floor-logout" type="button" hidden>登出工作站</button></div></div></header>
+<header><div class="header"><div class="brand"><strong>LEMATEC · 生管工作站</strong><span class="version" data-floor-version>V.6</span></div>
+  <div class="session"><a class="erp-home-link" href="/">返回 ERP</a><span id="floor-person" hidden></span><button id="floor-logout" type="button" hidden>登出工作站</button></div></div></header>
 <main>
   <section id="floor-signin" class="card">
     <h1>生管工作站</h1>

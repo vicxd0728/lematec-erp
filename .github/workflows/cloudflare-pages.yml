@@ -190,6 +190,7 @@ jobs:
                   floor_script = get(scripts[0] + build_version)
                   workstation_script = get(scripts[1] + build_version)
                   if (home == expected_floor and 'id="floor-login-link"' in home and 'id="floor-code"' not in home
+                      and 'class="erp-home-link" href="/">返回 ERP</a>' in home
                       and all(path + build_version in home for path in scripts)
                       and '/api/workstation/access?view=floor' in floor_script
                       and '/api/workstation/' in workstation_script

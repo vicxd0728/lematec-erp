@@ -549,7 +549,7 @@ test('worker denies anonymous and disallowed role requests and keeps exact order
         return Response.json({results:[linked,page],has_more:false});
       }
       const statuses=filters.map(item=>item.select.equals);
-      assert.deepEqual(statuses,['待排程','生產中','待檢驗','待出貨',...statuses.filter(status=>['待品檢','待生產'].includes(status))]);
+      assert.deepEqual(statuses,['待排程','生產中','待檢驗','待出貨',...statuses.filter(status=>status==='待品檢')]);
       const closed={...page,id:randomUUID(),properties:{...page.properties,'狀態':{select:{name:'已完成'}}}};
       const shopee={...page,id:randomUUID(),properties:{...page.properties,'訂單類型':{select:{name:'蝦皮'}}}};
       return Response.json({results:[page,closed,shopee],has_more:false});
@@ -617,6 +617,13 @@ test('worker denies anonymous and disallowed role requests and keeps exact order
   assert.equal((await readOverdue('sales')).status,200);
   assert.equal(stored.kind,'order-overdue');
   assert.deepEqual(stored.ids,[orderId]);
+  const planningRoute=new URL('https://offline.invalid/api/workstation/orders?planning=1');
+  const embedded=await context.erpWorkstation(new Request(planningRoute,{headers:{
+    Authorization:'Bearer fake','X-ERP-Role':'manager',
+  }}),env,{},planningRoute);
+  assert.equal(embedded.status,200);
+  assert.equal(stored.erpPlanning,true);
+  assert.equal((await embedded.json()).orders[0].issueState,'pending');
   const productionAccess=new URL('https://offline.invalid/api/workstation/access?view=floor');
   assert.deepEqual(await (await context.erpWorkstation(new Request(productionAccess,{headers:{
     Authorization:'Bearer fake','X-ERP-Role':'production',

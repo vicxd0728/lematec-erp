@@ -53,6 +53,15 @@ def main():
             "Authorization": f"Bearer {token}", "User-Agent": user_agent, "X-ERP-Role": "manager",
         }
         print("Workstation unauthorized reads denied: PASS", flush=True)
+        with urlopen(Request(workstation + "orders?planning=1", headers=floor_headers), timeout=30) as response:
+            planning = json.load(response)
+        planning_orders = planning.get("orders")
+        if planning.get("source") != "notion" or not isinstance(planning_orders, list) or any(
+            row.get("issueState") not in (None, "issued", "pending", "unknown") or "issueState" not in row
+            for row in planning_orders
+        ):
+            raise RuntimeError("Embedded ERP production list could not read original orders")
+        print(f"Embedded ERP production list read confirmed: {len(planning_orders)} orders", flush=True)
         production_headers = {**floor_headers, "X-ERP-Role": "production"}
         with urlopen(Request(workstation + "access?view=floor", headers=production_headers), timeout=30) as response:
             if json.load(response).get("signedIn") is not True:

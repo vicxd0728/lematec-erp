@@ -931,7 +931,7 @@ async function erpWorkstation(request,env,cors,url) {
       return reply(data,status);
     }
     if(list){
-      const orders=await workstationOrderPages(notionToken,erpPlanning?[...workstationOpenStatuses,'待生產']:workstationOpenStatuses);
+      const orders=await workstationOrderPages(notionToken);
       const {data,status}=await store({kind:'list',erpPlanning,includeOrderWork:independent,
         ids:orders.filter(order=>independent||erpPlanning||order.kind==='assembly').map(order=>order.id)});
       if(status!==200)return reply(data,status);
@@ -961,8 +961,7 @@ async function erpWorkstation(request,env,cors,url) {
       return reply(data,status);
     }
     const customerProduction=erpPlanning&&['domestic','overseas'].includes(order.kind);
-    if(read&&!workstationOpenStatuses.includes(order.erpStatus)&&!(erpPlanning&&order.erpStatus==='待生產')&&
-      !((customerProduction||order.kind==='assembly')&&url.searchParams.get('history')==='1')){
+    if(read&&!workstationOpenStatuses.includes(order.erpStatus)&&!((customerProduction||order.kind==='assembly')&&url.searchParams.get('history')==='1')){
       return reply({error:'這張訂單已離開現場生產清單，請返回工單列表。'},404);
     }
     if(order.kind!=='assembly'&&!customerProduction&&(!independent||(write&&!orderWork))){
@@ -1012,6 +1011,7 @@ async function erpWorkstation(request,env,cors,url) {
     if(status===200&&customerProduction)source.writable=data.customerReady===true;
     return reply(status===200?{...data,source}:data,status);
   }catch{
+    if(list)return reply({error:'暫時無法讀取生產訂單。請按「重新讀取」。'},503);
     if(summary||overdue)return reply({error:'生產回報暫時無法讀取，請重新載入。'},503);
     if(activate)return reply({error:'暫時無法完成裝置啟用，請在這個畫面點「重新連線」。'},503);
     return reply({error:'暫時無法確認原訂單或領料。請重新讀取，已送出操作請續接原回執。'},503);
