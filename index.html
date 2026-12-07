@@ -1108,6 +1108,12 @@ td{font-size:16px;padding:16px 17px;}
 .order-overdue-links:not(:empty){margin-top:6px}
 .order-overdue-tools [hidden],.order-list-table [data-report-hidden],.order-list-table [data-report-empty][hidden]{display:none!important}
 .order-overdue-links .btn{white-space:normal;min-height:34px}
+.order-overdue-date{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.order-overdue-date select{width:auto}
+.order-overdue-more summary{cursor:pointer;color:var(--text2);padding:6px 0}
+.order-overdue-more[open]{flex-basis:100%}
+.order-overdue-more div{display:flex;flex-wrap:wrap;gap:6px}
+.timeline-report-focus{margin:0 0 8px;scroll-margin:12px}
 @media(max-width:640px){.order-overdue-tools .btn,.order-overdue-links .btn{min-height:44px}}
 .order-work-hint.is-blocked summary{color:var(--red2)}
 .order-work-hint .work-caption{color:var(--text3);font-size:.7rem;margin-top:4px}
@@ -18454,7 +18460,7 @@ function _renderOrdersList(tabs, soonOrders=[]){
     <div class="order-action-note">資料來源仍是 Notion 訂單；領料扣庫與庫存交易維持既有 Supabase 正式流程。</div>
   </div>
   <div class="panel"><div class="panel-hdr"><span class="panel-title">訂單列表 <span class="badge" data-order-list-count data-total="${orders.length}">${data.length}/${orders.length}</span></span>
-  <div class="order-overdue-tools"><span class="work-caption" role="status" data-overdue-status></span><button type="button" class="btn btn-ghost btn-sm" data-overdue-filter aria-pressed="false" hidden></button><button type="button" class="btn btn-ghost btn-sm" data-overdue-retry onclick="refreshOrderOverdueList(true)" hidden>重試核對</button></div></div>
+  <div class="order-overdue-tools"><span class="work-caption" role="status" data-overdue-status></span><label class="order-overdue-date" data-overdue-date-label hidden>報工日期 <select class="inp" data-overdue-date></select></label><button type="button" class="btn btn-ghost btn-sm" data-overdue-filter aria-pressed="false" hidden></button><button type="button" class="btn btn-ghost btn-sm" data-overdue-retry onclick="refreshOrderOverdueList(true)" hidden>重試核對</button></div></div>
   <div class="order-mobile-sort"><label for="orderMobileSort">排序</label><select class="inp" id="orderMobileSort" onchange="setOrderMobileSort(this.value)">${[['created','建立日'],['no','訂單號'],['customer','客戶'],['product','品項'],['deadline','交期'],['status','狀態']].map(([key,label])=>['desc','asc'].map(dir=>`<option value="${key}:${dir}" ${(SORT.orders?.col||'created')===key&&(SORT.orders?.dir||'desc')===dir?'selected':''}>${label} ${dir==='desc'?'降冪 ↓':'升冪 ↑'}</option>`).join('')).join('')}</select></div><div class="table-wrap">
   <table class="order-list-table"><tr>${TH('orders','created','建立日','str')}${TH('orders','no','訂單號')}${TH('orders','customer','客戶','str')}${TH('orders','product','品項')}<th class="hide-m">數量</th><th class="hide-m">單價</th>${TH('orders','deadline','交期','str')}<th class="hide-m">實際出貨</th>${TH('orders','status','狀態')}${canOperate?'<th>操作</th>':''}</tr>
   ${!data.length?`<tr class="order-empty-row"><td colspan="${canOperate?10:9}" role="status" style="padding:24px;white-space:normal">${!window._coreLoaded?'訂單尚未成功載入，請使用上方同步後再查詢。':orders.length?'目前條件沒有符合訂單；可重設搜尋、狀態與日期條件。':'已載入的訂單清單目前沒有資料。'}${orders.length?'<div style="margin-top:10px"><button class="btn btn-ghost btn-sm" onclick="resetOrderListFilters()">清除全部條件並顯示訂單</button></div>':''}</td></tr>`:''}
@@ -18478,30 +18484,53 @@ function _renderOrdersList(tabs, soonOrders=[]){
 }
 let orderOverdueView=null;
 function clearOrderOverdueFilter(){
-  if(orderOverdueView)orderOverdueView.only=false;
+  if(orderOverdueView){
+    orderOverdueView.only=false;
+    orderOverdueView.day='';
+  }
+}
+function orderOverdueLink(id,{day,slot}){
+  const button=document.createElement('button');
+  button.type='button';button.className='btn btn-red btn-xs';
+  const label=slot==='am'?'上午':'下午';
+  button.textContent=`${day.slice(5).replace('-','/')} ${label}報工逾期`;
+  button.title=`${day} ${label} · 查看完整進度`;
+  button.onclick=()=>openOrderTimeline(id,{day,slot});
+  return button;
 }
 function paintOrderOverdueList(root,state){
   const filter=root.querySelector('[data-overdue-filter]');
+  const dateFilter=root.querySelector('[data-overdue-date]');
+  const dateSignature=state.days.join(',');
+  if(dateFilter.dataset.days!==dateSignature){
+    dateFilter.replaceChildren(new Option('今天與前 7 天',''),...state.days.map((day,index)=>
+      new Option(`${day}${index===0?'（今天）':index===1?'（昨天）':''}`,day)));
+    dateFilter.dataset.days=dateSignature;
+  }
+  root.querySelector('[data-overdue-date-label]').hidden=!state.orders;
+  dateFilter.value=state.day;
+  dateFilter.onchange=()=>{state.day=dateFilter.value;paintOrderOverdueList(root,state);};
   const rows=[...root.querySelectorAll('[data-order-list-row]')];
   let count=0;
   for(const row of rows){
     const id=row.dataset.orderReportId;
-    const slots=state.orders?.get(id.toLowerCase())||[];
+    const entries=(state.orders?.get(id.toLowerCase())||[]).filter(entry=>!state.day||entry.day===state.day);
     const host=row.querySelector('[data-overdue-links]');
-    const signature=slots.join(',');
+    const signature=entries.map(({day,slot})=>day+slot).join(',');
     if(signature!==(host.dataset.slots||'')){
-      host.replaceChildren(...slots.map(slot=>{
-        const button=document.createElement('button');
-        button.type='button';button.className='btn btn-red btn-xs';
-        button.textContent=slot==='am'?'上午報工逾期':'下午報工逾期';
-        button.title='查看這張訂單的完整進度';
-        button.onclick=()=>openOrderTimeline(id);
-        return button;
-      }));
+      host.replaceChildren(...entries.slice(0,2).map(entry=>orderOverdueLink(id,entry)));
+      if(entries.length>2){
+        const more=document.createElement('details'),summary=document.createElement('summary'),links=document.createElement('div');
+        more.className='order-overdue-more';
+        summary.textContent=`其他 ${entries.length-2} 個逾期時段`;
+        links.append(...entries.slice(2).map(entry=>orderOverdueLink(id,entry)));
+        more.append(summary,links);
+        host.append(more);
+      }
       host.dataset.slots=signature;
     }
-    if(slots.length)count++;
-    row.toggleAttribute('data-report-hidden',state.only&&!slots.length);
+    if(entries.length)count++;
+    row.toggleAttribute('data-report-hidden',state.only&&!entries.length);
   }
   filter.hidden=!state.orders;
   filter.textContent=`只看報工逾期（${count} 張）`;
@@ -18520,21 +18549,25 @@ async function refreshOrderOverdueList(force=false){
   if(!root()||!TOKEN)return;
   if(orderOverdueView?.token!==TOKEN||orderOverdueView.role!==ROLE){
     clearTimeout(orderOverdueView?.timer);
-    orderOverdueView={token:TOKEN,role:ROLE,orders:null,only:false,checkedAt:0,loading:false,failed:false};
+    orderOverdueView={token:TOKEN,role:ROLE,orders:null,days:[],day:'',only:false,checkedAt:0,loading:false,failed:false};
   }
   const state=orderOverdueView;
   paintOrderOverdueList(root(),state);
   if(state.loading||(!force&&Date.now()-state.checkedAt<45000))return;
   state.loading=true;
   try{
-    const response=await fetch(`${PROXY}/api/workstation/order-overdue`,{
+    const response=await fetch(`${PROXY}/api/workstation/order-overdue?history=1`,{
       headers:erpWorkerHeaders(),cache:'no-store',signal:AbortSignal.timeout(25000),
     });
     const data=await response.json();
-    if(!response.ok||!Number.isFinite(Date.parse(data.readAt))||!Array.isArray(data.orders)||
+    if(!response.ok||!Number.isFinite(Date.parse(data.readAt))||!Array.isArray(data.orders)||!Array.isArray(data.days)||
+      !data.days.length||data.days.some(day=>!/^\d{4}-\d{2}-\d{2}$/.test(day))||
       !data.orders.every(row=>/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(row?.id)&&
-        Array.isArray(row.slots)&&row.slots.length>0&&row.slots.every(slot=>slot==='am'||slot==='pm')))throw Error('報工逾期讀取失敗');
-    state.orders=new Map(data.orders.map(row=>[row.id.toLowerCase(),[...new Set(row.slots)]]));
+        Array.isArray(row.overdue)&&row.overdue.length>0&&row.overdue.every(entry=>
+          data.days.includes(entry?.day)&&(entry.slot==='am'||entry.slot==='pm'))))throw Error('報工逾期讀取失敗');
+    state.days=data.days;
+    if(!state.days.includes(state.day))state.day='';
+    state.orders=new Map(data.orders.map(row=>[row.id.toLowerCase(),row.overdue]));
     state.failed=false;
   }catch{
     state.orders=null;state.only=false;state.failed=true;
@@ -18589,13 +18622,13 @@ function orderTimelineDate(value){
   return new Intl.DateTimeFormat('zh-TW',{timeZone:'Asia/Taipei',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(value));
 }
 const orderShiftReportLabels={'upcoming':'時段未開始','not-required':'無須回報','pending':'待回報','overdue':'已逾期','reported':'已回報'};
+function validOrderShiftReport(row){
+  return Object.hasOwn(orderShiftReportLabels,row?.state)&&Number.isFinite(Date.parse(row.dueAt))&&
+    Number.isSafeInteger(row.required)&&Number.isSafeInteger(row.confirmed)&&row.confirmed>=0&&row.required>=row.confirmed;
+}
 function renderTimelineShiftReports(shifts){
   const slots=['am','pm'];
-  if(!slots.every(slot=>{
-    const row=shifts?.[slot];
-    return Object.hasOwn(orderShiftReportLabels,row?.state)&&Number.isFinite(Date.parse(row.dueAt))&&
-      Number.isSafeInteger(row.required)&&Number.isSafeInteger(row.confirmed)&&row.confirmed>=0&&row.required>=row.confirmed;
-  }))return '<div class="work-caption">時段回報狀態暫時無法讀取，請重新載入。</div>';
+  if(!slots.every(slot=>validOrderShiftReport(shifts?.[slot])))return '<div class="work-caption">時段回報狀態暫時無法讀取，請重新載入。</div>';
   return `<ul class="order-report-slots" aria-label="今日時段回報">${slots.map(slot=>{
     const {state,dueAt,required,confirmed}=shifts[slot];
     return `<li class="order-report-slot" data-shift="${slot}" data-state="${state}">
@@ -18605,6 +18638,17 @@ function renderTimelineShiftReports(shifts){
       ${required?`<div class="work-caption">${confirmed}／${required} 批已回報</div>`:''}
     </li>`;
   }).join('')}</ul>`;
+}
+function renderTimelineSelectedReport(focus,report){
+  if(!focus)return '';
+  const heading=`${escapeHtml(focus.day)} ${focus.slot==='am'?'上午':'下午'}報工`;
+  const shift=report?.day===focus.day?report.shifts?.[focus.slot]:null;
+  const valid=validOrderShiftReport(shift);
+  return `<section class="info-box ${shift?.state==='overdue'?'info-warn':'info-tip'} timeline-report-focus" data-timeline-report-focus tabindex="-1">
+    <b>${heading}${valid?` · ${orderShiftReportLabels[shift.state]}`:''}</b>
+    ${valid?`<div>截止 ${escapeHtml(orderTimelineDate(shift.dueAt).slice(-5))} · ${shift.confirmed}／${shift.required} 批已回報</div>`:
+      '<div>目前無法確認這個日期的時段狀態，請重新載入。</div>'}
+  </section>`;
 }
 function renderTimelineCheckpoints(checkpoints,duration){
   if(!Array.isArray(checkpoints))return '<div class="work-caption">時段報工明細暫時無法讀取，請重新載入。</div>';
@@ -18642,11 +18686,12 @@ function renderTimelineProduction(order,production){
     <div class="work-caption">${scope} · 讀取於 ${escapeHtml(orderTimelineDate(readAt))}</div>
     ${renderTimelineCheckpoints(production.checkpoints,duration)}</section>`;
 }
-function renderOrderTimeline(order,events,issues=[],sourceSummary=[],production=null){
+function renderOrderTimeline(order,events,issues=[],sourceSummary=[],production=null,reportFocus=null){
   const next={'待排程':'倉管／生管：確認物料並安排領料','生產中':'生管：確認生產進度與送檢安排','待檢驗':'品管：確認檢驗結果','待出貨':'業務／倉管：確認出貨安排','已完成':'目前訂單已完成，可查看履歷','取消':'目前訂單已取消，請確認相關退料紀錄'};
   return `<div data-contract="ORDER_TIMELINE_V1" style="overflow-wrap:anywhere">
     <h3>完整進度 · ${escapeHtml(order.no||'未編號')}</h3>
     <div class="info-box info-tip">目前：<b>${escapeHtml(order.status||'未填狀態')}</b><br>${escapeHtml(next[order.status]||'請依目前狀態確認下一步')}<br>交期：${escapeHtml(order.deadline||'未填')} · 數量：${escapeHtml(String(order.qty??'—'))}</div>
+    ${renderTimelineSelectedReport(reportFocus,production?.selectedReport)}
     ${renderTimelineProduction(order,production)}
     ${sourceSummary.length?`<div class="panel" style="padding:11px;margin:10px 0"><strong>本次讀取摘要</strong><div style="display:flex;gap:7px;flex-wrap:wrap;margin-top:7px">${sourceSummary.map(item=>`<span style="border:1px solid var(--border);border-radius:7px;padding:5px 7px;font-size:.76rem">${escapeHtml(item.label)}：${escapeHtml(item.result)}</span>`).join('')}</div><div style="font-size:.7rem;color:var(--text3);margin-top:6px">讀取時間：${escapeHtml(new Date().toLocaleString('zh-TW',{timeZone:'Asia/Taipei',hour12:false}))}；「未查到」不代表尚未執行。</div></div>`:''}
     <p style="color:var(--text3);font-size:.8rem">依可查證日期排列；品檢結果及領料狀態顯示目前紀錄，不代表完整的歷次狀態變更。沒有紀錄不等於尚未執行。</p>
@@ -18673,7 +18718,7 @@ async function orderTimelineQuery(db,filter){
   }while(cursor);
   return rows;
 }
-async function loadOrderProgress(id,{includeProduction=false}={}){
+async function loadOrderProgress(id,{includeProduction=false,reportDay=''}={}){
   const original=orders.find(o=>o.id===id);
   if(!TOKEN||!original)throw new Error('Order unavailable');
     const page=await orderTimelineNotion('GET',`pages/${id}`);
@@ -18690,7 +18735,7 @@ async function loadOrderProgress(id,{includeProduction=false}={}){
       api(`/api/picking/list?order_id=${encodeURIComponent(id)}&limit=5000`),
       numberCheck.then(allowNumber=>orderTimelineQuery(DB.qcInspection,{or:[{property:'關聯訂單號',rich_text:{contains:id}},{property:'關聯訂單號',rich_text:{contains:canonicalPageId(id)}},...(allowNumber?[{property:'關聯訂單號',rich_text:{equals:order.no}}]:[])]})),
       numberCheck.then(async allowNumber=>{if(!allowNumber)return [];const rows=[];let offset=0;do{const data=await api(`/api/stock-log/list?mode=all&ref_no=${encodeURIComponent(order.no)}&limit=995&offset=${offset}`);if(!Array.isArray(data.rows))throw new Error('格式異常');rows.push(...data.rows);if(!data.has_more)break;if(!(data.next_offset>offset))throw new Error('分頁未完成');offset=data.next_offset;}while(true);return rows;}),
-      includeProduction&&erpOrderInProductionScope(original)?api(`/api/workstation/order-summary?id=${encodeURIComponent(id)}`):null,
+      includeProduction&&erpOrderInProductionScope(original)?api(`/api/workstation/order-summary?id=${encodeURIComponent(id)}${reportDay?'&report_day='+encodeURIComponent(reportDay):''}`):null,
     ]);
     const allowNumber=await numberCheck;
     const issues=[];
@@ -18725,7 +18770,7 @@ async function loadOrderProgress(id,{includeProduction=false}={}){
     }
     return {order,events,issues,sourceSummary,production,readAt:new Date().toISOString()};
 }
-async function openOrderTimeline(id){
+async function openOrderTimeline(id,reportFocus=null){
   if(!TOKEN||!orders.some(o=>o.id===id))return;
   const host=document.getElementById('modalInner');
   const ticket=crypto.randomUUID();
@@ -18733,10 +18778,11 @@ async function openOrderTimeline(id){
   const marker=document.createElement('span');marker.dataset.timelineTicket=ticket;host.appendChild(marker);openSharedModal();
   const active=()=>host.contains(marker)&&document.getElementById('modalBg').classList.contains('open');
   try{
-    const {order,events,issues,sourceSummary,production}=await loadOrderProgress(id,{includeProduction:true});
+    const {order,events,issues,sourceSummary,production}=await loadOrderProgress(id,{includeProduction:true,reportDay:reportFocus?.day});
     if(!active())return;
-    host.innerHTML=renderOrderTimeline(order,events,issues,sourceSummary,production);
-    host.querySelector('[data-timeline-refresh]').onclick=()=>openOrderTimeline(id);
+    host.innerHTML=renderOrderTimeline(order,events,issues,sourceSummary,production,reportFocus);
+    host.querySelector('[data-timeline-refresh]').onclick=()=>openOrderTimeline(id,reportFocus);
+    if(reportFocus)host.querySelector('[data-timeline-report-focus]')?.focus();
   }catch(e){if(active()){host.innerHTML='<h3>訂單進度暫時無法載入</h3><p>請稍後重新開啟進度，原有訂單作業不受影響。</p><button class="btn btn-ghost" onclick="closeModal()">關閉</button>';}}
 }
 function _renderDeadlineTab(tabs, soonOrders, warnDays){

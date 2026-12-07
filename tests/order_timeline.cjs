@@ -144,6 +144,13 @@ test('full progress shows both shift states and configured cutoffs without expan
  assert.match(view,/>16:15<\/time>/);
  assert.match(c.renderTimelineShiftReports(null),/暫時無法讀取/);
 });
+test('overdue link details use the selected historical date and shift instead of today',()=>{
+ const focus={day:'2026-12-07',slot:'pm'};
+ const report={day:focus.day,shifts:{pm:{state:'overdue',required:2,confirmed:1,dueAt:'2026-12-07T08:30:00Z'}}};
+ assert.match(c.renderTimelineSelectedReport(focus,report),/2026-12-07 下午報工 · 已逾期/);
+ assert.match(c.renderTimelineSelectedReport(focus,report),/截止 16:30 · 1／2 批已回報/);
+ assert.doesNotMatch(c.renderTimelineSelectedReport(focus,{...report,day:'2026-12-08'}),/已逾期/);
+});
 test('timeline query path cannot mutate operational records',()=>{
  const block=html.slice(html.indexOf('async function orderTimelineNotion'),html.indexOf('function _renderDeadlineTab'));
  assert(!/updatePage\(|applyInventory|loadQCInspections\(|loadPicks\(/.test(block));

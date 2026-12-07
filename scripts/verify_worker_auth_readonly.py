@@ -150,12 +150,24 @@ def main():
                 )):
             raise RuntimeError("Overdue shift reports failed the read-only ERP order list contract")
         print("Order list overdue shift reports for ERP Sales: PASS", flush=True)
+        with urlopen(Request(workstation + "order-overdue?history=1", headers=sales_headers), timeout=30) as response:
+            history = json.load(response)
+        days = history.get("days")
+        if (not isinstance(days, list) or len(days) != 8 or days != sorted(set(days), reverse=True) or
+                not isinstance(history.get("orders"), list) or any(
+                    set(row) != {"id", "overdue"} or not row["id"] or not row["overdue"] or
+                    any(entry.get("day") not in days or entry.get("slot") not in ("am", "pm")
+                        for entry in row["overdue"]) for row in history["orders"]
+                )):
+            raise RuntimeError("Historical overdue reports failed the date and shift contract")
+        print("Historical overdue shift reports for ERP Sales: PASS", flush=True)
         if original:
-            path = "order-summary?" + urlencode({"id": original["id"]})
+            path = "order-summary?" + urlencode({"id": original["id"], "report_day": days[1]})
             with urlopen(Request(workstation + path, headers=sales_headers), timeout=30) as response:
                 report = json.load(response)
             if (report.get("orderId") != original["id"] or
                     not isinstance(report.get("hasActivity"), bool) or
+                    (report.get("selectedReport") or {}).get("day") != days[1] or
                     set(report.get("daily", {})) != {"day", "target", "quantity", "activeMs", "pausedMs"} or
                     set(report.get("total", {})) != {"quantity", "activeMs", "pausedMs"} or
                     set(report.get("shiftReports", {})) != {"am", "pm"} or any(

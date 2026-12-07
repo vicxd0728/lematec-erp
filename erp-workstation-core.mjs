@@ -1,4 +1,4 @@
-import {productionTables,reportSettings,saveReportSettings,reportPeriods,getBatchCheckpoints,captureCheckpoint,
+import {productionTables,reportSettings,saveReportSettings,reportPeriods,checkpointReportDays,getBatchCheckpoints,captureCheckpoint,
   checkpointWindowAllowsBatch,checkpointBatchFinishedBeforePeriod,
   qcRules,saveQcRule,qcTaskRows,drawQcTask,completeQcTask} from './erp-production-reporting.mjs';
 
@@ -400,11 +400,10 @@ function dailyProduction(sql,id,period,now,rows){
   return productionActivity(sql,id,period,now,rows).daily;
 }
 
-function reportingCounts(sql,batches,period,now,confirmedSlots,includePending=true){
+function reportingCounts(sql,batches,period,now,confirmedSlots,includePending=true,batchInfo=new Map()){
   const counts={am:{due:0,confirmed:0},pm:{due:0,confirmed:0}};
   for(const row of batches){
     const confirmed=confirmedSlots(row.id);
-    let events,job;
     for(const [slot,window] of Object.entries(period.periods)){
       if(confirmed.has(slot)){
         counts[slot].due++;
@@ -412,8 +411,8 @@ function reportingCounts(sql,batches,period,now,confirmedSlots,includePending=tr
         continue;
       }
       if(!includePending||!checkpointWindowAllowsBatch(row,window,now))continue;
-      events??=readEvents(sql,row.id);
-      job??=JSON.parse(row.job);
+      if(!batchInfo.has(row.id))batchInfo.set(row.id,{events:readEvents(sql,row.id),job:JSON.parse(row.job)});
+      const {events,job}=batchInfo.get(row.id);
       if(!checkpointBatchFinishedBeforePeriod(events,window,Math.min(now,window.to-1),
         (items,cutoff)=>activityAt(items,job,cutoff)))counts[slot].due++;
     }
@@ -425,8 +424,8 @@ function storedReportSlots(sql,id,day){
   return new Set([...sql.exec('SELECT slot FROM floor_checkpoints WHERE batch_id=? AND day=?',id,day)].map(row=>row.slot));
 }
 
-function productionShiftReports(sql,batches,period,now,confirmedSlots,includePending=true){
-  const counts=reportingCounts(sql,batches,period,now,confirmedSlots,includePending);
+function productionShiftReports(sql,batches,period,now,confirmedSlots,includePending=true,batchInfo){
+  const counts=reportingCounts(sql,batches,period,now,confirmedSlots,includePending,batchInfo);
   return Object.fromEntries(Object.entries(period.periods).map(([slot,window])=>{
     const {due:required,confirmed}=counts[slot];
     let state='not-required';
@@ -691,22 +690,32 @@ function atomicWorkstation(sql,payload,now) {
     });
   }
   if(kind==='order-overdue'){
-    const period=reportPeriods(reportSettings(sql),now);
+    const settings=reportSettings(sql);
+    const periods=payload.history?checkpointReportDays(settings,now):[reportPeriods(settings,now)];
+    const days=periods.map(period=>period.day);
     const orders=[];
-    if(Object.values(period.periods).some(window=>now>window.due)){
+    const duePeriods=periods.filter(period=>Object.values(period.periods).some(window=>now>window.due));
+    if(duePeriods.length){
       const completedScopes=new Map();
       for(const id of new Set(payload.ids)){
         const executionId=planningLink(sql,id)?.id||id;
         if(!completedScopes.has(executionId)){
           const batches=[...sql.exec('SELECT id,created_at,job FROM floor_batches WHERE order_id=?',executionId)];
-          const shifts=productionShiftReports(sql,batches,period,now,batch=>storedReportSlots(sql,batch,period.day));
-          completedScopes.set(executionId,Object.keys(shifts).filter(slot=>shifts[slot].state==='overdue'));
+          const receipts=new Map(batches.map(({id:batch})=>[batch,[...sql.exec(
+            'SELECT day,slot FROM floor_checkpoints WHERE batch_id=? AND day>=? AND day<=?',batch,days.at(-1),days[0])]]));
+          const batchInfo=new Map();
+          const overdue=batches.length?duePeriods.flatMap(period=>{
+            const shifts=productionShiftReports(sql,batches,period,now,batch=>new Set(
+              receipts.get(batch).filter(row=>row.day===period.day).map(row=>row.slot)),true,batchInfo);
+            return Object.keys(shifts).filter(slot=>shifts[slot].state==='overdue').map(slot=>({day:period.day,slot}));
+          }):[];
+          completedScopes.set(executionId,overdue);
         }
-        const slots=completedScopes.get(executionId);
-        if(slots.length)orders.push({id,slots});
+        const overdue=completedScopes.get(executionId);
+        if(overdue.length)orders.push(payload.history?{id,overdue}:{id,slots:overdue.map(row=>row.slot)});
       }
     }
-    return {orders,readAt:new Date(now).toISOString()};
+    return {orders,...(payload.history?{days}:{}),readAt:new Date(now).toISOString()};
   }
   if(payload.kind==='list'){
     const ids=Array.isArray(payload.ids)?[...new Set(payload.ids)]:[];
@@ -750,25 +759,31 @@ function atomicWorkstation(sql,payload,now) {
   }
   const orderId=source.id;
   const rows=[...sql.exec('SELECT * FROM floor_batches WHERE order_id=? ORDER BY created_at,id',orderId)];
-  const period=reportPeriods(reportSettings(sql),now);
+  const settings=reportSettings(sql);
+  const period=reportPeriods(settings,now);
   if(kind==='order-summary'){
     const link=planningLink(sql,orderId);
     const executionRows=link?[...sql.exec('SELECT * FROM floor_batches WHERE order_id=?',link.id)]:rows;
     const {daily,total}=productionActivity(sql,link?.id||orderId,period,now,executionRows);
-    const confirmedByBatch=new Map();
+    const receiptsByBatch=new Map();
     const checkpoints=executionRows.flatMap(row=>{
       const {batch}=JSON.parse(row.job);
       const saved=getBatchCheckpoints(sql,row.id);
-      confirmedByBatch.set(row.id,new Set(saved.filter(receipt=>receipt.day===period.day).map(receipt=>receipt.slot)));
+      receiptsByBatch.set(row.id,saved);
       return saved.map(({day,slot,confirmedAt,quantity,activeMs,pausedMs,note,workNotes})=>({
         batch,day,slot,confirmedAt,quantity,activeMs,pausedMs,content:note||workNotes?.join('、')||'',
       }));
     }).sort((a,b)=>b.day.localeCompare(a.day)||b.slot.localeCompare(a.slot)||b.confirmedAt.localeCompare(a.confirmedAt)||a.batch-b.batch);
     const includePending=!['已完成','取消'].includes(source.erpStatus);
-    const shiftReports=productionShiftReports(sql,executionRows,period,now,id=>confirmedByBatch.get(id),includePending);
+    const batchInfo=new Map();
+    const shiftsFor=selected=>productionShiftReports(sql,executionRows,selected,now,id=>new Set(
+      receiptsByBatch.get(id).filter(receipt=>receipt.day===selected.day).map(receipt=>receipt.slot)),includePending,batchInfo);
+    const shiftReports=shiftsFor(period);
+    const selected=payload.reportDay?checkpointReportDays(settings,now).find(item=>item.day===payload.reportDay):null;
+    const selectedReport=selected?{day:selected.day,shifts:selected.day===period.day?shiftReports:shiftsFor(selected)}:null;
     delete daily.plan;
     return {orderId,assemblyNumber:link?.number||null,hasActivity:executionRows.length>0||daily.target!==null,
-      daily,total,checkpoints,shiftReports,readAt:new Date(now).toISOString()};
+      daily,total,checkpoints,shiftReports,...(payload.reportDay?{selectedReport}:{}),readAt:new Date(now).toISOString()};
   }
   const linkedAssembly=(payload.erpPlanning||payload.includeOrderWork)?planningLink(sql,orderId):null;
   const canProduce=source.writable;

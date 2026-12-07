@@ -1,6 +1,7 @@
 const eightHours=8*3600000;
 const dayMs=24*3600000;
 const halfMs=dayMs/2;
+const checkpointBackfillDays=7;
 const defaults={morning:'11:30',afternoon:'16:30',qcLimit:1};
 const stamp=ms=>new Date(ms).toISOString();
 const taiwanDay=ms=>stamp(ms+eightHours).slice(0,10);
@@ -42,6 +43,12 @@ export function reportPeriods(settings,now){
   }};
 }
 
+export function checkpointReportDays(settings,now){
+  const today=reportPeriods(settings,now);
+  return Array.from({length:checkpointBackfillDays+1},(_,offset)=>
+    reportPeriods(settings,today.periods.am.from-offset*dayMs));
+}
+
 export function getBatchCheckpoints(sql,batchId){
   return [...sql.exec('SELECT body FROM floor_checkpoints WHERE batch_id=? ORDER BY day DESC,slot DESC',batchId)]
     .map(row=>JSON.parse(row.body));
@@ -74,7 +81,7 @@ export function captureCheckpoint({sql,command,row,events,now,role,actorId,allow
   const config=reportSettings(sql);
   const today=reportPeriods(config,now);
   const start=Date.parse(day+'T00:00:00+08:00');
-  if(!Number.isFinite(start)||taiwanDay(start)!==day||day>today.day||start<today.periods.am.from-7*dayMs){
+  if(!Number.isFinite(start)||taiwanDay(start)!==day||day>today.day||start<today.periods.am.from-checkpointBackfillDays*dayMs){
     invalid(400,'只可回報今天或前 7 天的生產紀錄。');
   }
   const period=reportPeriods(config,start).periods[slot];

@@ -385,6 +385,32 @@ test('shift status counts remaining batches and skips work finished before a lat
   assert.equal((await send({kind:'order-summary',source:{id:source.id}})).shiftReports.am.state,'reported');
 });
 
+test('previous-day overdue reports remain date-addressable until the exact shift is filed',async t=>{
+  let now=Date.parse('2026-12-07T09:00:00+08:00');
+  t.mock.method(Date,'now',()=>now);
+  const {source,command,send,db}=await fixture();
+  const unit=randomUUID();
+  await send({command:command('dispatch',unit,0,0,0,{requestId:unit,batchQuantity:10})});
+  await send({command:command('start',unit,1,10)});
+  await send({command:command('report',unit,2,20,3)});
+  now=Date.parse('2026-12-08T08:00:00+08:00');
+  const readHistory=()=>send({kind:'order-overdue',history:true,actorRole:'sales',ids:[source.id,randomUUID()]});
+  const history=await readHistory();
+  assert.equal(history.days.length,8);
+  assert.deepEqual(history.days.slice(0,2),['2026-12-08','2026-12-07']);
+  assert.equal(history.days.at(-1),'2026-12-01');
+  assert.deepEqual(history.orders,[{id:source.id,overdue:[{day:'2026-12-07',slot:'am'},{day:'2026-12-07',slot:'pm'}]}]);
+  assert.deepEqual((await send({kind:'order-overdue',actorRole:'sales',ids:[source.id]})).orders,[]);
+  const detail=()=>send({kind:'order-summary',actorRole:'sales',reportDay:'2026-12-07',source:{id:source.id}});
+  assert.equal((await detail()).selectedReport.shifts.pm.state,'overdue');
+  assert.equal((await detail()).shiftReports.am.state,'pending');
+  await send({command:command('checkpoint',unit,3,30,0,{day:'2026-12-07',slot:'pm',reportStatus:'working'})});
+  assert.equal((await detail()).selectedReport.shifts.pm.state,'reported');
+  assert.deepEqual((await readHistory()).orders,[{id:source.id,overdue:[{day:'2026-12-07',slot:'am'}]}]);
+  assert.equal((await send({kind:'order-summary',reportDay:'2026-11-30',source:{id:source.id}})).selectedReport,null);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM floor_events').get().n,3);
+});
+
 test('scheduled QC draws only configured running batches and keeps failure, recheck and no-stock workflow separate',async t=>{
   const now=Date.parse('2026-12-07T10:00:00+08:00');
   t.mock.method(Date,'now',()=>now);

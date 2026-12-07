@@ -862,6 +862,8 @@ async function erpWorkstation(request,env,cors,url) {
   if(write&&floorView&&!orderWork&&!planningCommand&&!floorActions.includes(command?.type))return reply({error:'此操作須由主管在 ERP 處理。'},403);
   const id=cleanText(write?command?.orderId:url.searchParams.get('id')).toLowerCase();
   if((summary||read||write)&&!workstationId.test(id))return reply({error:'缺少有效的原訂單 ID。'},400);
+  const reportDay=summary?url.searchParams.get('report_day'):null;
+  if(reportDay!==null&&!/^\d{4}-\d{2}-\d{2}$/.test(reportDay))return reply({error:'報工日期格式不符。'},400);
   try{
     const context=await getSupabaseInventoryContext(env);
     const {organization}=context;
@@ -905,7 +907,7 @@ async function erpWorkstation(request,env,cors,url) {
     }
     if(overdue){
       const orders=await workstationOrderPages(notionToken,[...workstationOpenStatuses,'待品檢']);
-      const {data,status}=await store({kind:'order-overdue',ids:orders.map(order=>order.id)});
+      const {data,status}=await store({kind:'order-overdue',ids:orders.map(order=>order.id),history:url.searchParams.get('history')==='1'});
       return reply(data,status);
     }
     if(list){
@@ -933,7 +935,7 @@ async function erpWorkstation(request,env,cors,url) {
     const order=workstationCandidate(page);
     if(!order||order.id!==id)return reply({error:'找不到相符的 ERP 訂單。'},404);
     if(summary){
-      const {data,status}=await store({kind:'order-summary',source:{id:order.id,erpStatus:order.erpStatus}});
+      const {data,status}=await store({kind:'order-summary',source:{id:order.id,erpStatus:order.erpStatus},reportDay});
       return reply(data,status);
     }
     const customerProduction=erpPlanning&&['domestic','overseas'].includes(order.kind);
