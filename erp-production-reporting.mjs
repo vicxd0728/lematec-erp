@@ -47,6 +47,15 @@ export function getBatchCheckpoints(sql,batchId){
     .map(row=>JSON.parse(row.body));
 }
 
+export function checkpointWindowAllowsBatch(row,period,now){
+  return now>=period.from&&row.created_at<Math.min(now+1,period.to);
+}
+
+export function checkpointBatchFinishedBeforePeriod(events,period,cutoff,summarize){
+  return ['done','handedOff','shortClosed'].includes(summarize(events,period.from-1).status)&&
+    !events.some(event=>event.type==='reopen'&&Date.parse(event.occurredAt)>=period.from&&Date.parse(event.occurredAt)<=cutoff);
+}
+
 export function captureCheckpoint({sql,command,row,events,now,role,actorId,allowExtra,summarize,appendReport}){
   const {slot,day,requestId,quantityDelta,expectedVersion}=command;
   const note=typeof command.workNote==='string'?command.workNote.trim():'';
@@ -69,7 +78,7 @@ export function captureCheckpoint({sql,command,row,events,now,role,actorId,allow
     invalid(400,'只可回報今天或前 7 天的生產紀錄。');
   }
   const period=reportPeriods(config,start).periods[slot];
-  if(now<period.from||row.created_at>=Math.min(now+1,period.to))invalid(409,'這個批次在該時段尚未建立，或時段尚未開始。');
+  if(!checkpointWindowAllowsBatch(row,period,now))invalid(409,'這個批次在該時段尚未建立，或時段尚未開始。');
   if(record(sql.exec('SELECT body FROM floor_checkpoints WHERE batch_id=? AND day=? AND slot=?',row.id,day,slot))){
     invalid(409,'本時段已有回報，請重新讀取紀錄。');
   }
@@ -82,9 +91,7 @@ export function captureCheckpoint({sql,command,row,events,now,role,actorId,allow
   const before=baseline?.activityTotals?
     {quantity:baseline.cumulative,...baseline.activityTotals}:summarize(events,baseline?from:from-1);
   let view=summarize(events,cutoff);
-  const atStart=summarize(events,period.from-1);
-  if(['done','handedOff','shortClosed'].includes(atStart.status)&&
-     !events.some(event=>Date.parse(event.occurredAt)>=period.from&&Date.parse(event.occurredAt)<=cutoff&&event.type==='reopen')){
+  if(checkpointBatchFinishedBeforePeriod(events,period,cutoff,summarize)){
     invalid(409,'本批在此時段開始前已結束。');
   }
   if(quantityDelta){

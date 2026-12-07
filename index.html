@@ -1098,6 +1098,12 @@ td{font-size:16px;padding:16px 17px;}
 .order-report-details .work-item{margin:0 0 8px;padding:10px;background:var(--bg3);border:1px solid var(--border);border-radius:8px}
 .order-report-content{white-space:pre-line;margin:6px 0}
 .order-report-times{display:flex;flex-wrap:wrap;gap:2px 14px}
+.order-report-slots{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:8px 0;padding:0;list-style:none}
+.order-report-slot{padding:8px 10px;background:var(--bg3);border:1px solid var(--border);border-radius:8px}
+.order-report-slot b{display:block}
+.order-report-slot[data-state="overdue"] b{color:var(--red2)}
+.order-report-slot[data-state="pending"] b{color:var(--amber)}
+.order-report-slot[data-state="reported"] b{color:var(--green2)}
 .order-work-hint.is-blocked summary{color:var(--red2)}
 .order-work-hint .work-caption{color:var(--text3);font-size:.7rem;margin-top:4px}
 .order-work-hint .work-item{border-top:1px solid var(--border);padding:8px 0;font-variant-numeric:tabular-nums}
@@ -18500,6 +18506,24 @@ function orderTimelineDate(value){
   if(/^\d{4}-\d{2}-\d{2}$/.test(value))return value;
   return new Intl.DateTimeFormat('zh-TW',{timeZone:'Asia/Taipei',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(value));
 }
+const orderShiftReportLabels={'upcoming':'時段未開始','not-required':'無須回報','pending':'待回報','overdue':'已逾期','reported':'已回報'};
+function renderTimelineShiftReports(shifts){
+  const slots=['am','pm'];
+  if(!slots.every(slot=>{
+    const row=shifts?.[slot];
+    return Object.hasOwn(orderShiftReportLabels,row?.state)&&Number.isFinite(Date.parse(row.dueAt))&&
+      Number.isSafeInteger(row.required)&&Number.isSafeInteger(row.confirmed)&&row.confirmed>=0&&row.required>=row.confirmed;
+  }))return '<div class="work-caption">時段回報狀態暫時無法讀取，請重新載入。</div>';
+  return `<ul class="order-report-slots" aria-label="今日時段回報">${slots.map(slot=>{
+    const {state,dueAt,required,confirmed}=shifts[slot];
+    return `<li class="order-report-slot" data-shift="${slot}" data-state="${state}">
+      <span class="work-caption">今日${slot==='am'?'上午':'下午'}</span>
+      <b>${orderShiftReportLabels[state]}</b>
+      <div class="work-caption">${state==='not-required'?'今日無適用批次':`截止 <time datetime="${escapeHtml(dueAt)}">${escapeHtml(orderTimelineDate(dueAt).slice(-5))}</time>`}</div>
+      ${required?`<div class="work-caption">${confirmed}／${required} 批已回報</div>`:''}
+    </li>`;
+  }).join('')}</ul>`;
+}
 function renderTimelineCheckpoints(checkpoints,duration){
   if(!Array.isArray(checkpoints))return '<div class="work-caption">時段報工明細暫時無法讀取，請重新載入。</div>';
   return `<details class="order-report-details">
@@ -18532,6 +18556,7 @@ function renderTimelineProduction(order,production){
       <div>累計作業 ${duration(total.activeMs)}</div><div>累計暫停 ${duration(total.pausedMs)}</div></div>
   </div>`:'<div>目前沒有生產報工。</div>';
   return `<section class="panel" style="padding:11px;margin:10px 0" data-timeline-production>${heading}${cards}
+    ${renderTimelineShiftReports(production.shiftReports)}
     <div class="work-caption">${scope} · 讀取於 ${escapeHtml(orderTimelineDate(readAt))}</div>
     ${renderTimelineCheckpoints(production.checkpoints,duration)}</section>`;
 }

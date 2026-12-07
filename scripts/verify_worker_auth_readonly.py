@@ -150,6 +150,11 @@ def main():
                     not isinstance(report.get("hasActivity"), bool) or
                     set(report.get("daily", {})) != {"day", "target", "quantity", "activeMs", "pausedMs"} or
                     set(report.get("total", {})) != {"quantity", "activeMs", "pausedMs"} or
+                    set(report.get("shiftReports", {})) != {"am", "pm"} or any(
+                        set(row) != {"state", "required", "confirmed", "dueAt"} or row["state"] not in
+                        ("upcoming", "not-required", "pending", "overdue", "reported")
+                        for row in report["shiftReports"].values()
+                    ) or
                     not isinstance(report.get("checkpoints"), list) or any(
                         set(row) != {"batch", "day", "slot", "confirmedAt", "quantity", "activeMs", "pausedMs", "content"}
                         for row in report["checkpoints"]

@@ -131,6 +131,8 @@ test('ERP daily target enables direct customer reporting without a warehouse rec
   const empty=await send({kind:'order-summary',source:{id:randomUUID()},actorRole:'viewer'});
   assert.equal(empty.hasActivity,false);
   assert.deepEqual(empty.checkpoints,[]);
+  assert.equal(empty.shiftReports.am.state,'not-required');
+  assert.equal(empty.shiftReports.pm.state,'not-required');
   await send({kind:'order-summary',source:{id:customer.id},actorRole:'floor'},403);
   assert.equal((await send({...request,command:report})).totals.quantity,4);
   await send({...request,source:{...customer,planned:11},command:command('report',id,3,30,1)},409);
@@ -168,6 +170,7 @@ test('sales order and its linked assembly display one execution and cannot repor
   assert.equal(linkedSummary.total.activeMs-Date.parse(linkedSummary.readAt),assemblySummary.total.activeMs-Date.parse(assemblySummary.readAt));
   assert.equal(linkedSummary.total.pausedMs,assemblySummary.total.pausedMs);
   assert.deepEqual(linkedSummary.checkpoints,assemblySummary.checkpoints);
+  assert.deepEqual(linkedSummary.shiftReports,assemblySummary.shiftReports);
   assert.equal(linkedSummary.checkpoints.length,1);
   assert.equal(linkedSummary.checkpoints[0].content,'已組立三件');
   const list=await send({kind:'list',erpPlanning:true,ids:[assembly.id,customer.id]});
@@ -298,7 +301,13 @@ test('morning and afternoon receipts preserve content, count each piece once and
   await send({actorRole,command:command('pause',unit,2,20,0,{pauseReason:'materials'})});
   await send({actorRole,command:command('resume',unit,3,40)});
   await send({actorRole,command:command('report',unit,4,50,4,{workNote:'裝配前四件'})});
+  const readShifts=async(erpStatus=undefined)=>(await send({kind:'order-summary',source:{id:source.id,erpStatus},actorRole:'sales'})).shiftReports;
+  now=Date.parse('2026-12-07T11:30:00+08:00');
+  let shifts=await readShifts();
+  assert.deepEqual(shifts.am,{state:'pending',required:1,confirmed:0,dueAt:'2026-12-07T03:30:00.000Z'});
+  assert.equal(shifts.pm.state,'upcoming');
   now=Date.parse('2026-12-07T11:35:00+08:00');
+  assert.equal((await readShifts()).am.state,'overdue');
   const am=command('checkpoint',unit,5,0,1,{day:'2026-12-07',slot:'am',reportStatus:'working',workNote:'上午完成本體'});
   const rep=await send({actorRole,command:am});
   const morning=rep.batches[0].checkpoints[0];
@@ -310,6 +319,7 @@ test('morning and afternoon receipts preserve content, count each piece once and
   assert.equal(morning.note,'上午完成本體');
   assert.deepEqual(morning.workNotes,['裝配本體','裝配前四件','上午完成本體']);
   assert.equal(rep.batches[0].events.at(-1).workNote,'上午完成本體');
+  assert.equal((await readShifts()).am.state,'reported');
   assert.equal((await send({actorRole,command:am})).duplicate,true);
   await send({actorRole,command:{...am,workNote:'已更改'}},409);
   await send({actorRole,command:{...am,requestId:randomUUID()}},409);
@@ -317,6 +327,11 @@ test('morning and afternoon receipts preserve content, count each piece once and
   const board=await send({actorRole,kind:'list',ids:[source.id]});
   assert.deepEqual(board.reporting[source.id],{due:1,confirmed:1,slots:{am:{due:1,confirmed:1},pm:{due:0,confirmed:0}},qc:0});
   now=Date.parse('2026-12-07T15:30:00+08:00');
+  assert.equal((await readShifts()).pm.state,'pending');
+  assert.equal((await readShifts('已完成')).pm.state,'not-required');
+  await send({kind:'qc-config',actorRole:'manager',command:{afternoon:'15:00'}});
+  shifts=await readShifts();
+  assert.deepEqual(shifts.pm,{state:'overdue',required:1,confirmed:0,dueAt:'2026-12-07T07:00:00.000Z'});
   const pm=command('checkpoint',unit,6,0,3,{day:'2026-12-07',slot:'pm',reportStatus:'working',workNote:'下午組裝'});
   const end=await send({actorRole,command:pm});
   assert.equal(end.batches[0].checkpoints[0].quantity,3);
@@ -328,12 +343,36 @@ test('morning and afternoon receipts preserve content, count each piece once and
   const rowsBefore=[...db.prepare('SELECT body FROM floor_checkpoints ORDER BY slot').all()];
   const summary=await send({kind:'order-summary',source:{id:source.id},actorRole:'sales'});
   assert.equal(summary.total.quantity,8);
+  assert.equal(summary.shiftReports.pm.state,'reported');
   assert.deepEqual(summary.checkpoints,archived.batches[0].checkpoints.map(receipt=>({
     batch:1,day:receipt.day,slot:receipt.slot,confirmedAt:receipt.confirmedAt,quantity:receipt.quantity,
     activeMs:receipt.activeMs,pausedMs:receipt.pausedMs,content:receipt.note,
   })));
   assert.deepEqual([...db.prepare('SELECT body FROM floor_checkpoints ORDER BY slot').all()],rowsBefore);
   assert.equal(db.prepare('SELECT COUNT(*) n FROM floor_events').get().n,7);
+});
+
+test('shift status counts remaining batches and skips work finished before a later shift',async t=>{
+  let now=Date.parse('2026-12-07T09:00:00+08:00');
+  t.mock.method(Date,'now',()=>now);
+  const {source,command,send}=await fixture();
+  const units=[randomUUID(),randomUUID()];
+  for(const unit of units){
+    await send({command:command('dispatch',unit,0,0,0,{requestId:unit,batchQuantity:5})});
+    await send({command:command('start',unit,1,10)});
+  }
+  const [first,second]=units;
+  await send({command:command('report',first,2,20,5)});
+  await send({command:command('finish',first,3,30)});
+  await send({command:command('checkpoint',first,4,40,0,{day:'2026-12-07',slot:'am',reportStatus:'finished'})});
+  now=Date.parse('2026-12-07T13:30:00+08:00');
+  const {shiftReports}=await send({kind:'order-summary',source:{id:source.id}});
+  assert.deepEqual(shiftReports.am,{state:'overdue',required:2,confirmed:1,dueAt:'2026-12-07T03:30:00.000Z'});
+  assert.deepEqual(shiftReports.pm,{state:'pending',required:1,confirmed:0,dueAt:'2026-12-07T08:30:00.000Z'});
+  const list=await send({kind:'list',ids:[source.id]});
+  assert.deepEqual(list.reporting[source.id].slots,{am:{due:2,confirmed:1},pm:{due:1,confirmed:0}});
+  assert.equal((await send({command:command('checkpoint',second,2,50,0,{day:'2026-12-07',slot:'am',reportStatus:'waiting'})})).batches.length,2);
+  assert.equal((await send({kind:'order-summary',source:{id:source.id}})).shiftReports.am.state,'reported');
 });
 
 test('scheduled QC draws only configured running batches and keeps failure, recheck and no-stock workflow separate',async t=>{
@@ -494,7 +533,7 @@ test('worker denies anonymous and disallowed role requests and keeps exact order
   page.properties['狀態'].select.name='已完成';
   assert.equal((await readSummary('sales')).status,200);
   assert.equal(stored.kind,'order-summary');
-  assert.deepEqual(stored.source,{id:orderId});
+  assert.deepEqual(stored.source,{id:orderId,erpStatus:'已完成'});
   assert.equal(materialReads,0);
   page.properties['狀態'].select.name='生產中';
   page.properties['訂單類型'].select.name='蝦皮';

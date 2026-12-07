@@ -132,6 +132,18 @@ test('confirmed report rows expose time, work and net quantities inside a collap
  assert.match(partial,/時段報工明細暫時無法讀取/);
  assert.match(partial,/累計完成 50／120 件/);
 });
+test('full progress shows both shift states and configured cutoffs without expanding receipts',()=>{
+ const view=c.renderTimelineShiftReports({
+  am:{state:'overdue',required:2,confirmed:1,dueAt:'2026-12-07T03:15:00Z'},
+  pm:{state:'pending',required:1,confirmed:0,dueAt:'2026-12-07T08:15:00Z'},
+ });
+ assert.match(view,/今日上午<\/span>\s*<b>已逾期/);
+ assert.match(view,/1／2 批已回報/);
+ assert.match(view,/今日下午<\/span>\s*<b>待回報/);
+ assert.match(view,/>11:15<\/time>/);
+ assert.match(view,/>16:15<\/time>/);
+ assert.match(c.renderTimelineShiftReports(null),/暫時無法讀取/);
+});
 test('timeline query path cannot mutate operational records',()=>{
  const block=html.slice(html.indexOf('async function orderTimelineNotion'),html.indexOf('function _renderDeadlineTab'));
  assert(!/updatePage\(|applyInventory|loadQCInspections\(|loadPicks\(/.test(block));

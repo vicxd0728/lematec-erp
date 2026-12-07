@@ -927,7 +927,7 @@ async function erpWorkstation(request,env,cors,url) {
     const order=workstationCandidate(page);
     if(!order||order.id!==id)return reply({error:'找不到相符的 ERP 訂單。'},404);
     if(summary){
-      const {data,status}=await store({kind:'order-summary',source:{id:order.id}});
+      const {data,status}=await store({kind:'order-summary',source:{id:order.id,erpStatus:order.erpStatus}});
       return reply(data,status);
     }
     const customerProduction=erpPlanning&&['domestic','overseas'].includes(order.kind);
