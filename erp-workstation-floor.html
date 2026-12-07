@@ -7,28 +7,96 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src https://green-wave-c22f.vic-e93.workers.dev; img-src 'self'; form-action 'none'; base-uri 'none'">
 <title>生管工作站</title>
 <style>
-:root{color-scheme:light;font-family:system-ui,"Microsoft JhengHei",sans-serif;color:#102a34;background:#edf4f5}
-*{box-sizing:border-box}body{margin:0}header{background:#12323e;color:#fff}.header,main{max-width:760px;margin:auto;padding:16px}
-.header{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}.header strong{font-size:1.15rem}
-h1,h2,h3,h4,p{margin:0 0 12px;overflow-wrap:anywhere}h1{font-size:1.75rem}h4{font-size:1.15rem}p,li,summary{line-height:1.5}
-main{padding-bottom:40px}section{margin-bottom:12px}.intro,.version{color:#4a5f67}.header .version{color:#d1e0e5}
-.card,.info-box,.info-warn{padding:14px;margin:12px 0;border-radius:10px;background:#fff;border:1px solid #bdcfd3}
-.info-warn{background:#fff4df;color:#6a350b;border-color:#c49565}.empty{padding:16px 0}
-input,button,select,textarea{font:inherit;border:1px solid #53747e;border-radius:8px;background:#fff;color:#102a34;padding:10px 12px;min-height:52px;max-width:100%}
-button{font-weight:700;cursor:pointer}button:disabled{opacity:.53;cursor:default}
-.btn-green,.primary{background:#0d5648;color:#fff;border-color:#0d5648}.btn-ghost{background:#f8fdfd;color:#103943}
-.header button{background:#fff;color:#103943}
-input:focus-visible,button:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible{outline:3px solid #005a88;outline-offset:2px}
-form{display:grid;gap:8px;margin:10px 0}label{display:grid;gap:5px;font-weight:650}ol{padding-left:26px}
-summary{cursor:pointer;min-height:44px;padding:9px 0}[hidden]{display:none!important}
-@media(max-width:520px){h1{font-size:1.5rem}.info-box .btn-green{min-height:52px!important}.info-box, .card{padding:12px}}
+:root{
+  color-scheme:light;font-family:system-ui,"Microsoft JhengHei",sans-serif;
+  color:#142731;background:#eef2f5;--ink:#142731;--muted:#48616f;--line:#d5dfe5;
+  --green:#075d53;--pale:#e1f3ed;--surface:#fff;--navy:#142934;
+}
+*{box-sizing:border-box}body{margin:0}header{background:var(--navy);color:#fff}
+.header,main{max-width:1240px;margin:auto;padding:0 32px}
+.header{min-height:76px;display:flex;align-items:center;justify-content:space-between;gap:12px}
+.brand{display:grid;gap:3px}.brand strong{font-size:1.07rem;letter-spacing:.035em}
+.version{color:#c5d7de;font-size:.79rem}
+.session{display:flex;align-items:center;gap:14px;font-size:.88rem;white-space:nowrap}
+main{padding-top:24px;padding-bottom:48px}
+h1,h2,h3,h4,p{margin:0;overflow-wrap:anywhere}h1,h2{font-size:clamp(1.5rem,3vw,2.12rem);line-height:1.15}
+h3{font-size:1.2rem}h4{font-size:1.07rem}p,li,summary{line-height:1.5}
+.intro,.ws-muted{color:var(--muted);font-size:.9rem}
+.card,.info-box,.info-warn{padding:16px;margin:12px 0;border-radius:12px;background:var(--surface);border:1px solid var(--line)}
+.info-warn{background:#fff3dc;color:#643b0c;border-color:#d7b779}
+.empty{background:var(--surface);padding:28px 20px;border:1px dashed #9bb0bb;border-radius:10px;color:var(--muted)}
+input,button,select,textarea{font:inherit;border:1px solid #91a6b1;border-radius:8px;background:#fff;color:var(--ink);padding:9px 12px;min-height:48px;max-width:100%}
+button{font-weight:700;cursor:pointer}button:disabled{opacity:.56;cursor:default}
+.btn-green,.primary{background:var(--green);color:white;border-color:var(--green)}
+.btn-ghost{background:#fff;color:var(--navy)}
+.btn-ghost:hover{background:#eef5f6}.btn-green:hover{background:#064b44}
+.header button{background:transparent;color:white;border-color:#6b8794}
+input:focus-visible,button:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible,a:focus-visible{outline:3px solid #006698;outline-offset:2px}
+form{display:grid;gap:10px;margin:8px 0}label{display:grid;gap:5px;font-weight:650;min-width:0}ol{padding-left:26px}
+summary{cursor:pointer;min-height:46px;padding:12px 0;font-weight:700}[hidden]{display:none!important}
+#floor-signin{max-width:540px;margin:36px auto;padding:24px}#floor-signin p{margin:12px 0}
+#floor-login-link{display:inline-block;background:var(--green);color:#fff;padding:12px;border-radius:8px;font-weight:700}
+.ws-heading{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-bottom:16px}
+.ws-heading p{margin-top:7px}
+[data-workstation-message]:empty{display:none}
+[data-workstation-message]{margin:8px 0}
+.ws-toolbar{display:grid;gap:12px;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:14px}
+.ws-filters{display:grid;gap:8px;grid-template-columns:minmax(0,2fr) repeat(3,minmax(0,1fr))}
+.ws-filters.ws-narrow{grid-template-columns:minmax(0,2fr) repeat(2,minmax(0,1fr))}
+.ws-filters input,.ws-filters select{width:100%;min-width:0}
+.ws-queue,.ws-reports{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.ws-queue button[aria-pressed="true"],.ws-reports button[aria-pressed="true"]{background:var(--green);color:#fff;border-color:var(--green)}
+.ws-reports{border-top:1px solid var(--line);padding-top:12px}
+.ws-reports select{margin-inline-end:auto}
+.ws-count{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin:14px 0 8px}
+.ws-list{display:grid;gap:8px}
+.ws-row{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1fr) 144px;
+  gap:12px;align-items:center;background:#fff;border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+.ws-row > *{min-width:0}.ws-order-id{font-size:1.04rem;overflow-wrap:anywhere}
+.ws-row p{margin-top:3px}.ws-number{font-variant-numeric:tabular-nums;font-weight:750}
+.ws-badge{display:inline-block;border-radius:6px;padding:3px 8px;font-size:.83rem;font-weight:750;color:#344f5c;background:#e8eff3}
+.ws-badge[data-tone="active"]{color:#07564b;background:var(--pale)}
+.ws-badge[data-tone="alert"]{color:#743600;background:#fff0d9}
+.ws-progress{display:block;width:100%;max-width:145px;height:7px;margin:7px 0 0;accent-color:var(--green)}
+.ws-identity{background:var(--surface);border:1px solid var(--line);padding:16px;border-radius:12px;margin:12px 0;display:grid;gap:6px}
+.ws-batch{display:grid;gap:12px}.ws-batch-head{display:grid;gap:8px}
+.ws-clock{display:flex;flex-wrap:wrap;gap:4px 20px;color:#23424e;background:#eaf1f4;border-radius:8px;padding:10px 12px;font-variant-numeric:tabular-nums;font-weight:700}
+.ws-clock span{white-space:nowrap}
+.ws-actions{padding:14px;border-radius:10px;background:#edf8f4;border:1px solid #c5e5db}
+.ws-actions form{max-width:640px!important;grid-template-columns:minmax(100px,.45fr) minmax(0,1fr);align-items:end}
+.ws-actions form button[type="submit"]{justify-self:start}
+.ws-actions form .ws-steps{grid-column:1/-1;grid-row:2}
+.ws-actions .ws-steps button{min-width:54px}
+.ws-actions details,.ws-batch>details{border-top:1px solid var(--line)}
+.ws-batch details[open]{padding-bottom:8px}
+.ws-batch .info-box,.ws-batch .info-warn{margin:0}
+.ws-batch-tabs{margin:12px 0}
+@media(max-width:800px){
+  .ws-row{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .ws-row>button{grid-column:2;grid-row:3;justify-self:end}
+  .ws-filters{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:520px){
+  .header,main{padding-inline:14px}.header{min-height:64px}.header button{padding-inline:8px;font-size:.76rem}
+  .session{gap:7px}.brand strong{font-size:.87rem}.version{font-size:.74rem}
+  main{padding-top:15px}.ws-heading{gap:8px;margin-bottom:10px}
+  .ws-heading p{margin-top:5px}.ws-filters{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .ws-filters.ws-narrow{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .ws-filters input{grid-column:1/-1}.ws-filters select{padding-inline:6px;font-size:.78rem}
+  .ws-reports select{flex-basis:100%}.ws-reports button{padding-inline:8px;font-size:.84rem}
+  .ws-count{gap:2px}.ws-row{gap:8px;padding:12px}
+  .ws-actions{padding:10px}.ws-actions form{grid-template-columns:1fr}
+  .ws-actions form .ws-steps{grid-row:auto}
+  .ws-actions form button[type="submit"]{justify-self:stretch;grid-row:4}
+  .ws-actions form:not(:has(.ws-steps)) button[type="submit"]{grid-row:auto}
+}
 </style>
 <script defer src="/erp-workstation-floor.js"></script>
 <script defer src="/erp-workstation.js"></script>
 </head>
 <body>
-<header><div class="header"><strong>LEMATEC · 生管工作站</strong><span class="version">__FLOOR_VERSION__</span>
-  <span id="floor-person" hidden></span><button id="floor-logout" type="button" hidden>登出工作站</button></div></header>
+<header><div class="header"><div class="brand"><strong>LEMATEC · 生管工作站</strong><span class="version">__FLOOR_VERSION__</span></div>
+  <div class="session"><span id="floor-person" hidden></span><button id="floor-logout" type="button" hidden>登出工作站</button></div></div></header>
 <main>
   <section id="floor-signin" class="card">
     <h1>生管工作站</h1>
