@@ -49,6 +49,7 @@
     const query=new URLSearchParams({workstation:'1'});
     const id=new URLSearchParams(location.search).get('order');
     if(id)query.set('order',id);
+    if(new URLSearchParams(location.search).get('history')==='1')query.set('history','1');
     byId('floor-login-link').href='/?'+query;
     if(location.hash)history.replaceState(null,'',location.pathname+location.search);
     byId('floor-signin-form').addEventListener('submit',event=>{event.preventDefault();enter();});

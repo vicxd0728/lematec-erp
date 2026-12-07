@@ -8,7 +8,11 @@
   let owner, role, board, detail, activeBatch, busy=false, pending, selected, filter='all', query='', loadSequence=0;
   let syncing=false, syncFailed=false, drawBoard=null;
   let boardSort='due',boardKind='all';
+  let boardPeriod=null,reportFilter='all',boardSlot='';
   const orderKinds={assembly:'組立單',domestic:'國內訂單',overseas:'國外訂單',other:'其他訂單'};
+  const shiftLabels={am:'上午',pm:'下午'};
+  const reportStates={working:'進行中',waiting:'待料',paused:'停工／暫停',finished:'已完工',not_started:'尚未開工'};
+  const qcStates={pending:'待抽檢',issue:'異常待處置',passed:'通過',resolved:'複驗通過',deferred:'未抽成'};
   const floor=window.erpWorkstationFloor;
   const key=floor?'erp-floor-pending-v1':'erp-workstation-pending-v1';
   const token=()=>floor?floor.token():TOKEN;
@@ -60,7 +64,7 @@
     if(!allowed())return;
     if(!sameSession()){
       owner=token();role=activeRole();board=detail=selected=activeBatch=null;
-      busy=false;filter='all';query='';pending=null;boardKind='all';
+      busy=false;filter='all';query='';pending=null;boardKind='all';boardPeriod=null;reportFilter='all';boardSlot='';
       try{
         const stored=JSON.parse(sessionStorage.getItem(key)||'null');
         if(stored?.role===role&&(stored.loginId||'')===loginId()&&stored.command?.orderId)pending=stored.command;
@@ -83,7 +87,7 @@
     if(floor&&!background){
       const url=new URL(location.href);
       if(selected)url.searchParams.set('order',selected);
-      else url.searchParams.delete('order');
+      else{url.searchParams.delete('order');url.searchParams.delete('history');}
       if(url.href!==location.href)history.replaceState(null,'',url);
     }
     if(!selected)detail=null;
@@ -91,7 +95,8 @@
     if(background)syncing=true;
     else{busy=true;render();message('正在讀取正式 ERP 資料…');}
     try{
-      const result=await api(selected?'order?id='+encodeURIComponent(selected):'orders');
+      const history=!!floor&&new URLSearchParams(location.search).get('history')==='1';
+      const result=await api(selected?'order?id='+encodeURIComponent(selected)+(history?'&history=1':''):'orders');
       if(sequence!==loadSequence||!sameSession())return;
       if(!result.ok){
         if(background&&result.status===404&&selected){
@@ -101,12 +106,13 @@
       }
       if(background&&syncFailed){syncFailed=false;message('');}
       if(background&&((selected&&editing())||
-        JSON.stringify(selected?detail:board)===JSON.stringify(selected?result.data:result.data.orders)))return;
+        JSON.stringify(selected?detail:[board,boardPeriod])===JSON.stringify(selected?result.data:[result.data.orders,result.data.reportPeriod||null])))return;
+      const periodChanged=!selected&&JSON.stringify(boardPeriod)!==JSON.stringify(result.data.reportPeriod||null);
       if(selected){
         detail=result.data;
         if(!detail.batches.some(b=>b.job.workUnitId===activeBatch))activeBatch=detail.batches[0]?.job.workUnitId;
-      }else board=result.data.orders;
-      if(background&&!selected&&drawBoard)drawBoard();
+      }else{board=result.data.orders;boardPeriod=result.data.reportPeriod||null;}
+      if(background&&!selected&&drawBoard&&!periodChanged)drawBoard();
       else render();
     }catch(error){
       if(sequence===loadSequence&&sameSession()){
@@ -197,13 +203,35 @@
     sort.value=boardSort;
     const count=element('p');count.setAttribute('role','status');
     const controls=stack(),list=element('div');
-    controls.append(search,kind,pick,sort);main.append(controls,count,list);
+    controls.append(search,kind,pick,sort);main.append(controls);
+    const reportControls=stack();
+    let selectedPeriod;
+    if(boardPeriod){
+      selectedPeriod=element('select');
+      selectedPeriod.setAttribute('aria-label','查看回報時段');
+      for(const key of boardPeriod.slot==='pm'?['am','pm']:['am']){
+        const opt=element('option',shiftLabels[key]+'回報 · 截止 '+date.format(new Date(boardPeriod.periods[key].due)));
+        opt.value=key;selectedPeriod.append(opt);
+      }
+      selectedPeriod.value=boardSlot&&[...selectedPeriod.options].some(opt=>opt.value===boardSlot)?boardSlot:boardPeriod.slot;
+      selectedPeriod.addEventListener('change',()=>{boardSlot=selectedPeriod.value;draw();});
+      main.append(selectedPeriod,reportControls);
+    }
+    main.append(count,list);
     function draw(){
       filter=pick.value;query=search.value;boardSort=sort.value;boardKind=kind.value;
       const terms=query.trim().toLowerCase().split(/\s+/).filter(Boolean);
       const matches=board.filter(order=>(boardKind==='all'||boardKind===(order.kind||'assembly'))&&
         terms.every(term=>[order.number,order.sku].some(value=>String(value||'').toLowerCase().includes(term))));
-      const result=matches.filter(order=>filter==='all'||filter===order.erpStatus).sort((a,b)=>{
+      const reporting=order=>order.reporting?.slots?.[selectedPeriod?.value]||order.reporting||{};
+      const reportMatches={
+        all:()=>true,
+        pending:o=>reporting(o).due>reporting(o).confirmed,
+        confirmed:o=>reporting(o).due>0&&reporting(o).due===reporting(o).confirmed,
+        issue:o=>o.reporting?.qc>0,
+      };
+      const stages=matches.filter(order=>filter==='all'||filter===order.erpStatus);
+      const result=stages.filter(reportMatches[reportFilter]).sort((a,b)=>{
         const due=(a.due||'9999').localeCompare(b.due||'9999');
         const byNumber=(a.number||'').localeCompare(b.number||'','zh-Hant',{numeric:true});
         if(boardSort==='number')return byNumber;
@@ -213,6 +241,15 @@
       });
       const counters=filters.slice(1).map(([status,label])=>label+' '+matches.filter(order=>order.erpStatus===status).length);
       count.textContent='顯示 '+result.length+' / '+matches.length+' 筆 · '+counters.join(' · ');
+      if(boardPeriod){
+        reportControls.replaceChildren();
+        for(const [value,label] of [['all','全部'],['pending','待回報'],['confirmed','已回報'],['issue','抽檢異常']]){
+          const hits=stages.filter(reportMatches[value]).length;
+          const action=control(label+' '+hits,()=>{reportFilter=value;draw();},reportFilter===value);
+          action.setAttribute('aria-pressed',String(reportFilter===value));
+          reportControls.append(action);
+        }
+      }
       list.replaceChildren();
       if(!result.length)list.append(element('p',!board.length?'目前沒有未結案訂單。ERP 有新訂單時會自動顯示。':'沒有符合條件的訂單。','empty'));
       for(const order of result){
@@ -224,6 +261,8 @@
           element('p',(orderKinds[order.kind]||'組立單')+' · '+(order.sku||'料件待核對')+' · ERP '+order.erpStatus+(assembly?' · 現場 '+stage:'')),
           element('p',(assembly?'完成 '+(progress?.quantity||0)+' / ':'訂購 ')+(order.planned??'—')+' 件'+(order.due?' · 交期 '+order.due:'')),
           control(assembly?'開啟組立單':'查看訂單',()=>{if(!pending){activeBatch=null;load(order.id);}},true));
+        if(reporting(order).due)card.append(element('p','本時段已回報 '+reporting(order).confirmed+' / '+reporting(order).due+' 批'));
+        if(order.reporting?.qc)card.append(element('p','抽檢異常 '+order.reporting.qc+' 件待處置','info-warn'));
         list.append(card);
       }
     }
@@ -237,6 +276,15 @@
   }
   function note(required=false){
     const input=element('textarea');input.rows=2;input.maxLength=160;input.required=required;return input;
+  }
+  function workNote(){
+    const field=element('input');
+    field.maxLength=240;field.placeholder='例如組裝工序、異常或交班事項';
+    return field;
+  }
+  function startForm(main,batch){
+    const content=workNote();
+    formAction(main,actions.start,[['本次生產內容（選填）',content]],()=>begin('start',batch,0,{workNote:content.value}));
   }
   function formAction(main,label,inputs,callback){
     const form=element('form');
@@ -265,7 +313,7 @@
       element('p',source.pickingNumber?'原領料單 '+source.pickingNumber:'原領料尚未確認'));
     if(source.block)main.append(element('p',source.block,'info-warn'));
     if(operatorView()&&source.writable&&!batches.length&&!pending){
-      main.append(control(actions.start,()=>begin('start',null,0),true));
+      startForm(main,null);
     }
     const same=batches.every(batch=>batch.sourceMatches);
     if(batches.length&&!same&&source.writable)main.append(element('p','物料、領料單或訂購數量已變更。請先與生管核對。','info-warn'));
@@ -295,6 +343,52 @@
         }));
     }
   }
+  function renderCheckpoints(panel,batch){
+    const saved=batch.checkpoints||[];
+    const period=detail.reportPeriod;
+    const title=element('h4','上午／下午生產回報');
+    panel.append(title);
+    const summary=element('details');
+    summary.append(element('summary','生產回報紀錄 '+saved.length+' 筆'));
+    for(const receipt of saved){
+      const content=element('article','','info-box');
+      content.append(element('strong',receipt.day+' '+shiftLabels[receipt.slot]+(receipt.late?' · 補報':'')),
+        element('p',reportStates[receipt.status]+' · 本時段 '+receipt.quantity+' 件 · 累計 '+receipt.cumulative+' 件'),
+        element('p','作業 '+time(receipt.activeMs)+' · 暫停 '+time(receipt.pausedMs)+' · '+date.format(new Date(receipt.confirmedAt))),
+        element('p',receipt.note||'組裝 '+batch.job.sku));
+      summary.append(content);
+    }
+    if(saved.length)panel.append(summary);
+    if(!period||pending||['已完成','取消'].includes(detail.source.erpStatus))return;
+    const now=Date.now();
+    const finish=Date.parse(batch.timing.finishedAt||'');
+    const created=Date.parse(batch.dispatch?.occurredAt||batch.timing.startedAt||'');
+    const choices=Object.entries(period.periods).filter(([key,window])=>
+      now>=window.from&&!(Number.isFinite(created)&&created>=window.to)&&!(Number.isFinite(finish)&&finish<window.from)&&
+      !saved.some(receipt=>receipt.day===period.day&&receipt.slot===key));
+    if(!choices.length){if(!saved.length)panel.append(element('p','目前沒有需要回報的時段。'));return;}
+    const slot=element('select'),status=element('select'),content=workNote();
+    const extra=number(Math.max(0,batch.job.quantity-batch.quantity));extra.min='0';extra.value='0';
+    for(const [key] of choices){
+      const opt=element('option',shiftLabels[key]+'回報');opt.value=key;slot.append(opt);
+    }
+    if(choices.some(([key])=>key===period.slot))slot.value=period.slot;
+    for(const [value,label] of Object.entries(reportStates)){
+      const opt=element('option',label);opt.value=value;status.append(opt);
+    }
+    status.value=({paused:'paused',done:'finished',handedOff:'finished',shortClosed:'finished',ready:'not_started'})[batch.status]||'working';
+    const form=formAction(panel,'確認時段回報',[['時段',slot],['本時段狀態',status],['尚未登記的完成件數',extra],['本時段生產內容（選填）',content]],()=>{
+      begin('checkpoint',batch,extra.disabled?0:Number(extra.value),{day:period.day,slot:slot.value,reportStatus:status.value,workNote:content.value});
+    });
+    const hint=element('p','目前累計 '+batch.quantity+' 件，已登記件數會自動帶入。');
+    form.prepend(hint);
+    const allowQty=()=>{
+      const allowed=slot.value===period.slot&&detail.source.writable&&batch.sourceMatches&&batch.status==='running'&&
+        batch.quantity<batch.job.quantity&&!batch.rework;
+      extra.disabled=!allowed;extra.parentElement.hidden=!allowed;
+    };
+    slot.addEventListener('change',allowQty);allowQty();
+  }
   function renderBatch(main,batch){
     const panel=element('section','','info-box');
     const select=activeBatch;
@@ -311,6 +405,14 @@
       (batch.pause.note?' · '+batch.pause.note:'')));
     if(batch.handoff&&!floor)panel.append(element('p','交接回執 '+batch.handoff.eventId+' · '+batch.handoff.handoffQuantity+' 件'));
     if(operatorView()&&batch.status==='done')panel.append(element('p','本批已完工，等待主管確認送檢。','info-box'));
+    const checks=(detail.qcTasks||[]).filter(task=>task.batchId===batch.job.workUnitId);
+    for(const task of checks){
+      const latest=task.attempts.at(-1);
+      panel.append(element('p','製程抽檢 · '+qcStates[task.status]+' · '+task.rule.sampleCount+' 件'+
+        (latest?' · 實檢 '+latest.tested+'／不良 '+latest.bad+(latest.note?' · '+latest.note:''):''),
+        task.status==='issue'?'info-warn':'info-box'));
+    }
+    renderCheckpoints(panel,batch);
     if(detail.source.writable&&batch.sourceMatches&&!pending)batchActions(panel,batch);
     const history=element('details');
     history.append(element('summary','操作回執 '+batch.events.length+' 筆'));
@@ -318,13 +420,14 @@
     for(const event of [...batch.events].reverse()){
       list.append(element('li',date.format(new Date(event.occurredAt))+' · '+(actions[event.type]||event.type)+
         (event.quantityDelta?' · '+event.quantityDelta+' 件':'')+' · '+
-        (event.actorAccess?.label||(floor?(event.actor==='production'?'生管':event.actor):ROLES[event.actor]?.label)||event.actor)));
+        (event.actorAccess?.label||(floor?(event.actor==='production'?'生管':event.actor):ROLES[event.actor]?.label)||event.actor)+
+        (event.workNote||event.pauseNote?' · '+(event.workNote||event.pauseNote):'')));
     }
     history.append(list);panel.append(history);main.append(panel);
   }
   function batchActions(panel,batch){
     const send=(type,qty=0,extra={})=>begin(type,batch,qty,extra);
-    if(batch.status==='ready')panel.append(control(actions.start,()=>send('start'),true));
+    if(batch.status==='ready')startForm(panel,batch);
     if(batch.status==='paused')panel.append(control(actions.resume,()=>send('resume'),true));
     if(batch.status==='running'){
       const remaining=batch.job.quantity-batch.quantity;
@@ -335,7 +438,9 @@
         }));
       }else if(remaining){
         const qty=number(remaining);
-        const form=formAction(panel,actions.report,[['本次完成件數',qty]],()=>send('report',Number(qty.value)));
+        const content=workNote();
+        const form=formAction(panel,actions.report,[['本次完成件數',qty],['生產內容（選填）',content]],
+          ()=>send('report',Number(qty.value),{workNote:content.value}));
         const steps=stack();
         for(const amount of [1,5,10]){
           const step=control('＋'+amount,()=>{
@@ -432,5 +537,109 @@
     }
   },1000);
 
-  window.erpWorkstation={allowed,initial,reset(){loadSequence++;owner=role=board=detail=selected=activeBatch=pending=null;busy=false;}};
+  async function renderQc(host){
+    if(!host||!['qc','vic','manager'].includes(ROLE))return;
+    const ownerToken=TOKEN,ownerRole=ROLE;
+    const current=()=>host.isConnected&&TOKEN===ownerToken&&ROLE===ownerRole;
+    host.replaceChildren(element('p','正在讀取製程抽檢…'));
+    let initial;
+    try{
+      initial=await api('qc-board');
+      if(!initial.ok)throw Error(initial.data.error);
+    }catch(error){
+      if(current())host.replaceChildren(element('p',error.message||'抽檢清單暫時無法讀取。','info-warn'),
+        button('重新讀取',()=>renderQc(host)));
+      return;
+    }
+    if(!current())return;
+    const {settings,rules,tasks}=initial.data;
+    const status=element('p');status.setAttribute('role','status');
+    host.replaceChildren(element('h2','製程抽檢'),status);
+    let submitting=false,drawRequest='';
+    async function save(path,data){
+      if(submitting||!current())return;
+      submitting=true;status.textContent='正在確認…';
+      try{
+        const response=await api(path,data);
+        if(!response.ok)throw Error(response.data.error);
+        if(!current())return;
+        if(path==='qc-draw')drawRequest='';
+        if(response.data.reason){status.textContent=response.data.reason;return;}
+        await renderQc(host);
+      }catch(error){if(current())status.textContent=error.message||'尚未收到回執，請保留原資料並重試。';}
+      finally{submitting=false;}
+    }
+    host.append(element('p','待抽檢 '+tasks.filter(task=>task.status==='pending').length+
+      ' · 異常待處置 '+tasks.filter(task=>task.status==='issue').length+
+      ' · 已啟用規則 '+rules.filter(rule=>rule.enabled).length));
+    const controls=stack();
+    controls.append(button('抽選下一批',()=>{
+      if(!drawRequest)drawRequest=crypto.randomUUID();
+      save('qc-draw',{requestId:drawRequest});
+    },'btn btn-blue'),
+      button('重新讀取',()=>renderQc(host)));
+    host.append(controls);
+    const setup=element('details');
+    setup.append(element('summary','回報時間與抽檢規則'));
+    const limit=number(20);limit.min='0';limit.value=String(settings.qcLimit);
+    const fields=[['每時段最多抽檢批數（0 為關閉）',limit]];
+    const morning=element('input'),afternoon=element('input');
+    morning.type=afternoon.type='time';morning.required=afternoon.required=true;
+    morning.value=settings.morning;afternoon.value=settings.afternoon;
+    if(ownerRole!=='qc')fields.unshift(['上午截止（台北）',morning],['下午截止（台北）',afternoon]);
+    formAction(setup,'儲存時段設定',fields,()=>save('qc-config',{
+      qcLimit:Number(limit.value),...(ownerRole==='qc'?{}:{morning:morning.value,afternoon:afternoon.value}),
+    }));
+    const sku=element('input'),count=number(500),standard=element('textarea'),indexed=element('input'),enabled=element('input');
+    sku.required=true;sku.maxLength=90;standard.required=true;standard.rows=2;standard.maxLength=600;
+    indexed.type=enabled.type='checkbox';
+    const ruleForm=formAction(setup,'儲存料號規則',[['組立料號',sku],['每批應抽件數',count],['檢驗項目與依據',standard],
+      ['成品有固定序號或位置',indexed],['啟用此規則',enabled]],()=>save('qc-rule',{
+      sku:sku.value,sampleCount:Number(count.value),instruction:standard.value,indexed:indexed.checked,enabled:enabled.checked,
+    }));
+    for(const rule of rules)setup.append(button(rule.sku+' · '+rule.sampleCount+' 件 · '+(rule.enabled?'啟用':'停用'),()=>{
+      sku.value=rule.sku;count.value=String(rule.sampleCount);standard.value=rule.instruction;
+      indexed.checked=rule.indexed;enabled.checked=rule.enabled;sku.focus();
+    }));
+    ruleForm.prepend(element('p','請按已核准的料號檢驗規則填寫。啟用後，系統會抽選符合條件的組裝中批次。'));
+    host.append(setup);
+    if(!tasks.length)host.append(element('p','目前沒有製程抽檢任務。'));
+    for(const task of tasks){
+      const card=element('section','','info-box');
+      card.append(element('h3',(task.number||task.orderId)+' · 批次 '+task.batch+' · '+qcStates[task.status]),
+        element('p',task.sku+' · '+date.format(new Date(task.assignedAt))+' · 應抽 '+task.rule.sampleCount+' 件'),
+        element('p',task.rule.instruction));
+      if(task.samplePositions.length)card.append(element('p','指定樣本位置 '+task.samplePositions.join('、')));
+      else card.append(element('p','請從此批可辨識的成品中隨機取樣。'));
+      for(const attempt of task.attempts){
+        card.append(element('p',date.format(new Date(attempt.at))+' · '+(attempt.recheck?'複驗 · ':'')+
+          ({pass:'通過',fail:'異常',defer:'未抽成'})[attempt.result]+' · 實檢 '+attempt.tested+' · 不良 '+attempt.bad+
+          (attempt.note?' · '+attempt.note:'')));
+      }
+      if(['pending','issue'].includes(task.status)){
+        const result=element('select'),tested=number(task.rule.sampleCount),bad=number(task.rule.sampleCount),memo=element('textarea');
+        tested.min=bad.min='0';tested.value=String(task.rule.sampleCount);bad.value='0';memo.maxLength=500;memo.rows=2;
+        for(const [key,label] of [['','請選抽檢結果'],['pass','通過'],['fail','異常'],...(task.status==='pending'?[['defer','未抽成']]:[])]){
+          const option=element('option',label);option.value=key;result.append(option);
+        }
+        result.required=true;
+        result.addEventListener('change',()=>{
+          memo.required=task.status==='issue'||['fail','defer'].includes(result.value);
+          if(result.value==='defer'){tested.value='0';bad.value='0';}
+        });
+        let signature='',requestId='';
+        formAction(card,task.status==='issue'?'儲存複驗':'送出抽檢結果',[
+          ['抽檢結果',result],['實檢件數',tested],['不良件數',bad],['處置／複驗說明',memo],
+        ],()=>{
+          const data={id:task.id,result:result.value,tested:Number(tested.value),bad:Number(bad.value),note:memo.value};
+          const fingerprint=JSON.stringify(data);
+          if(fingerprint!==signature){signature=fingerprint;requestId=crypto.randomUUID();}
+          save('qc-complete',{...data,requestId});
+        });
+      }
+      host.append(card);
+    }
+  }
+
+  window.erpWorkstation={allowed,initial,renderQc,reset(){loadSequence++;owner=role=board=detail=selected=activeBatch=pending=null;busy=false;}};
 })();

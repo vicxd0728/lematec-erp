@@ -2216,6 +2216,11 @@ function floorWorkOrderLink(o){
   const label=isSfgProductionOrder(o)?'現場工單':'生管進度';
   return id?`<a class="btn btn-ghost btn-xs" href="/workstation/?order=${id}" target="_blank" rel="noopener">${label} ↗</a>`:'';
 }
+function floorProductionHistoryLink(o){
+  if(!isSfgProductionOrder(o)||!['已完成','取消'].includes(o.status)||
+    !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(o.id||''))return '';
+  return `<a class="btn btn-ghost btn-xs" href="/workstation/?order=${o.id}&amp;history=1" target="_blank" rel="noopener">生產紀錄 ↗</a>`;
+}
 function resolveOrderPickPlan(o){
   if(!o)throw new Error('找不到訂單，請同步後重試');
   const prod=mats.find(m=>m.id===o.productId);
@@ -7762,7 +7767,8 @@ function workstationLoginTarget(){
   const query=new URLSearchParams(location.search);
   if(query.get('workstation')!=='1')return '';
   const id=query.get('order')||'';
-  return /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)?'/workstation/?order='+id:'/workstation/';
+  return /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)?
+    '/workstation/?order='+id+(query.get('history')==='1'?'&history=1':''):'/workstation/';
 }
 if(workstationLoginTarget())document.getElementById('roleSelect').value='production';
 async function login(){
@@ -18348,7 +18354,7 @@ function _renderOrdersList(tabs, soonOrders=[]){
   ${!data.length?`<tr class="order-empty-row"><td colspan="${canOperate?10:9}" role="status" style="padding:24px;white-space:normal">${!window._coreLoaded?'訂單尚未成功載入，請使用上方同步後再查詢。':orders.length?'目前條件沒有符合訂單；可重設搜尋、狀態與日期條件。':'已載入的訂單清單目前沒有資料。'}${orders.length?'<div style="margin-top:10px"><button class="btn btn-ghost btn-sm" onclick="resetOrderListFilters()">清除全部條件並顯示訂單</button></div>':''}</td></tr>`:''}
   ${data.map(o=>{const isAct=o.status==='待排程'||o.status==='生產中';return`<tr>
     <td data-label="建立日" style="font-family:monospace;font-size:0.625rem;color:var(--text3)">${o.created||'—'}</td>
-    <td data-label="訂單號" style="font-family:monospace;color:var(--text);font-size:0.6875rem;font-weight:600">${escapeHtml(o.no||'—')}<div><button class="btn btn-ghost btn-xs" onclick="openOrderTimeline('${o.id}')" aria-label="查看訂單完整進度" title="查看完整時間軸與原始紀錄">完整進度</button>${floorWorkOrderLink(o)}${isSfgProductionOrder(o)?shortageSourceOrderLink(o.note):''}</div></td>
+    <td data-label="訂單號" style="font-family:monospace;color:var(--text);font-size:0.6875rem;font-weight:600">${escapeHtml(o.no||'—')}<div><button class="btn btn-ghost btn-xs" onclick="openOrderTimeline('${o.id}')" aria-label="查看訂單完整進度" title="查看完整時間軸與原始紀錄">完整進度</button>${floorWorkOrderLink(o)}${floorProductionHistoryLink(o)}${isSfgProductionOrder(o)?shortageSourceOrderLink(o.note):''}</div></td>
     <td data-label="客戶" style="font-size:0.6875rem;font-family:${(o.orderType==='國外'||o.orderType==='overseas'||!o.orderType)?'var(--f-mono)':'var(--f-ui)'}">${escapeHtml(orderCustomerLabel(o))}</td>
     <td data-label="品項" style="font-size:0.75rem;font-weight:600">${renderOrderProduct(o)}<div class="m-only order-mobile-detail">數量：${o.qty||0}${o.unitPrice!==null&&o.unitPrice!==undefined?'｜單價：'+formatOptionalMoney(o.unitPrice):''}｜交期：${o.deadline||'—'}${o.shipDate?'｜出貨：'+o.shipDate:''}</div></td>
     <td class="hide-m" style="font-family:monospace">${o.qty}</td>
@@ -24900,6 +24906,7 @@ function renderQCTab(){
   const tabs=`<div class="qc-tabs" style="margin-bottom:12px">
     <button class="qc-tab${QC_SUB==='pending'?' active':''}" onclick="selectQCSub('pending')">⚡ 待處理<span class="badge" style="background:rgba(245,185,66,.15);color:var(--yellow)">${pendingInboundCount}</span><small>入料</small></button>
     <button class="qc-tab${QC_SUB==='order_qc'?' active':''}" onclick="selectQCSub('order_qc')">📋 訂單檢驗<span class="badge" style="background:rgba(168,85,247,.12);color:var(--purple,#a855f7)">${pendingOrderCount}</span><small>待檢驗</small></button>
+    ${canQC?`<button class="qc-tab${QC_SUB==='production_sample'?' active':''}" onclick="selectQCSub('production_sample')">製程抽檢</button>`:''}
     <button class="qc-tab${QC_SUB==='inspect'?' active':''}" onclick="selectQCSub('inspect')">📥 入料檢驗<span class="badge" style="background:rgba(77,142,245,.12);color:var(--blue)">${_qcInspectionsLoading?'讀取中':_qcInspectionsError?'讀取失敗':!qcInspectionsReady()?'未載入':allInspections.length}</span><small>含歷史</small></button>
     <button class="qc-tab${QC_SUB==='report'?' active':''}" onclick="selectQCSub('report')">📈 歷史紀錄/報表${_qcInspectionsLoading?'<span class="badge" style="background:rgba(77,142,245,.12);color:var(--blue)">讀取中</span>':''}<small>${qcRangeLabel}</small></button>
   </div>`;
@@ -24907,6 +24914,12 @@ function renderQCTab(){
   // ══════════════════════════════
   // tab 1：入料待品檢（原有功能）
   // ══════════════════════════════
+  if(QC_SUB==='production_sample'&&canQC){
+    queueMicrotask(()=>{
+      if(CURRENT_TAB==='qc'&&QC_SUB==='production_sample')window.erpWorkstation?.renderQc?.(document.getElementById('erp-production-qc'));
+    });
+    return tabs+'<section class="panel" style="padding:16px" id="erp-production-qc" aria-label="製程抽檢"></section>';
+  }
   if(QC_SUB==='pending'){
     if(!inboundState.ready)return qcBrief+_notionBar+tabs+renderQCBatchResult()+renderOperationalReadPlaceholder('inbounds','入料待品檢',inboundState);
     const notice=renderQCBatchResult()+renderOperationalReadNotice('inbounds','入料',inboundState)+(inboundFallback?'<div class="info-warn" role="status">目前為 Notion 唯讀備援，通過／退回／批量操作暫停；請先恢復正式入料資料。</div>':'');

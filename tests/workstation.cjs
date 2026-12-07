@@ -211,6 +211,100 @@ test('ERP production role can start and report but cannot dispatch, manage acces
   await send({actorRole,command:command('handoff',unit,4,20,0,{finishEventId:finish.eventId})},403);
 });
 
+test('morning and afternoon receipts preserve content, count each piece once and separate actual work and waiting',async t=>{
+  let now=Date.parse('2026-12-07T08:30:00+08:00');
+  t.mock.method(Date,'now',()=>now);
+  const {source,command,send,db}=await fixture();
+  const unit=randomUUID(),actorRole='production';
+  await send({command:command('dispatch',unit,0,0,0,{requestId:unit,batchQuantity:10})});
+  await send({actorRole,command:command('start',unit,1,10,0,{workNote:'裝配本體'})});
+  await send({actorRole,command:command('pause',unit,2,20,0,{pauseReason:'materials'})});
+  await send({actorRole,command:command('resume',unit,3,40)});
+  await send({actorRole,command:command('report',unit,4,50,4,{workNote:'裝配前四件'})});
+  now=Date.parse('2026-12-07T11:35:00+08:00');
+  const am=command('checkpoint',unit,5,0,1,{day:'2026-12-07',slot:'am',reportStatus:'working',workNote:'上午完成本體'});
+  const rep=await send({actorRole,command:am});
+  const morning=rep.batches[0].checkpoints[0];
+  assert.equal(morning.quantity,5);
+  assert.equal(morning.cumulative,5);
+  assert.equal(morning.pausedMs,20000);
+  assert.ok(morning.activeMs>0);
+  assert.equal(morning.late,true);
+  assert.equal(morning.note,'上午完成本體');
+  assert.equal(rep.batches[0].events.at(-1).workNote,'上午完成本體');
+  assert.equal((await send({actorRole,command:am})).duplicate,true);
+  await send({actorRole,command:{...am,workNote:'已更改'}},409);
+  await send({actorRole,command:{...am,requestId:randomUUID()}},409);
+  assert.equal(db.prepare('SELECT count(*) n FROM floor_events').get().n,6);
+  const board=await send({actorRole,kind:'list',ids:[source.id]});
+  assert.deepEqual(board.reporting[source.id],{due:1,confirmed:1,slots:{am:{due:1,confirmed:1},pm:{due:0,confirmed:0}},qc:0});
+  now=Date.parse('2026-12-07T15:30:00+08:00');
+  const pm=command('checkpoint',unit,6,0,3,{day:'2026-12-07',slot:'pm',reportStatus:'working',workNote:'下午組裝'});
+  const end=await send({actorRole,command:pm});
+  assert.equal(end.batches[0].checkpoints[0].quantity,3);
+  assert.equal(end.batches[0].checkpoints[0].cumulative,8);
+  assert.equal(end.batches[0].checkpoints[0].pausedMs,0);
+  assert.equal(end.totals.quantity,8);
+  const archived=await send({kind:'read',source:{...source,writable:false}});
+  assert.equal(archived.batches[0].checkpoints.length,2);
+});
+
+test('scheduled QC draws only configured running batches and keeps failure, recheck and no-stock workflow separate',async t=>{
+  const now=Date.parse('2026-12-07T10:00:00+08:00');
+  t.mock.method(Date,'now',()=>now);
+  const {source,command,send,db}=await fixture();
+  const unit=randomUUID();
+  await send({command:command('dispatch',unit,0,0,0,{requestId:unit,batchQuantity:10})});
+  await send({command:command('start',unit,1,10)});
+  await send({command:command('report',unit,2,20,6)});
+  const orders=[{id:source.id,number:'TEST-ASSEMBLY',productId:source.productId,planned:source.planned}];
+  const draw={kind:'qc-draw',actorRole:'qc-cron',orders};
+  assert.equal((await send({kind:'qc-armed',actorRole:'qc-cron'})).armed,false);
+  assert.equal((await send(draw)).task,null);
+  const rule={kind:'qc-rule',actorRole:'qc',command:{sku:source.sku,instruction:'按核准工序確認外觀',sampleCount:3,indexed:true,enabled:true}};
+  await send({...rule,actorRole:'production'},403);
+  await send(rule);
+  assert.equal((await send({kind:'qc-armed',actorRole:'qc-cron'})).armed,true);
+  const {task}=await send(draw);
+  assert.equal(task.orderId,source.id);
+  assert.equal(task.samplePositions.length,3);
+  assert.equal(new Set(task.samplePositions).size,3);
+  assert.ok(task.samplePositions.every(n=>n>=1&&n<=6));
+  assert.equal((await send(draw)).task,null);
+  const finish={kind:'qc-complete',actorRole:'qc'};
+  const fail={id:task.id,requestId:randomUUID(),result:'fail',tested:3,bad:1,note:'一件外觀異常'};
+  await send({...finish,command:{...fail,note:''}},400);
+  assert.equal((await send({...finish,command:fail})).task.status,'issue');
+  assert.equal((await send({...finish,command:fail})).duplicate,true);
+  const board=await send({kind:'list',ids:[source.id]});
+  assert.equal(board.reporting[source.id].qc,1);
+  const pass={id:task.id,requestId:randomUUID(),result:'pass',tested:3,bad:0,note:'處置後複驗'};
+  assert.equal((await send({...finish,command:pass})).task.status,'resolved');
+  const work=await send({kind:'read'});
+  assert.equal(work.qcTasks[0].attempts[1].recheck,true);
+  assert.equal(work.batches[0].status,'running');
+  assert.equal(work.batches[0].quantity,6);
+  assert.equal(db.prepare('SELECT count(*) n FROM floor_events').get().n,3);
+  assert.equal(db.prepare('SELECT count(*) n FROM floor_samples').get().n,0);
+});
+
+test('a late accepted production event rolls forward without changing an earlier checkpoint',async t=>{
+  let now=Date.parse('2026-12-07T10:00:00+08:00');
+  t.mock.method(Date,'now',()=>now);
+  const {command,send}=await fixture(),unit=randomUUID(),actorRole='production';
+  await send({command:command('dispatch',unit,0,0,0,{requestId:unit,batchQuantity:10})});
+  await send({actorRole,command:command('start',unit,1,10)});
+  const am=command('checkpoint',unit,2,0,0,{day:'2026-12-07',slot:'am',reportStatus:'working'});
+  assert.equal((await send({actorRole,command:am})).batches[0].checkpoints[0].quantity,0);
+  now=Date.parse('2026-12-07T14:00:00+08:00');
+  const report=await send({actorRole,command:command('report',unit,2,40,4)});
+  const pm=command('checkpoint',unit,3,0,0,{day:'2026-12-07',slot:'pm',reportStatus:'working'});
+  const batch=(await send({actorRole,command:pm})).batches[0];
+  assert.equal(batch.checkpoints[0].quantity,4);
+  assert.deepEqual(batch.checkpoints[0].reportIds,[report.event.eventId]);
+  assert.equal(batch.checkpoints[1].quantity,0);
+});
+
 test('worker denies anonymous and disallowed role requests and keeps exact order and picking validation read-only',async()=>{
   const {workstationId,workstationRoles,floorActions}=await import('../erp-workstation-core.mjs');
   const source=readFileSync(path.join(__dirname,'..','cloudflare-worker-green-wave-c22f-FULL-UPDATED.js'),'utf8');
@@ -268,6 +362,11 @@ test('worker denies anonymous and disallowed role requests and keeps exact order
   assert.deepEqual(await (await context.erpWorkstation(new Request(productionAccess,{headers:{
     Authorization:'Bearer fake','X-ERP-Role':'production',
   }}),env,{},productionAccess)).json(),{signedIn:true});
+  const qcUrl=new URL('https://offline.invalid/api/workstation/qc-board');
+  const qcRead=role=>context.erpWorkstation(new Request(qcUrl,{headers:{Authorization:'Bearer fake','X-ERP-Role':role}}),env,{},qcUrl);
+  assert.equal((await qcRead('production')).status,403);
+  assert.equal((await qcRead('qc')).status,200);
+  assert.equal(stored.kind,'qc-board');
   assert.equal((await read('warehouse')).status,200);
   assert.equal(stored.source.writable,false);
   picked=10;

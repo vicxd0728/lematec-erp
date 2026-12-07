@@ -3,6 +3,7 @@
   "name": "green-wave-c22f",
   "main": "cloudflare-worker-green-wave-c22f-FULL-UPDATED.js",
   "compatibility_date": "2026-06-08",
+  "triggers": {"crons": ["*/10 0-9 * * *"]},
   "durable_objects": {
     "bindings": [{"name": "PRODUCTION_SCHEDULE_GUARD", "class_name": "ProductionScheduleGuard"}]
   },

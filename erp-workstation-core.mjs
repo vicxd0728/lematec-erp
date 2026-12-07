@@ -1,9 +1,12 @@
+import {productionTables,reportSettings,saveReportSettings,reportPeriods,getBatchCheckpoints,captureCheckpoint,
+  qcRules,saveQcRule,qcTaskRows,drawQcTask,completeQcTask} from './erp-production-reporting.mjs';
+
 export const pauseReasons = {
   materials:'待料', quality:'待品檢', equipment:'設備處理', handoff:'交班', other:'其他',
 };
 export const workstationRoles = ['vic','manager','purchase','warehouse','production'];
 export const workstationId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-export const floorActions=['start','pause','resume','report','finish','rework_done'];
+export const floorActions=['start','pause','resume','report','finish','rework_done','checkpoint'];
 
 const transitions = {
   unassigned: {dispatch:'ready'},
@@ -152,6 +155,7 @@ export function openLedger(events, append, job) {
     const reason = typeof command.reason === 'string' ? command.reason.trim() : '';
     const pauseReason = command.pauseReason ?? null;
     const pauseNote = typeof command.pauseNote === 'string' ? command.pauseNote.trim() : '';
+    const workNote=typeof command.workNote==='string'?command.workNote.trim():'';
     const correction = type === 'correct';
     const partialClose = type === 'short_close';
     const reopen = type === 'reopen';
@@ -167,6 +171,7 @@ export function openLedger(events, append, job) {
         typeof occurredAt !== 'string' || !Number.isFinite(Date.parse(occurredAt))) {
       reject(400, '操作資料不完整。請重新讀取工單後再操作。');
     }
+    if(workNote.length>240||(workNote&&!['start','report'].includes(type)))reject(400,'生產內容最多 240 字，可填於開工或回報。');
     const prior = events.find(event => event.requestId === requestId);
     if (prior) {
       const sameDetails = correction
@@ -180,7 +185,7 @@ export function openLedger(events, append, job) {
           ((prior.pauseReason??null)===pauseReason&&(prior.pauseNote??'')===pauseNote));
       if (prior.expectedVersion !== expectedVersion || prior.type !== type ||
           prior.actor !== actorRole || (prior.actorAccess?.id??null)!==(actorAccess?.id??null) ||
-          prior.occurredAt !== occurredAt || !sameDetails) {
+          prior.occurredAt !== occurredAt || (prior.workNote||'')!==workNote || !sameDetails) {
         reject(409, '送出編號已用於另一筆內容。請重新讀取工單。');
       }
       return {event: prior, duplicate: true};
@@ -282,7 +287,7 @@ export function openLedger(events, append, job) {
       sourceRef: job.orderId + '/' + job.lineId, type, occurredAt,
       receivedAt: new Date(now).toISOString(), quantityDelta,
       from: state.status, to: next,
-      ...details,
+      ...details,...(workNote?{workNote}:{}),
     };
     append(event);
     events.push(event);
@@ -294,6 +299,13 @@ export function openLedger(events, append, job) {
 function readEvents(sql, id) {
   return [...sql.exec('SELECT body FROM floor_events WHERE batch_id=? ORDER BY sequence', id)]
     .map(row=>JSON.parse(row.body));
+}
+
+function activityAt(events,job,cutoff){
+  const view=project(events.filter(event=>Date.parse(event.occurredAt)<=cutoff),job);
+  const {activeMs,pausedMs}=view.timing;
+  return {status:view.status,quantity:view.quantity,activeMs:activeMs===null?null:activeMs+(view.runningSince!==null?cutoff-view.runningSince:0),
+    pausedMs:pausedMs===null?null:pausedMs+(view.pause?cutoff-Date.parse(view.pause.startedAt):0)};
 }
 
 function batchState(sql,row,source,now) {
@@ -391,6 +403,38 @@ function atomicWorkstation(sql,payload,now) {
   sql.exec('CREATE TABLE IF NOT EXISTS floor_samples (batch_id TEXT PRIMARY KEY, product_id TEXT NOT NULL, station_id TEXT NOT NULL, ms_per_unit REAL NOT NULL, submitted_at INTEGER NOT NULL)');
   sql.exec('CREATE INDEX IF NOT EXISTS floor_samples_history ON floor_samples(product_id,station_id,submitted_at)');
   sql.exec('CREATE TABLE IF NOT EXISTS floor_totals (order_id TEXT PRIMARY KEY, body TEXT NOT NULL)');
+  productionTables(sql);
+  const {kind,actorRole,source,command}=payload;
+  const qcRole=['qc','vic','manager'].includes(actorRole);
+  if(kind==='qc-armed'||kind==='qc-draw'){
+    if(!qcRole&&actorRole!=='qc-cron')reject(403,'只有品管與主管可抽檢。');
+    if(kind==='qc-armed'){
+      const settings=reportSettings(sql),{day,slot}=reportPeriods(settings,now);
+      const used=[...sql.exec('SELECT id FROM floor_qc_tasks WHERE day=? AND slot=?',day,slot)].length;
+      return {armed:used<settings.qcLimit&&qcRules(sql).some(rule=>rule.enabled)};
+    }
+    if(actorRole!=='qc-cron'&&!workstationId.test(command?.requestId||''))reject(400,'缺少抽選送出編號。');
+    const candidates=[];
+    for(const order of payload.orders){
+      for(const row of sql.exec('SELECT job FROM floor_batches WHERE order_id=?',order.id)){
+        const job=JSON.parse(row.job);
+        if(job.productId!==order.productId||job.orderQuantity!==order.planned)continue;
+        candidates.push({job,number:order.number,state:project(readEvents(sql,job.workUnitId),job)});
+      }
+    }
+    return drawQcTask(sql,{candidates,now,role:actorRole,requestId:command?.requestId});
+  }
+  if(['qc-board','qc-config','qc-rule','qc-complete'].includes(kind)){
+    if(!qcRole)reject(403,'只有品管與主管可處理製程抽檢。');
+    if(kind==='qc-board')return {settings:reportSettings(sql),rules:qcRules(sql),tasks:qcTaskRows(sql)};
+    if(kind==='qc-config')return saveReportSettings(sql,command||{},actorRole,now);
+    if(kind==='qc-rule')return saveQcRule(sql,command||{},actorRole,now);
+    if(!workstationId.test(command?.id||'')||!workstationId.test(command?.requestId||''))reject(400,'請重新讀取抽檢任務。');
+    return completeQcTask(sql,command,actorRole,now,id=>{
+      const batch=[...sql.exec('SELECT job FROM floor_batches WHERE id=?',id)][0];
+      return batch?project(readEvents(sql,id),JSON.parse(batch.job)).quantity:0;
+    });
+  }
   if(payload.kind==='list'){
     const ids=Array.isArray(payload.ids)?[...new Set(payload.ids)]:[];
     const rows=[];
@@ -398,18 +442,52 @@ function atomicWorkstation(sql,payload,now) {
       const chunk=ids.slice(offset,offset+80);
       rows.push(...sql.exec('SELECT order_id,body FROM floor_totals WHERE order_id IN ('+chunk.map(()=>'?').join(',')+')',...chunk));
     }
-    return {totals:Object.fromEntries(rows.map(row=>[row.order_id,JSON.parse(row.body)]))};
+    const period=reportPeriods(reportSettings(sql),now);
+    const reporting={};
+    for(const id of ids){
+      const batches=[...sql.exec('SELECT id,created_at FROM floor_batches WHERE order_id=?',id)];
+      const slots={am:{due:0,confirmed:0},pm:{due:0,confirmed:0}};
+      for(const batch of batches){
+        const events=readEvents(sql,batch.id);
+        const closed=events.findLast(event=>['finish','short_close','reopen'].includes(event.type));
+        for(const [slot,active] of Object.entries(period.periods)){
+          if(active.from>now||batch.created_at>=active.to)continue;
+          if(closed&&closed.type!=='reopen'&&Date.parse(closed.occurredAt)<active.from)continue;
+          slots[slot].due++;
+          if([...sql.exec('SELECT request_id FROM floor_checkpoints WHERE batch_id=? AND day=? AND slot=?',batch.id,period.day,slot)].length)slots[slot].confirmed++;
+        }
+      }
+      if(batches.length){
+        const qc=[...sql.exec("SELECT id FROM floor_qc_tasks WHERE order_id=? AND status='issue'",id)].length;
+        reporting[id]={...slots[period.slot],slots,qc};
+      }
+    }
+    return {totals:Object.fromEntries(rows.map(row=>[row.order_id,JSON.parse(row.body)])),reporting,period};
   }
-  const {source,command,actorRole}=payload;
   const rows=[...sql.exec('SELECT * FROM floor_batches WHERE order_id=? ORDER BY created_at,id',source.id)];
-  const read=()=>rows.map(row=>batchState(sql,row,source,now));
-  if(payload.kind==='read')return {batches:read(),pauseReasons};
+  const read=()=>rows.map(row=>({...batchState(sql,row,source,now),checkpoints:getBatchCheckpoints(sql,row.id)}));
+  const readExtras=()=>({pauseReasons,reportPeriod:reportPeriods(reportSettings(sql),now),qcTasks:qcTaskRows(sql,source.id)});
+  if(payload.kind==='read')return {batches:read(),...readExtras()};
   if(!command||!workstationId.test(command.requestId||'')||!workstationId.test(command.workUnitId||'')) {
     reject(400,'缺少有效的操作或批次編號。');
   }
   let row=rows.find(item=>item.id===command.workUnitId);
   const dispatch=command.type==='dispatch';
   const floorMode=!!actorAccess||actorRole==='production'||payload.floorView===true;
+  if(command.type==='checkpoint'){
+    if(!row)reject(404,'請先開工或選取工單的批次。');
+    const job=JSON.parse(row.job),events=readEvents(sql,row.id);
+    const allowExtra=source.writable&&source.productId===job.productId&&source.pickingId===job.source.pickingId&&source.planned===job.orderQuantity;
+    const {saved,duplicate}=captureCheckpoint({sql,command,row,events,now,role:actorRole,actorId:actorAccess?.id??null,allowExtra,
+      summarize:(items,cutoff)=>activityAt(items,job,cutoff),appendReport:entry=>{
+        openLedger(events,event=>sql.exec('INSERT INTO floor_events (batch_id,sequence,body) VALUES (?,?,?)',
+          row.id,event.expectedVersion+1,JSON.stringify(event)),job).accept(entry,now,actorRole,actorAccess);
+      }});
+    const batches=read();
+    const totals=projectTotals(batches);
+    if(!duplicate&&saved.addedQuantity)sql.exec('INSERT INTO floor_totals (order_id,body) VALUES (?,?) ON CONFLICT(order_id) DO UPDATE SET body=excluded.body',source.id,JSON.stringify(totals));
+    return {event:{requestId:saved.id,eventId:saved.id},duplicate,batches,totals,...readExtras()};
+  }
   const firstStart=floorMode&&command.type==='start'&&command.expectedVersion===0&&command.workUnitId===command.requestId;
   const autoCreate=firstStart&&!rows.length;
   if(floorMode&&!floorActions.includes(command.type))reject(403,'此角色不可操作這項生產功能。');
@@ -472,14 +550,15 @@ function atomicWorkstation(sql,payload,now) {
   const totals=projectTotals(batches);
   sql.exec('INSERT INTO floor_totals (order_id,body) VALUES (?,?) ON CONFLICT(order_id) DO UPDATE SET body=excluded.body',
     source.id,JSON.stringify(totals));
-  return {...receipt,batches,totals,pauseReasons};
+  return {...receipt,batches,totals,...readExtras()};
 }
 
 export async function workstationStorage(request,storage) {
   try {
     const payload=await request.json();
     const activation=payload.actorRole==='floor-invite'&&payload.kind==='access-activate';
-    if(!activation&&!workstationRoles.includes(payload.actorRole)&&payload.actorRole!=='floor')reject(403,'目前角色不可使用生產回報。');
+    const qcAccess=['qc','qc-cron'].includes(payload.actorRole)&&String(payload.kind).startsWith('qc-');
+    if(!activation&&!qcAccess&&!workstationRoles.includes(payload.actorRole)&&payload.actorRole!=='floor')reject(403,'目前角色不可使用生產回報。');
     return Response.json(storage.transactionSync(()=>atomicWorkstation(storage.sql,payload,Date.now())));
   } catch (error) {
     return Response.json({error:error.status?error.message:'生產回報服務暫未確認。請重新讀取或續接原操作。'},

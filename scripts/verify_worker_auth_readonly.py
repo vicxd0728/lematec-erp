@@ -66,6 +66,18 @@ def main():
         ):
             raise RuntimeError("Invalid floor scope for the production role")
         print(f"Production role ERP login and active work scope confirmed: {len(visible_orders)} orders", flush=True)
+        qc_headers={**floor_headers,"X-ERP-Role":"qc"}
+        with urlopen(Request(workstation + "qc-board",headers=qc_headers),timeout=30) as response:
+            qc=json.load(response)
+        if not isinstance(qc.get("settings"),dict) or any(not isinstance(qc.get(key),list) for key in ("rules","tasks")):
+            raise RuntimeError("Workstation QC board is not available")
+        try:
+            urlopen(Request(workstation + "qc-board",headers=production_headers),timeout=30).close()
+        except HTTPError as error:
+            if error.code!=403: raise
+        else:
+            raise RuntimeError("The production role unexpectedly accessed production QC administration")
+        print("Production QC board authorized for QC and denied for production role: PASS",flush=True)
         with urlopen(Request(workstation + "access-codes", headers=floor_headers), timeout=30) as response:
             setup = json.load(response)
         if setup.get("enabled") is not True or not isinstance(setup.get("grants"), list):
@@ -103,6 +115,8 @@ def main():
                 scope = json.load(response)
             if scope.get("source", {}).get("id") != linked["id"] or not isinstance(scope.get("batches"), list):
                 raise RuntimeError("Workstation did not read back the selected exact order")
+            if set(scope.get("reportPeriod",{}).get("periods",{}))!={"am","pm"} or not isinstance(scope.get("qcTasks"),list):
+                raise RuntimeError("The exact order did not expose both reporting periods and QC tasks")
         print(f"Workstation formal read: {len(rows)} orders, exact order detail {'PASS' if linked else 'unavailable (no linked candidate)'}, unauthorized reads denied")
         # Nonexistent exact-match references prove filtering without creating test data.
         for path in ('/api/picking/list?order_id=00000000-0000-4000-8000-000000000000',
