@@ -670,9 +670,9 @@ async function runWorkstationQcSchedule(env){
   await store({kind:'qc-draw',orders});
 }
 
-const workstationActivePick=pick=>!['取消','已取消','已沖銷','已退料','作廢','封存'].includes(pick.status);
+const workstationActivePick=pick=>!['取消','已取消','已沖銷','已退料','作廢','封存','已封存'].includes(cleanText(pick.status));
 const workstationIssuedPick=(pick,planned)=>workstationId.test(pick.id||'')&&
-  ['已領料','已確認扣料'].includes(pick.status)&&Number(pick.production_quantity)===planned;
+  ['已領料','已確認扣料'].includes(cleanText(pick.status))&&Number(pick.production_quantity)===planned;
 const workstationIssuedItems=items=>items.length>0&&items.every(row=>Number(row.required_quantity)>0&&
   Number(row.required_quantity)===Number(row.picked_quantity));
 
@@ -697,6 +697,11 @@ async function workstationSource(env,organizationId,order) {
   source.pickingId=pick.id;
   source.pickingNumber=pick.pick_number;
   if(!workstationIssuedPick(pick,order.planned)) {
+    const quantity=Number(pick.production_quantity);
+    if(['已領料','已確認扣料'].includes(cleanText(pick.status))&&quantity!==order.planned){
+      const recorded=Number.isSafeInteger(quantity)&&quantity>0?quantity+' 件':'待核對';
+      return {...source,block:'領料單生產件數 '+recorded+'，原單 '+order.planned+' 件，請由倉管核對。'};
+    }
     return {...source,block:'領料尚未完成或生產數量不一致，請由倉管核對。'};
   }
   const items=await supabaseAll(env,`/rest/v1/pick_items?organization_id=eq.${org}&pick_list_id=eq.${pick.id}&select=required_quantity,picked_quantity`);

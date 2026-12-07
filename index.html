@@ -13846,6 +13846,26 @@ async function readProductionQueuePages(db,filter,maxPages=10,stillCurrent=()=>t
   }
   throw Error('資料超過本次讀取範圍');
 }
+function productionQueuePickingEvidence(order,pickRows,picksKnown){
+  if(!picksKnown)return {state:'未能確認',next:'正式領料來源待核對，請重新讀取後再安排開工。'};
+  if(!pickRows.length)return {state:'未查到有效領料單',next:'倉管／生管：確認原單領料後，再安排派工。'};
+  if(pickRows.length>1)return {state:'多張有效領料單',next:`找到 ${pickRows.length} 張有效領料單，請由倉管核對原單。`};
+  const pick=pickRows[0],status=String(pick.status||'').trim();
+  const qty=Number(pick.production_quantity);
+  const recorded=Number.isSafeInteger(qty)&&qty>0?qty:null;
+  if(!['已領料','已確認扣料'].includes(status)){
+    const next=isPickingShortage(pick)?'倉管／生管：核對缺料明細與補料進度':'倉管：確認原領料完成後，再安排派工。';
+    return {state:status||'狀態未記錄',qty:recorded,next};
+  }
+  if(!Number.isSafeInteger(order.qty)||order.qty<=0||recorded!==order.qty){
+    return {state:'領料生產件數待核對',qty:recorded,next:'倉管：核對原單數量與領料單生產件數。'};
+  }
+  if(!Array.isArray(pick.items)||!pick.items.length||
+     !pick.items.every(item=>Number(item.required_quantity)>0&&Number(item.required_quantity)===Number(item.picked_quantity))){
+    return {state:'領料明細待核對',qty:recorded,next:'倉管：核對各料件的需求與實際領料數量。'};
+  }
+  return {state:status,qty:recorded,next:'生管：領料量已核對，確認派工與開工。'};
+}
 function productionQueueRows(orders,schedules,picks){
   const picksByOrder=new Map();
   for(const pick of picks||[]){
@@ -13863,14 +13883,12 @@ function productionQueueRows(orders,schedules,picks){
     const legacySchedule=order.no&&scheduleRefs.has(order.no.trim().toLowerCase());
     const pickRows=picksByOrder.get(key)||[];
     const scheduleState=exactSchedule?'已有排程':!schedules?'未能確認':legacySchedule?'舊單號待核對':'未查到排程';
-    const pickingState=pickRows.length?[...new Set(pickRows.map(p=>String(p.status||'').trim()||'狀態未記錄'))].join('、'):
-      picks?'未查到有效領料單':'未能確認';
+    const picking=productionQueuePickingEvidence(order,pickRows,!!picks);
     let status='待安排',reason='目前來源未查到生產排程或有效領料',next='確認 BOM、物料和開工條件，再安排生產';
     if(exactSchedule){
       status='已有排程';reason='已找到原訂單頁 ID 的生產排程';next='檢視現有生產排程';
     }else if(pickRows.length){
       status='已有領料紀錄';reason='已找到原訂單頁 ID 的有效領料單';
-      next=pickRows.every(isPickingPicked)?'核對實際進度，確認是否已開工':'查看領料單，核對尚待處理的作業';
     }else if(legacySchedule||order.hasMany||!key||!order.productId||!order.orderType||!order.qty||!schedules||!picks){
       status='待核對';
       if(!schedules||!picks)reason='排程或領料來源未完整取得';
@@ -13879,8 +13897,8 @@ function productionQueueRows(orders,schedules,picks){
       else reason='原單缺料件、訂單類型或有效數量';
       next='查看原單與來源，確認後再安排';
     }
-    if(pickRows.some(isPickingShortage))next='倉管／生管：核對缺料明細與補料進度';
-    rows.push({...order,status,reason,next,scheduleState,pickingState,pickRows});
+    if(exactSchedule||pickRows.length||!picks)next=picking.next;
+    rows.push({...order,status,reason,next,scheduleState,pickingState:picking.state,pickingQty:picking.qty,pickRows});
   }
   const rank={'待安排':0,'待核對':1,'已有領料紀錄':2,'已有排程':3};
   return rows.sort((a,b)=>rank[a.status]-rank[b.status]||(a.due||'9999').localeCompare(b.due||'9999')||a.no.localeCompare(b.no));
@@ -13978,7 +13996,7 @@ function renderProductionQueue(){
     <h3 style="margin:0 0 8px">${escapeHtml(row.no||'未編號')} · ${escapeHtml(row.matCode||'料號待核對')}</h3>
     <p><b>排程</b> · ${escapeHtml(row.scheduleState)}<br><b>領料</b> · ${escapeHtml(row.pickingState)}</p>
     ${row.status==='待核對'?`<p><b>待核對</b> · ${escapeHtml(row.reason)}</p>`:''}
-    <p>原單數量 ${row.qty??'待核對'} · 交期 ${escapeHtml(row.due||'未填')}</p>
+    <p>原單數量 ${row.qty??'待核對'}${row.pickRows.length===1?` · 領料單生產件數 ${row.pickingQty??'待核對'}`:''} · 交期 ${escapeHtml(row.due||'未填')}</p>
     <p>${escapeHtml(row.next)}</p>
     ${canViewPicking&&row.pickRows.some(pick=>pick.id)?`<details class="order-work-hint">
       <summary>查看領料明細（${row.pickRows.length} 筆）</summary>

@@ -38,7 +38,7 @@ function setup(orders = []) {
     ROLE: 'purchase',
     TOKEN: 'fixture',
     canonicalPageId: value => String(value || '').replace(/-/g,'').toLowerCase(),
-    ORDER_PICKING_INACTIVE_STATUSES: new Set(['取消','已沖銷']),
+    ORDER_PICKING_INACTIVE_STATUSES: new Set(['取消','已沖銷','已封存']),
     ROLES: {purchase:{tabs:['orders','qc','schedule']},qc:{tabs:['qc','schedule']},viewer:{tabs:['schedule','orders']},manager:{tabs:['orders','picking','schedule']}},
   });
   vm.runInContext(html.slice(html.indexOf('function erpOrderMatchesType('),html.indexOf('function floorWorkOrderLink(')),ctx);
@@ -665,7 +665,8 @@ test('production queue keeps scheduling and picking independent and opens only t
     {id:'order-b',no:'QA-B',orderType:'半成品',qty:15,productId:'mat-b'}];
   const picks=[
     {id:'pick-a',pick_number:'PK-SAME',source_order_notion_page_id:'ordera',status:'缺料待補'},
-    {id:'pick-b',pick_number:'PK-SAME',source_order_notion_page_id:'order-b',status:'已領料'},
+    {id:'pick-b',pick_number:'PK-SAME',source_order_notion_page_id:'order-b',status:'已領料',production_quantity:15,
+      items:[{required_quantity:15,picked_quantity:15}]},
     {id:'inactive',source_order_notion_page_id:'order-a',status:'已沖銷'},
   ];
   const rows=ctx.productionQueueRows(orders,[{ref:'order-a'}],picks);
@@ -692,6 +693,23 @@ test('production queue keeps scheduling and picking independent and opens only t
   ctx.ROLE='viewer';
   ctx.openProductionQueuePick('order-b','pick-b');
   assert.deepEqual(opened,['pick-a']);
+});
+test('an exact schedule does not conceal absent, ambiguous or incorrect stock-issue evidence',()=>{
+  const ctx=setup();
+  const order={id:'order-a',no:'SFG-QA',orderType:'半成品',qty:120,productId:'mat-a'};
+  const schedule=[{ref:order.id}];
+  const good={id:'pick-a',source_order_notion_page_id:order.id,status:'已領料',production_quantity:120,
+    items:[{required_quantity:240,picked_quantity:240}]};
+  const read=picks=>ctx.productionQueueRows([order],schedule,picks)[0];
+  assert.equal(read([]).scheduleState,'已有排程');
+  assert.match(read([]).next,/確認原單領料後/);
+  assert.match(read(null).next,/正式領料來源待核對/);
+  assert.equal(read([good,{...good,id:'pick-b'}]).pickingState,'多張有效領料單');
+  assert.equal(read([{...good,production_quantity:100}]).pickingState,'領料生產件數待核對');
+  assert.equal(read([{...good,production_quantity:100}]).pickingQty,100);
+  assert.equal(read([{...good,items:[{required_quantity:240,picked_quantity:239}]}]).pickingState,'領料明細待核對');
+  assert.equal(read([good,{...good,id:'pick-closed',status:'已封存'}]).pickingState,'已領料');
+  assert.match(read([good]).next,/領料量已核對/);
 });
 test('production queue comparison filters the very same assembly and ERP status',()=>{
   const ctx=setup(),opened=[];

@@ -887,8 +887,8 @@ function atomicWorkstation(sql,payload,now) {
       organizationId:source.organizationId,stationId:'assembly',sku:source.sku,unit:'件',quantity,
       orderQuantity:source.planned,batch:rows.length+1,window,source:source.customerProduction?
         {pickingId:null,productionOrderId:source.id}:{pickingId:source.pickingId,pickingStatus:'issued'}};
-    row={id:job.workUnitId,job:JSON.stringify(job)};
-    sql.exec('INSERT INTO floor_batches (id,order_id,job,created_at) VALUES (?,?,?,?)',row.id,source.id,row.job,now);
+    row={id:job.workUnitId,job:JSON.stringify(job),created_at:now};
+    sql.exec('INSERT INTO floor_batches (id,order_id,job,created_at) VALUES (?,?,?,?)',row.id,source.id,row.job,row.created_at);
     rows.push(row);
   }
   if(!row)reject(404,'找不到這張訂單的批次。');

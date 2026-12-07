@@ -253,6 +253,17 @@ test('first operator start creates a single full batch only after valid picking,
   assert.equal(db.prepare('SELECT count(*) n FROM floor_events').get().n,2);
 });
 
+test('a new ERP batch has the same reporting slots before and after readback',async t=>{
+  t.mock.method(Date,'now',()=>Date.parse('2026-12-07T09:00:00+08:00'));
+  const {command,send}=await fixture();
+  const id=randomUUID(),actorRole='production';
+  const result=await send({actorRole,erpPlanning:true,command:command('start',id,0,1,0,{requestId:id})});
+  const options=[{day:'2026-12-07',slots:['am']}];
+  assert.deepEqual(result.batches[0].checkpointOptions,options);
+  const refreshed=await send({kind:'read',actorRole,erpPlanning:true});
+  assert.deepEqual(refreshed.batches[0].checkpointOptions,options);
+});
+
 test('pending invitation expiration and revocation leave the device unactivated',async()=>{
   const {send,db}=await fixture();
   for(const revoked of [true,false]){
@@ -517,7 +528,7 @@ test('worker denies anonymous and disallowed role requests and keeps exact order
     '訂單號':{title:[{plain_text:'SFG-ISOLATED'}]},'訂單類型':{select:{name:'半成品'}},
     '狀態':{select:{name:'生產中'}},'訂購數量':{number:10},'成品':{relation:[{id:productId}]},
   }};
-  let picked=6, stored, allowFloor=false, sourceReads=0, materialReads=0;
+  let picked=6,pickQuantity=10,includeArchived=false,stored,allowFloor=false,sourceReads=0,materialReads=0;
   const context=vm.createContext({
     Response, URL, AbortSignal, workstationId,workstationRoles,orderProgressRoles,floorActions,orderWorkActions,crypto,TextEncoder,Uint8Array,
     BOARD_DB:{orders:db},canonicalNotionId:v=>String(v||'').replace(/-/g,'').toLowerCase(),
@@ -549,7 +560,8 @@ test('worker denies anonymous and disallowed role requests and keeps exact order
       assert.equal(options,undefined);
       if(url.includes('/materials?')){assert.ok(url.includes(productId));return [{id:randomUUID(),sku:'CHECK-SKU'}];}
       assert.ok(url.includes('source_order_notion_page_id=eq.'+orderId));
-      return [{id:pickId,pick_number:'PK-ISOLATED',status:'已領料',production_quantity:10}];
+      return [{id:pickId,pick_number:'PK-ISOLATED',status:'已領料',production_quantity:pickQuantity},
+        ...(includeArchived?[{id:randomUUID(),status:'已封存',production_quantity:10}]:[])];
     },
     supabaseAll:async (_env,url)=>{assert.ok(url.includes('pick_list_id=eq.'+pickId));return [{required_quantity:10,picked_quantity:picked}];},
   });
@@ -613,6 +625,12 @@ test('worker denies anonymous and disallowed role requests and keeps exact order
   assert.equal((await read('warehouse')).status,200);
   assert.equal(stored.source.writable,false);
   picked=10;
+  pickQuantity=8;
+  assert.equal((await read('purchase')).status,200);
+  assert.equal(stored.source.writable,false);
+  assert.match(stored.source.block,/領料單生產件數 8 件，原單 10 件/);
+  pickQuantity=10;
+  includeArchived=true;
   assert.equal((await read('purchase')).status,200);
   assert.equal(stored.source.writable,true);
   assert.equal(stored.source.pickingId,pickId);

@@ -746,6 +746,13 @@
     const quantitySummary=floor&&detail.productionDays?'':' · 累計 '+finished+'／'+(source.planned??'—')+' 件'+
       (Number.isFinite(source.planned)?' · 剩 '+Math.max(0,source.planned-finished)+' 件':'');
     orderMeta.append(element('p','ERP '+source.erpStatus+quantitySummary));
+    if(!floor&&!detail.linkedAssembly&&Number.isFinite(source.planned)){
+      const remaining=source.planned-allocated;
+      const summary=element('p','已派工 '+allocated+'／'+source.planned+' 件 · '+
+        (remaining>=0?'尚未派工 '+remaining+' 件':'已派工超出原單 '+Math.abs(remaining)+' 件'),'ws-muted');
+      summary.dataset.dispatchSummary='';
+      orderMeta.append(summary);
+    }
     if(!source.customerProduction)orderMeta.append(element('p',source.pickingNumber?'原領料單 '+source.pickingNumber:'原領料尚未確認','ws-muted'));
     if(floor){
       identity.append(orderMeta);
