@@ -12,7 +12,7 @@ function harness(){
   BOARD_DB:{orders:'orders'},erpBearerToken:()=> 'isolated-token',corderRecoveryNotion:async()=>structuredClone(page),
   respOK:(_,v)=>json(v),resp400:(_,error)=>json({error},400),resp500:(_,error)=>json({error},500),jh:()=>({'Content-Type':'application/json'}),taipeiISOString:()=> '2026-11-24T10:00:00+08:00',
   getSupabaseInventoryContext:async()=>({organization:{id:'org'},warehouse:{id:'wh'}}),
-  isUuid:()=>false,inventoryTransactionType:()=> 'outbound',deterministicUuid:async()=> 'stable-pick',sha256Short:async v=>v,
+  isUuid:()=>false,workstationId:/^[a-f0-9-]{36}$/i,inventoryTransactionType:()=> 'outbound',deterministicUuid:async()=> 'stable-pick',sha256Short:async v=>v,
   normalizePickingItems:v=>v,
   supabaseSingle:async(_,path)=>{state.reads.push(path);return structuredClone(parent);},
   resolveSupabaseMaterial:async(_,org,item,sku)=>{assert.equal(org,'org');return structuredClone([parent,...children].find(m=>m.sku===sku));},
@@ -77,6 +77,23 @@ test('already committed pending batch returns original receipts without another 
  const h=harness();h.pick();h.edges=[];
  h.receipts=h.stored.map(i=>({id:'tx-'+i.material_id,material_id:i.material_id,source_type:'order_pick_batch',source_number:'PK-1',warehouse_id:'wh',quantity_delta:-i.required_quantity,quantity_before:100,quantity_after:100-i.required_quantity}));
  const r=await h.batch();assert.equal(r.status,200,JSON.stringify(r.body));assert.equal(r.body.duplicate,true);assert.equal(h.writes.length,0);assert.equal(r.body.items[0].transaction_id,'tx-a');
+});
+test('standard assembly reuses the original order key and blocks partial historical evidence',async()=>{
+ const h=harness();h.page.properties['訂單類型'].select.name='半成品';h.pick();
+ h.children[0].sku='Y-A';h.children[1].sku='Y-B';
+ const moves=[{sku:'Y-A',delta:-6},{sku:'Y-B',delta:-3}];
+ const first=await h.batch(moves),retry=await h.batch(moves,'different-client-key');
+ assert.equal(first.status,200,JSON.stringify(first.body));
+ assert.equal(retry.body.duplicate,true);
+ assert.equal(new Set(h.keys).size,1);assert.match(h.keys[0],/^order_pick:/);
+ h.writes.length=0;
+ h.receipts=[{id:'partial',material_id:'a',source_type:'order_pick_batch',source_number:'PK-1',warehouse_id:'wh',quantity_delta:-5}];
+ const partial=await h.batch(moves);
+ assert.equal(partial.status,500);assert.match(partial.body.error,/部分扣庫憑證/);
+ h.receipts=[];h.stored[0].picked_quantity=5;
+ const missing=await h.batch(moves);
+ assert.equal(missing.status,500);assert.match(missing.body.error,/已有實領紀錄/);
+ assert.equal(h.writes.length,0);
 });
 test('changed saved manifest, foreign receipts or returned receipts never debit',async()=>{
  for(const mode of ['stored','foreign','partial','return','no-pick','changed-BOM','unowned','legacy-type']){

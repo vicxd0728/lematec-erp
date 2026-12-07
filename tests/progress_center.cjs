@@ -16,7 +16,11 @@ function setup(orders = []) {
     window: { _coreLoaded: true },
     Date,
     CURRENT_TAB: 'schedule',
-    document: { getElementById: () => ({ innerHTML: '' }) },
+    document: { getElementById: () => ({ innerHTML: '' }),addEventListener:()=>{},querySelectorAll:()=>[] },
+    setInterval:()=>{},
+    PROXY:'https://offline.invalid',
+    erpWorkerHeaders:()=>({}),
+    fetch:async()=>({ok:false,json:async()=>({})}),
     renderTab: () => {},
     renderSchedule: () => '<div>legacy schedule</div>',
     loadSchedule: async () => {},
@@ -681,7 +685,7 @@ test('production queue keeps scheduling and picking independent and opens only t
   ctx.fixtureRows=rows;
   vm.runInContext("productionQueue={owner:TOKEN,role:ROLE,rows:fixtureRows,total:2,missing:[],readAt:''}",ctx);
   const markup=ctx.renderProductionQueue();
-  assert.match(markup,/待排程組立單 2 筆/);
+  assert.match(markup,/清單共 2 筆/);
   assert.match(markup,/已有領料紀錄 <b>1<\/b>/);
   assert.match(markup,/已有排程 <b>1<\/b>/);
   assert.match(markup,/<b>排程<\/b> · 已有排程<br><b>領料<\/b> · 缺料待補/);
@@ -709,7 +713,19 @@ test('an exact schedule does not conceal absent, ambiguous or incorrect stock-is
   assert.equal(read([{...good,production_quantity:100}]).pickingQty,100);
   assert.equal(read([{...good,items:[{required_quantity:240,picked_quantity:239}]}]).pickingState,'領料明細待核對');
   assert.equal(read([good,{...good,id:'pick-closed',status:'已封存'}]).pickingState,'已領料');
-  assert.match(read([good]).next,/領料量已核對/);
+  assert.match(read([good]).next,/等候生管來源核對/);
+});
+test('a stocked assembly remains available after ERP moves to production until fully dispatched',()=>{
+  const ctx=setup();
+  const order={id:'order-a',no:'SFG-QA-024',orderType:'半成品',qty:120,productId:'mat-a',erpStatus:'生產中'};
+  const pick={id:'pick-a',source_order_notion_page_id:order.id,status:'已領料',production_quantity:120,
+    items:[{required_quantity:240,picked_quantity:240}]};
+  const work={issueState:'issued',planned:120,progress:{allocated:60}};
+  const read=()=>ctx.productionQueueRows([order],[],[pick],new Map([['ordera',work]]));
+  assert.equal(read()[0].status,'可派工');
+  assert.equal(read()[0].next,'尚未派工 60 件');
+  work.issueState='pending';assert.equal(read().length,0);
+  work.issueState='issued';work.progress.allocated=120;assert.equal(read().length,0);
 });
 test('production queue comparison filters the very same assembly and ERP status',()=>{
   const ctx=setup(),opened=[];

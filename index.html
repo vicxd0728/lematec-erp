@@ -10480,20 +10480,23 @@ async function applyInventoryBatchAndMirror(changes,{reason='',refNo='',sourceTy
       }
       let mirrorPending=false;
       let mirrorError='';
-      try{
-        assertNotionPage(
-          await updatePage(item.pageId,{'目前庫存':{number:after}},{skipInventorySync:true}),
-          `Notion 庫存鏡像 ${item.snap.sku}`
-        );
-      }catch(e){
-        mirrorPending=true;
-        mirrorError=e.message||String(e);
-        queueInventoryNotionMirror(item.pageId,after,item.snap.sku,mirrorError);
-      }
-      const local=mats.find(m=>m.id===item.pageId);
-      if(local){
-        local.stock=after;
-        local.qty=after;
+      // An order replay returns the original receipt, whose balance may be older than today's stock.
+      if(sourceType!=='order_pick_batch'||result.duplicate!==true){
+        try{
+          assertNotionPage(
+            await updatePage(item.pageId,{'目前庫存':{number:after}},{skipInventorySync:true}),
+            `Notion 庫存鏡像 ${item.snap.sku}`
+          );
+        }catch(e){
+          mirrorPending=true;
+          mirrorError=e.message||String(e);
+          queueInventoryNotionMirror(item.pageId,after,item.snap.sku,mirrorError);
+        }
+        const local=mats.find(m=>m.id===item.pageId);
+        if(local){
+          local.stock=after;
+          local.qty=after;
+        }
       }
       output.push({
         pageId:item.pageId,
@@ -13832,6 +13835,11 @@ function renderProgressCenter(){
 }
 
 let productionQueue=null;
+function refreshVisibleProduction(){
+  if(!TOKEN||CURRENT_TAB!=='schedule'||document.hidden||isModalOpen())return;
+  if(progressCenterView==='productionQueue')loadProductionQueue(true);
+  if(progressCenterView==='workstation')refreshEmbeddedProduction();
+}
 function canViewProductionQueue(){
   return !!TOKEN&&['vic','manager'].includes(ROLE);
 }
@@ -13875,9 +13883,9 @@ function productionQueuePickingEvidence(order,pickRows,picksKnown){
      !pick.items.every(item=>Number(item.required_quantity)>0&&Number(item.required_quantity)===Number(item.picked_quantity))){
     return {state:'領料明細待核對',qty:recorded,next:'倉管：核對各料件的需求與實際領料數量。'};
   }
-  return {state:status,qty:recorded,next:'生管：領料量已核對，確認派工與開工。'};
+  return {state:status,qty:recorded,next:'領料數量相符，等候生管來源核對。'};
 }
-function productionQueueRows(orders,schedules,picks){
+function productionQueueRows(orders,schedules,picks,planning){
   const picksByOrder=new Map();
   for(const pick of picks||[]){
     const key=canonicalPageId(pick.source_order_notion_page_id);
@@ -13895,6 +13903,8 @@ function productionQueueRows(orders,schedules,picks){
     const pickRows=picksByOrder.get(key)||[];
     const scheduleState=exactSchedule?'已有排程':!schedules?'未能確認':legacySchedule?'舊單號待核對':'未查到排程';
     const picking=productionQueuePickingEvidence(order,pickRows,!!picks);
+    const work=planning?.get(key);
+    const allocated=work?.progress?.allocated??0;
     let status='待安排',reason='目前來源未查到生產排程或有效領料',next='確認 BOM、物料和開工條件，再安排生產';
     if(exactSchedule){
       status='已有排程';reason='已找到原訂單頁 ID 的生產排程';next='檢視現有生產排程';
@@ -13909,28 +13919,41 @@ function productionQueueRows(orders,schedules,picks){
       next='查看原單與來源，確認後再安排';
     }
     if(exactSchedule||pickRows.length||!picks)next=picking.next;
+    const picked=['已領料','已確認扣料'].includes(picking.state);
+    if(picked&&work?.issueState==='issued'&&work.planned===order.qty&&allocated<order.qty){
+      status='可派工';next=`尚未派工 ${order.qty-allocated} 件`;
+    }else if(picked&&planning){
+      next=work?.issueState==='issued'&&allocated>=order.qty?'已全數派工，可到生管查看。':'生管來源待核對，請重查正式領料與原單。';
+    }
+    if(order.erpStatus!=='待排程'&&order.erpStatus&&status!=='可派工')continue;
     rows.push({...order,status,reason,next,scheduleState,pickingState:picking.state,pickingQty:picking.qty,pickRows});
   }
-  const rank={'待安排':0,'待核對':1,'已有領料紀錄':2,'已有排程':3};
+  const rank={'可派工':0,'待安排':1,'待核對':2,'已有領料紀錄':3,'已有排程':4};
   return rows.sort((a,b)=>rank[a.status]-rank[b.status]||(a.due||'9999').localeCompare(b.due||'9999')||a.no.localeCompare(b.no));
 }
-async function loadProductionQueue(){
+async function loadProductionQueue(background=false){
   if(!canViewProductionQueue())return;
   const current=currentProductionQueue();
   if(current?.loading)return current.promise;
-  const snapshot={owner:TOKEN,role:ROLE,loading:true};
+  if(background&&current?.checkedAt&&Date.now()-current.checkedAt<10000)return;
+  const snapshot={owner:TOKEN,role:ROLE,loading:true,previous:background&&current?.rows?current:null};
   productionQueue=snapshot;
   const stillCurrent=()=>currentProductionQueue()===snapshot;
   const redraw=()=>{
-    if(CURRENT_TAB==='schedule'&&progressCenterView==='productionQueue'&&stillCurrent())renderTab('schedule');
+    if(CURRENT_TAB!=='schedule'||progressCenterView!=='productionQueue'||!stillCurrent())return;
+    const expanded=Array.from(document.querySelectorAll('[data-queue-pick-details][open]'),item=>item.dataset.queuePickDetails);
+    renderTab('schedule');
+    for(const item of document.querySelectorAll('[data-queue-pick-details]'))item.open=expanded.includes(item.dataset.queuePickDetails);
   };
-  redraw();
-  snapshot.promise=readProductionQueueSnapshot(snapshot,stillCurrent).finally(()=>{snapshot.loading=false;redraw();});
+  if(!snapshot.previous)redraw();
+  snapshot.promise=readProductionQueueSnapshot(snapshot,stillCurrent).finally(()=>{
+    snapshot.loading=false;snapshot.previous=null;snapshot.checkedAt=Date.now();redraw();
+  });
   return snapshot.promise;
 }
 async function readProductionQueueSnapshot(snapshot,stillCurrent){
   try{
-    const [ordersRead,scheduleRead,pickRead,inventoryVersionRead]=await Promise.allSettled([
+    const [ordersRead,scheduleRead,pickRead,inventoryVersionRead,planningRead]=await Promise.allSettled([
       readProductionQueuePages(DB.orders,{property:'狀態',select:{equals:'待排程'}},10,stillCurrent),
       readProductionQueuePages(DB.schedule,{property:'類型',select:{equals:'生產'}},10,stillCurrent),
       pickingWorkerRequest('/api/picking/list?limit=5000').then(data=>{
@@ -13938,6 +13961,11 @@ async function readProductionQueueSnapshot(snapshot,stillCurrent){
         return data.rows;
       }),
       fetchWorkerInventoryVersions({signal:AbortSignal.timeout(6000)}),
+      fetch(PROXY+'/api/workstation/orders?planning=1',{headers:erpWorkerHeaders(),cache:'no-store',signal:AbortSignal.timeout(18000)}).then(async response=>{
+        const data=await response.json();
+        if(!response.ok||data.source!=='notion'||!Array.isArray(data.orders))throw Error('生管來源未完整取得');
+        return new Map(data.orders.filter(order=>order.kind==='assembly').map(order=>[canonicalPageId(order.id),order]));
+      }),
     ]);
     if(!stillCurrent())return;
     if(ordersRead.status==='rejected')throw Error('訂單清單未完整取得，請稍後重試');
@@ -13948,14 +13976,21 @@ async function readProductionQueueSnapshot(snapshot,stillCurrent){
         productId:relation[0]?.id,
         hasMany:relation.length>1||p['成品']?.has_more,qty:Number.isSafeInteger(qty)&&qty>0?qty:null,
         matCode:getRichText(p,'料件編號')||mats.find(m=>m.id===relation[0]?.id)?.code||'',
-        due:p['交期']?.date?.start||''};
+        due:p['交期']?.date?.start||'',erpStatus:'待排程'};
     });
     const schedules=scheduleRead.status==='fulfilled'?scheduleRead.value.filter(p=>!p.archived&&!p.in_trash)
       .map(p=>({ref:getRichText(p.properties,'關聯訂單號')})):null;
     const picks=pickRead.status==='fulfilled'?pickRead.value:null;
     snapshot.total=orders.length;
-    snapshot.rows=productionQueueRows(orders,schedules,picks);
-    snapshot.missing=[!schedules&&'生產排程',!picks&&'領料'].filter(Boolean);
+    const planning=planningRead.status==='fulfilled'?planningRead.value:null;
+    const pending=new Set(orders.map(order=>canonicalPageId(order.id)));
+    for(const [key,work] of planning||[]){
+      if(pending.has(key)||!['待排程','待生產','生產中'].includes(work.erpStatus)||work.issueState!=='issued')continue;
+      orders.push({id:work.id,no:work.number,orderType:'半成品',productId:work.productId,qty:work.planned,
+        matCode:work.sku,due:work.due,erpStatus:work.erpStatus});
+    }
+    snapshot.rows=productionQueueRows(orders,schedules,picks,planning);
+    snapshot.missing=[!schedules&&'生產排程',!picks&&'領料',(!planning||[...planning.values()].some(work=>work.issueState==='unknown'))&&'生管派工'].filter(Boolean);
     snapshot.inventoryVersions=inventoryVersionRead.status==='fulfilled'?inventoryVersionRead.value:null;
     snapshot.readAt=new Date().toLocaleString('zh-TW',{timeZone:'Asia/Taipei',hour12:false});
   }catch(error){snapshot.error=error.message;}
@@ -13979,7 +14014,8 @@ function renderProductionQueueMaterials(row,current){
     <p>依本次核對的正式庫存快照。保留量、品檢隔離與現場條件需另行確認。</p></details>`;
 }
 function openProductionQueuePick(orderId,pickId){
-  const state=currentProductionQueue();
+  const current=currentProductionQueue();
+  const state=current?.previous||current;
   if(!state||state.loading||state.error||!ROLES[ROLE]?.tabs.includes('picking'))return;
   const pick=state.rows.find(row=>row.id===orderId)?.pickRows.find(row=>row.id===pickId);
   if(!pick)return showToast('這張領料單已不在本次訂單的查詢結果，請重新核對來源','warn');
@@ -13993,14 +14029,14 @@ function openProductionQueueInOrders(){
   switchTab('orders');
 }
 function renderProductionQueue(){
-  const state=currentProductionQueue();
-  const header='<section class="module-brief"><div><h2>待安排生產</h2><p>從 ERP「待排程」訂單挑出組立單，依原單核對排程與領料。交期取自原單，開工日須等物料及現場確認。</p></div></section>';
+  const current=currentProductionQueue(),state=current?.previous||current;
+  const header='<section class="module-brief"><div><h2>待安排生產</h2><p>檢視待排程組立單，以及領料已齊、仍有件數可派工的原單。</p></div></section>';
   const refresh='<button type="button" class="btn btn-ghost btn-sm" onclick="loadProductionQueue()">重新核對來源</button>';
   if(state?.loading)return header+'<div class="loading-row" role="status">正在讀取訂單、排程與領料…</div>';
   if(!state||state.error)return header+`<div class="info-warn" role="status">${escapeHtml(state?.error||'尚未讀取來源。')} ${refresh}</div>`;
   const materialsCurrent=productionQueueMaterialsCurrent(state.inventoryVersions);
   const canViewPicking=ROLES[ROLE]?.tabs.includes('picking');
-  const stageCounts={'待安排':0,'待核對':0,'已有領料紀錄':0,'已有排程':0};
+  const stageCounts={'待安排':0,'待核對':0,'已有領料紀錄':0,'已有排程':0,'可派工':0};
   for(const row of state.rows)stageCounts[row.status]++;
   const compare=ROLES[ROLE]?.tabs.includes('orders')?'<button type="button" class="btn btn-ghost btn-sm" onclick="openProductionQueueInOrders()">到訂單核對待排程組立單</button>':'';
   const cards=state.rows.map(row=>`<article class="panel" style="min-width:0;overflow-wrap:anywhere">
@@ -14008,23 +14044,28 @@ function renderProductionQueue(){
     <p><b>排程</b> · ${escapeHtml(row.scheduleState)}<br><b>領料</b> · ${escapeHtml(row.pickingState)}</p>
     ${row.status==='待核對'?`<p><b>待核對</b> · ${escapeHtml(row.reason)}</p>`:''}
     <p>原單數量 ${row.qty??'待核對'}${row.pickRows.length===1?` · 領料單生產件數 ${row.pickingQty??'待核對'}`:''} · 交期 ${escapeHtml(row.due||'未填')}</p>
+    ${row.status==='可派工'?'<p><strong>可派工</strong></p>':''}
     <p>${escapeHtml(row.next)}</p>
-    ${canViewPicking&&row.pickRows.some(pick=>pick.id)?`<details class="order-work-hint">
+    ${canViewPicking&&row.pickRows.some(pick=>pick.id)?`<details class="order-work-hint" data-queue-pick-details="${escapeHtml(row.id)}">
       <summary>查看領料明細（${row.pickRows.length} 筆）</summary>
+      ${row.pickRows.length===1&&row.pickRows[0].items?.length?`<ul>${row.pickRows[0].items.map(item=>
+        `<li>${escapeHtml(item.sku||item.name||'料件')} · 實領 ${escapeHtml(item.picked_quantity??'待核對')}／需求 ${escapeHtml(item.required_quantity??'待核對')}</li>`
+      ).join('')}</ul>`:''}
       <div class="production-plan-actions">${row.pickRows.filter(pick=>pick.id).map(pick=>`<button type="button" class="btn btn-ghost btn-sm" style="white-space:normal" data-order-id="${escapeHtml(row.id)}" data-pick-id="${escapeHtml(pick.id)}" onclick="openProductionQueuePick(this.dataset.orderId,this.dataset.pickId)">${escapeHtml(pick.pick_number||'未編號領料單')} · ${escapeHtml(pick.status||'狀態未記錄')}</button>`).join('')}</div>
     </details>`:''}
     ${renderProductionQueueMaterials(row,materialsCurrent)}
     ${row.status==='待安排'&&scheduleCanEdit()? `<button type="button" class="btn btn-blue btn-sm" data-order-id="${escapeHtml(row.id)}" onclick="scheduleOpenQueueOrder(this.dataset.orderId)">安排生產</button>`:''}
+    ${row.status==='可派工'?`<button type="button" class="btn btn-blue btn-sm" data-order-id="${escapeHtml(row.id)}" onclick="openErpProductionOrder(this.dataset.orderId)">到生管派工</button>`:''}
     <a class="btn btn-ghost btn-sm" href="https://www.notion.so/${encodeURIComponent(row.id)}" target="_blank" rel="noopener noreferrer">查看原訂單</a>
   </article>`).join('');
   return header+`<div class="panel" style="display:grid;gap:10px">
-    <div><strong>待排程組立單 ${state.rows.length} 筆</strong><span style="color:var(--text3);font-size:.76rem"> · ERP 全類型待排程 ${state.total} 筆</span></div>
+    <div><strong>清單共 ${state.rows.length} 筆</strong><span style="color:var(--text3);font-size:.76rem"> · ERP 全類型待排程 ${state.total} 筆</span></div>
     <div class="production-plan-actions">${Object.entries(stageCounts).map(([label,count])=>`<span class="module-pill">${label} <b>${count}</b></span>`).join('')}</div>
     <div class="production-plan-actions">${compare}${refresh}<span style="color:var(--text3);font-size:.76rem">核對時間 ${escapeHtml(state.readAt)}</span></div>
   </div>
     ${state.missing.length?`<div class="info-warn" role="alert">來源未完整取得 · ${escapeHtml(state.missing.join('、'))}。缺證據的品項保留待核對。</div>`:''}
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:12px;margin-top:12px">${cards}</div>
-    ${!cards?'<p role="status">這批待排程訂單目前沒有符合組立條件的品項。</p>':''}`;
+    ${!cards?'<p role="status">目前沒有待排程或仍可派工的組立單。</p>':''}`;
 }
 
 function renderProgressOrders(){
@@ -26478,6 +26519,10 @@ async function doPick(orderId){
     no=pick.no||no;
 
     if(stageResult.completed){
+      if(Number(stageResult.row?.production_quantity)!==Number(o.qty)||!pick.items.length||
+        pick.items.some(item=>!(item.qty>0)||item.qty!==item.pickedQty)){
+        throw new Error('原領料單已標記完成，但件數或實領明細不符。請由倉管核對原單與扣庫憑證');
+      }
       await ensurePickingNotionMirror(pick);
       const orderSync=await updateWorkflowPageAfterInventory(
         orderId,
@@ -29719,6 +29764,9 @@ window.onload=async ()=>{
     await startApp();
   }
 };
+
+document.addEventListener('visibilitychange',refreshVisibleProduction);
+setInterval(refreshVisibleProduction,60000);
 
 // 初始化（頁面載入時）
 (function(){

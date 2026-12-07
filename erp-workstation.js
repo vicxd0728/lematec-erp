@@ -490,6 +490,12 @@
         if(today)card.append(element('p',cumulative+' · 作業 '+time(today.activeMs),'erp-floor-card-meta'));
         else if(order.daily?.target||order.daily?.quantity||order.daily?.activeMs>0)card.append(element('p',dailyText(order.daily),'erp-floor-card-meta'));
         if(order.linkedAssembly)card.append(element('p','組立單 '+order.linkedAssembly.number,'erp-floor-card-meta'));
+        if(assembly&&order.issueState){
+          const remaining=order.planned-(progress?.allocated??0);
+          const issueLabel=order.issueState==='unknown'?'領料來源待核對':order.issueState==='pending'?'領料待確認':
+            remaining>0?'可派工 '+remaining+' 件':'已全數派工';
+          card.append(element('p',issueLabel,'erp-floor-card-meta'));
+        }
         card.append(element('p',(hasWork&&!order.linkedAssembly?stage+' · ':'')+'交期 '+(order.due||'未填'),'erp-floor-card-meta'));
         if(report.due)card.append(element('p','本時段已回報 '+report.confirmed+'／'+report.due+' 批','erp-floor-card-meta'));
         if(order.reporting?.qc)card.append(element('p','抽檢異常 '+order.reporting.qc+' 件待處置','info-warn'));
@@ -765,6 +771,15 @@
       orderMeta.append(summary);
     }
     if(!source.customerProduction)orderMeta.append(element('p',source.pickingNumber?'原領料單 '+source.pickingNumber:'原領料尚未確認','ws-muted'));
+    if(!floor&&source.pickingItems?.length){
+      const picking=element('details','','order-work-hint');
+      picking.append(element('summary','領料明細（'+source.pickingItems.length+' 項）'));
+      const list=element('ul');
+      for(const item of source.pickingItems){
+        list.append(element('li',(item.name||'料件')+' · 實領 '+(item.picked??'待核對')+'／需求 '+(item.required??'待核對')));
+      }
+      picking.append(list);orderMeta.append(picking);
+    }
     if(floor){
       identity.append(orderMeta);
       main.append(identity);

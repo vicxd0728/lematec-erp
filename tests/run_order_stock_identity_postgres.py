@@ -76,4 +76,34 @@ for _ in range(5):
 with psycopg.connect(dsn) as db:
  assert not db.execute("select has_function_privilege('anon','reverse_order_stock_receipt(uuid,uuid,uuid,text)','execute')").fetchone()[0]
  assert not db.execute("select has_table_privilege('anon','erp_order_stock_guards','update')").fetchone()[0]
-print('PASS: wrong order denied; eight concurrent retries credit once; new receipt shares no old credit; exact legacy pick ID; pending/unreturned close blocked; close-versus-deduct race safe; anon denied. Disposable stock only.')
+
+# OS-QA-024's assembly needs 240 of the short component and 12 of a second component.
+qa_order='26b4d778-0dcd-4982-be90-deb1b83c8f89'
+short,ready=sorted([uuid4(),uuid4()],reverse=True)
+with psycopg.connect(dsn) as db:
+ for component,sku,balance in [(short,'Y-QA-024',200),(ready,'Y-QA-024-B',30)]:
+  db.execute('insert into materials values(%s,%s,null,%s)',(component,org,sku))
+  db.execute('insert into inventory_balances(organization_id,warehouse_id,material_id,quantity) values(%s,%s,%s,%s)',(org,wh,component,balance))
+
+def qa_batch():
+ items=[{'material_id':str(short),'delta':-240},{'material_id':str(ready),'delta':-12}]
+ with psycopg.connect(dsn) as db:
+  return db.execute('select apply_inventory_batch(%s,%s,%s::jsonb,%s,%s,%s,%s,%s,%s)',
+   (org,wh,json.dumps(items),'領料扣除','SFG-QA-024','order_pick:'+qa_order.replace('-',''),
+    'order_pick_batch',qa_order,'PK-QA-024')).fetchone()[0]
+
+try:qa_batch();raise AssertionError('short ERP order batch deducted')
+except psycopg.errors.RaiseException as exc:assert 'Insufficient inventory' in str(exc)
+with psycopg.connect(dsn) as db:
+ assert db.execute('select quantity from inventory_balances where material_id=%s',(ready,)).fetchone()[0]==30
+ assert db.execute('select quantity from inventory_balances where material_id=%s',(short,)).fetchone()[0]==200
+ assert db.execute('select count(*) from inventory_transactions where source_id=%s',(qa_order,)).fetchone()[0]==0
+ db.execute('update inventory_balances set quantity=240 where material_id=%s',(short,))
+with ThreadPoolExecutor(max_workers=5) as pool:retries=list(pool.map(lambda _:qa_batch(),range(5)))
+assert sum(not batch['duplicate'] for batch in retries)==1
+assert len({tuple(sorted(item['transaction_id'] for item in batch['items'])) for batch in retries})==1
+with psycopg.connect(dsn) as db:
+ assert db.execute('select quantity from inventory_balances where material_id=%s',(short,)).fetchone()[0]==0
+ assert db.execute('select quantity from inventory_balances where material_id=%s',(ready,)).fetchone()[0]==18
+ assert db.execute('select count(*) from inventory_transactions where source_id=%s',(qa_order,)).fetchone()[0]==2
+print('PASS: original order identity and reversals; SFG-QA-024 shortage batch caused no changes, after replenishment five concurrent retries produced one batch and two original receipts. Disposable stock only.')

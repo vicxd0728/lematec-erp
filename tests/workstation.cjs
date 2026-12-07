@@ -549,7 +549,7 @@ test('worker denies anonymous and disallowed role requests and keeps exact order
         return Response.json({results:[linked,page],has_more:false});
       }
       const statuses=filters.map(item=>item.select.equals);
-      assert.deepEqual(statuses,['待排程','生產中','待檢驗','待出貨',...(statuses.includes('待品檢')?['待品檢']:[])]);
+      assert.deepEqual(statuses,['待排程','生產中','待檢驗','待出貨',...statuses.filter(status=>['待品檢','待生產'].includes(status))]);
       const closed={...page,id:randomUUID(),properties:{...page.properties,'狀態':{select:{name:'已完成'}}}};
       const shopee={...page,id:randomUUID(),properties:{...page.properties,'訂單類型':{select:{name:'蝦皮'}}}};
       return Response.json({results:[page,closed,shopee],has_more:false});
@@ -558,12 +558,16 @@ test('worker denies anonymous and disallowed role requests and keeps exact order
     supabaseFetch:async (_env,url,options)=>{
       materialReads++;
       assert.equal(options,undefined);
-      if(url.includes('/materials?')){assert.ok(url.includes(productId));return [{id:randomUUID(),sku:'CHECK-SKU'}];}
+      if(url.includes('/materials?')){assert.ok(url.includes(productId));return [{id:randomUUID(),sku:'CHECK-SKU',notion_page_id:productId}];}
       assert.ok(url.includes('source_order_notion_page_id=eq.'+orderId));
       return [{id:pickId,pick_number:'PK-ISOLATED',status:'已領料',production_quantity:pickQuantity},
         ...(includeArchived?[{id:randomUUID(),status:'已封存',production_quantity:10}]:[])];
     },
-    supabaseAll:async (_env,url)=>{assert.ok(url.includes('pick_list_id=eq.'+pickId));return [{required_quantity:10,picked_quantity:picked}];},
+    supabaseAll:async (_env,url)=>{
+      if(url.includes('/materials?'))return [{notion_page_id:productId,sku:'CHECK-SKU'}];
+      if(url.includes('/pick_lists?'))return [{id:pickId,source_order_notion_page_id:orderId,status:'已領料',production_quantity:pickQuantity}];
+      assert.ok(url.includes(pickId));return [{pick_list_id:pickId,required_quantity:10,picked_quantity:picked}];
+    },
   });
   vm.runInContext(code,context);
   const catalog=await context.workstationOrderPages('<test>');
