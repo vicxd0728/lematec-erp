@@ -680,6 +680,9 @@ test('production queue keeps scheduling and picking independent and opens only t
   ctx.fixtureRows=rows;
   vm.runInContext("productionQueue={owner:TOKEN,role:ROLE,rows:fixtureRows,total:2,missing:[],readAt:''}",ctx);
   const markup=ctx.renderProductionQueue();
+  assert.match(markup,/待排程組立單 2 筆/);
+  assert.match(markup,/已有領料紀錄 <b>1<\/b>/);
+  assert.match(markup,/已有排程 <b>1<\/b>/);
   assert.match(markup,/<b>排程<\/b> · 已有排程<br><b>領料<\/b> · 缺料待補/);
   assert.match(markup,/data-order-id="order-a" data-pick-id="pick-a"/);
   assert.doesNotMatch(markup,/data-pick-id="inactive"|>安排生產</);
@@ -689,6 +692,37 @@ test('production queue keeps scheduling and picking independent and opens only t
   ctx.ROLE='viewer';
   ctx.openProductionQueuePick('order-b','pick-b');
   assert.deepEqual(opened,['pick-a']);
+});
+test('production queue comparison filters the very same assembly and ERP status',()=>{
+  const ctx=setup(),opened=[];
+  ctx.ROLE='manager';
+  const filters={q:'舊搜尋',type:'domestic',status:'生產中',date:'30',hide:true,deadline:'overdue'};
+  ctx.getOrderFilters=()=>filters;
+  ctx.setOrderSearchDraft=value=>assert.equal(value,'');
+  ctx.switchTab=tab=>opened.push(tab);
+  ctx.openProductionQueueInOrders();
+  assert.deepEqual(filters,{q:'',type:'sfg',status:'待排程',date:'0',hide:false,deadline:''});
+  assert.deepEqual(opened,['orders']);
+});
+test('manual global sync loads the visible production queue and coalesces in-flight requests',async()=>{
+  const ctx=setup();
+  ctx.ROLE='manager';
+  const tabLoader=html.slice(html.indexOf('async function loadTabData('),html.indexOf('function invalidateBackgroundDataRefresh('));
+  vm.runInContext(`${tabLoader}\nprogressCenterView='productionQueue';`,ctx);
+  let release,reads=0;
+  ctx.readProductionQueueSnapshot=async snapshot=>{
+    reads++;
+    await new Promise(resolve=>{release=resolve;});
+    snapshot.rows=[];
+  };
+  const view=ctx.loadProductionQueue();
+  const sync=ctx.loadTabData('schedule',{force:true});
+  assert.equal(reads,1);
+  release();
+  await Promise.all([view,sync]);
+  assert.equal(ctx.currentProductionQueue().loading,false);
+  await ctx.loadTabData('schedule');
+  assert.equal(reads,1);
 });
 test('production queue rejects an incomplete source with a repeating pagination cursor',async()=>{
   const ctx=setup();

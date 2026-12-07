@@ -8687,6 +8687,7 @@ async function loadTabData(tab,{force=false}={}){
   if(tab==='corders'&&(force||!isFresh('corders')))return loadCorders();
   if(tab==='picking'&&(force||!isFresh('picks')))return loadPicks();
   if((tab==='inbound'||tab==='qc'||tab==='ops')&&(force||!isFresh('inbounds')))return loadInbounds();
+  if(force&&tab==='schedule'&&CURRENT_TAB===tab&&progressCenterView==='productionQueue')return loadProductionQueue();
 }
 function invalidateBackgroundDataRefresh(){
   window._dataRefreshGeneration=(window._dataRefreshGeneration||0)+1;
@@ -9689,6 +9690,7 @@ function switchTab(tab){
   }
   if(tab==='videos'&&mediaSubtab==='schedule')loadMarketingSchedule();
   if(tab==='schedule'&&progressCenterView==='supply')loadSupplyChain();
+  if(tab==='schedule'&&progressCenterView==='productionQueue')loadProductionQueue();
   if(tab==='health')setTimeout(()=>runHealthCheck(false),80);
 }
 function showTab(tab){CURRENT_TAB=tab;buildNav();renderTab(tab);}
@@ -13796,7 +13798,9 @@ function productionQueueRows(orders,schedules,picks){
   return rows.sort((a,b)=>rank[a.status]-rank[b.status]||(a.due||'9999').localeCompare(b.due||'9999')||a.no.localeCompare(b.no));
 }
 async function loadProductionQueue(){
-  if(!canViewProductionQueue()||currentProductionQueue()?.loading)return;
+  if(!canViewProductionQueue())return;
+  const current=currentProductionQueue();
+  if(current?.loading)return current.promise;
   const snapshot={owner:TOKEN,role:ROLE,loading:true};
   productionQueue=snapshot;
   const stillCurrent=()=>currentProductionQueue()===snapshot;
@@ -13804,6 +13808,10 @@ async function loadProductionQueue(){
     if(CURRENT_TAB==='schedule'&&progressCenterView==='productionQueue'&&stillCurrent())renderTab('schedule');
   };
   redraw();
+  snapshot.promise=readProductionQueueSnapshot(snapshot,stillCurrent).finally(()=>{snapshot.loading=false;redraw();});
+  return snapshot.promise;
+}
+async function readProductionQueueSnapshot(snapshot,stillCurrent){
   try{
     const [ordersRead,scheduleRead,pickRead,inventoryVersionRead]=await Promise.allSettled([
       readProductionQueuePages(DB.orders,{property:'狀態',select:{equals:'待排程'}},10,stillCurrent),
@@ -13834,7 +13842,6 @@ async function loadProductionQueue(){
     snapshot.inventoryVersions=inventoryVersionRead.status==='fulfilled'?inventoryVersionRead.value:null;
     snapshot.readAt=new Date().toLocaleString('zh-TW',{timeZone:'Asia/Taipei',hour12:false});
   }catch(error){snapshot.error=error.message;}
-  finally{snapshot.loading=false;redraw();}
 }
 function productionQueueMaterialsCurrent(versions){
   return !!(versions?.inventory&&versions.bom&&
@@ -13861,14 +13868,24 @@ function openProductionQueuePick(orderId,pickId){
   if(!pick)return showToast('這張領料單已不在本次訂單的查詢結果，請重新核對來源','warn');
   showPickingRecordDetails(mapSupabasePick(pick),'待安排生產 · Supabase 領料記錄');
 }
+function openProductionQueueInOrders(){
+  if(!canViewProductionQueue()||!ROLES[ROLE]?.tabs.includes('orders'))return;
+  Object.assign(getOrderFilters(),{q:'',type:'sfg',status:'待排程',date:'0',hide:false,deadline:''});
+  setOrderSearchDraft('');
+  window._ORD_SUB='list';
+  switchTab('orders');
+}
 function renderProductionQueue(){
   const state=currentProductionQueue();
-  const header='<section class="module-brief"><div><h2>待安排生產</h2><p>按原訂單逐筆核對組立需求。交期取自原單，開工日須等物料及現場確認。</p></div></section>';
+  const header='<section class="module-brief"><div><h2>待安排生產</h2><p>從 ERP「待排程」訂單挑出組立單，依原單核對排程與領料。交期取自原單，開工日須等物料及現場確認。</p></div></section>';
   const refresh='<button type="button" class="btn btn-ghost btn-sm" onclick="loadProductionQueue()">重新核對來源</button>';
   if(state?.loading)return header+'<div class="loading-row" role="status">正在讀取訂單、排程與領料…</div>';
   if(!state||state.error)return header+`<div class="info-warn" role="status">${escapeHtml(state?.error||'尚未讀取來源。')} ${refresh}</div>`;
   const materialsCurrent=productionQueueMaterialsCurrent(state.inventoryVersions);
   const canViewPicking=ROLES[ROLE]?.tabs.includes('picking');
+  const stageCounts={'待安排':0,'待核對':0,'已有領料紀錄':0,'已有排程':0};
+  for(const row of state.rows)stageCounts[row.status]++;
+  const compare=ROLES[ROLE]?.tabs.includes('orders')?'<button type="button" class="btn btn-ghost btn-sm" onclick="openProductionQueueInOrders()">到訂單核對待排程組立單</button>':'';
   const cards=state.rows.map(row=>`<article class="panel" style="min-width:0;overflow-wrap:anywhere">
     <h3 style="margin:0 0 8px">${escapeHtml(row.no||'未編號')} · ${escapeHtml(row.matCode||'料號待核對')}</h3>
     <p><b>排程</b> · ${escapeHtml(row.scheduleState)}<br><b>領料</b> · ${escapeHtml(row.pickingState)}</p>
@@ -13883,7 +13900,11 @@ function renderProductionQueue(){
     ${row.status==='待安排'&&scheduleCanEdit()? `<button type="button" class="btn btn-blue btn-sm" data-order-id="${escapeHtml(row.id)}" onclick="scheduleOpenQueueOrder(this.dataset.orderId)">安排生產</button>`:''}
     <a class="btn btn-ghost btn-sm" href="https://www.notion.so/${encodeURIComponent(row.id)}" target="_blank" rel="noopener noreferrer">查看原訂單</a>
   </article>`).join('');
-  return header+`<div class="panel"><p>組立安排清單 ${state.rows.length} 筆（含待核對） · 同批 ERP 全類型待排程 ${state.total} 筆 · ${escapeHtml(state.readAt)}</p>${refresh}</div>
+  return header+`<div class="panel" style="display:grid;gap:10px">
+    <div><strong>待排程組立單 ${state.rows.length} 筆</strong><span style="color:var(--text3);font-size:.76rem"> · ERP 全類型待排程 ${state.total} 筆</span></div>
+    <div class="production-plan-actions">${Object.entries(stageCounts).map(([label,count])=>`<span class="module-pill">${label} <b>${count}</b></span>`).join('')}</div>
+    <div class="production-plan-actions">${compare}${refresh}<span style="color:var(--text3);font-size:.76rem">核對時間 ${escapeHtml(state.readAt)}</span></div>
+  </div>
     ${state.missing.length?`<div class="info-warn" role="alert">來源未完整取得 · ${escapeHtml(state.missing.join('、'))}。缺證據的品項保留待核對。</div>`:''}
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:12px;margin-top:12px">${cards}</div>
     ${!cards?'<p role="status">這批待排程訂單目前沒有符合組立條件的品項。</p>':''}`;
@@ -24726,7 +24747,7 @@ function qcRecordInDateRange(record){
   cutoff.setUTCDate(cutoff.getUTCDate()-qcInspectionRangeDays());
   return key>=cutoff.toISOString().slice(0,10);
 }
-function renderQCReport(allInspections=[],pendingInbound=[],pendingOrders=[],doneInbound=[]){
+function renderQCReport(allInspections=[],pending={}){
   allInspections=allInspections.filter(qcRecordInDateRange);
   const month=todayStr().slice(0,7);
   const scopeLabel=QC_DATE==='0'?'全部已載入紀錄':`近 ${qcInspectionRangeDays()} 天已載入紀錄`;
@@ -24739,10 +24760,11 @@ function renderQCReport(allInspections=[],pendingInbound=[],pendingOrders=[],don
   const reasons=Object.entries(reasonMap).sort((a,b)=>b[1]-a[1]).slice(0,8);
   const decided=allInspections.filter(x=>['通過','條件通過','不通過'].includes(x.result));
   const rate=decided.length?Math.round(pass/decided.length*100):'—';
+  const knownTotal=typeof pending.total==='number';
   return `<div class="dash-kpi-grid">
     <div class="kpi-card kpi-green"><div class="kpi-label">通過率</div><div class="kpi-num">${rate}${decided.length?'<span style="font-size:1.2rem">%</span>':''}</div><div class="kpi-sub">${pass} 通過 / ${decided.length} 已判定（含條件通過） · ${scopeLabel}；未判定 ${allInspections.length-decided.length} 筆不計入</div></div>
     <div class="kpi-card ${fail?'kpi-red':'kpi-green'}"><div class="kpi-label">不通過</div><div class="kpi-num">${fail}</div><div class="kpi-sub">不良數量 ${badQty}</div></div>
-    <div class="kpi-card ${pendingInbound.length+pendingOrders.length?'kpi-amber':'kpi-green'}"><div class="kpi-label">待檢項目</div><div class="kpi-num">${pendingInbound.length+pendingOrders.length}</div><div class="kpi-sub">入料 ${pendingInbound.length} / 訂單 ${pendingOrders.length}</div></div>
+    <div class="kpi-card ${!knownTotal||pending.total?'kpi-amber':'kpi-green'}"><div class="kpi-label">目前待檢</div><div class="kpi-num">${knownTotal?pending.total:'—'}</div><div class="kpi-sub">入料 ${pending.inbound??'待載入'} / 訂單 ${pending.orders??'待載入'}${knownTotal?'':' · 總數待確認'}</div></div>
     <div class="kpi-card kpi-cyan"><div class="kpi-label">範圍內本月檢驗</div><div class="kpi-num">${monthIns.length}</div><div class="kpi-sub">${month} · ${scopeLabel}</div></div>
   </div>
   <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:14px">
@@ -24782,8 +24804,6 @@ function qcNeedsInspectionData(sub=QC_SUB){
 }
 function selectQCSub(sub){
   QC_SUB=sub;
-  if(sub==='inspect'&&QC_KIND==='all') QC_KIND='inbound';
-  if(sub==='report'&&QC_KIND==='inbound') QC_KIND='all';
   if(CURRENT_TAB==='qc')renderTab('qc');
   if(qcNeedsInspectionData(sub)&&!qcInspectionsReady()&&!_qcInspectionsLoading){
     loadQCInspections().then(()=>{if(CURRENT_TAB==='qc'&&QC_SUB===sub)renderTab('qc');});
@@ -24878,17 +24898,18 @@ function renderQCTab(){
   const pendingInbound  = inbounds.filter(i=>i.qcStatus==='待品檢');          // 入料待品檢
   const doneInbound     = inbounds.filter(i=>i.qcStatus!=='待品檢'&&i.qcStatus!=='已取消'); // 取消不列為已檢測
   const pendingOrders   = getInspectionOrders();                               // 訂單待檢驗（狀態=待檢驗 或 品檢異常）
-  const pendingInboundCount=inboundState.ready?pendingInbound.length:'待載入';
+  const pendingInboundCount=inboundState.error?'讀取失敗':inboundState.loading?'讀取中':inboundFallback?'唯讀備援':inboundState.ready?pendingInbound.length:'待載入';
   const pendingOrderCount=ordersReady?pendingOrders.length:'待載入';
-  const pendingTotalCount=inboundState.ready&&ordersReady?pendingInbound.length+pendingOrders.length:'待載入';
+  const pendingTotalCount=typeof pendingInboundCount==='number'&&typeof pendingOrderCount==='number'?pendingInboundCount+pendingOrderCount:'待確認';
   const allInspections  = window._qcInspections||[];
   const qcRangeLabel=QC_DATE==='0'?'全部紀錄':`近 ${qcInspectionRangeDays()} 天`;
   const qcLoadLabel=qcLoadTimeLabel();
+  const historyCount=_qcInspectionsLoading?'讀取中':_qcInspectionsError?'讀取失敗':!qcInspectionsReady()?'未載入':allInspections.filter(qcRecordInDateRange).length;
   const qcBrief=`
   <div class="module-brief">
     <div>
       <h2>品管</h2>
-      <p>先選入料或訂單檢驗處理待辦；查詢已完成檢驗請使用歷史紀錄／報表。</p>
+      <p>從入料待檢或訂單待檢處理待辦。檢驗紀錄可查個別單據，品管報表可看統計。</p>
     </div>
     <div class="module-brief-actions">
       <span class="module-pill">待處理 <b>${pendingTotalCount}</b></span>
@@ -24904,11 +24925,11 @@ function renderQCTab(){
   // 3. 檢驗單：所有品管記錄（分入料/訂單）
   // 4. 已檢測：入料歷史
   const tabs=`<div class="qc-tabs" style="margin-bottom:12px">
-    <button class="qc-tab${QC_SUB==='pending'?' active':''}" onclick="selectQCSub('pending')">⚡ 待處理<span class="badge" style="background:rgba(245,185,66,.15);color:var(--yellow)">${pendingInboundCount}</span><small>入料</small></button>
-    <button class="qc-tab${QC_SUB==='order_qc'?' active':''}" onclick="selectQCSub('order_qc')">📋 訂單檢驗<span class="badge" style="background:rgba(168,85,247,.12);color:var(--purple,#a855f7)">${pendingOrderCount}</span><small>待檢驗</small></button>
+    <button class="qc-tab${QC_SUB==='pending'?' active':''}" onclick="selectQCSub('pending')">⚡ 入料待檢<span class="badge" style="background:rgba(245,185,66,.15);color:var(--yellow)">${pendingInboundCount}</span></button>
+    <button class="qc-tab${QC_SUB==='order_qc'?' active':''}" onclick="selectQCSub('order_qc')">📋 訂單待檢<span class="badge" style="background:rgba(168,85,247,.12);color:var(--purple,#a855f7)">${pendingOrderCount}</span></button>
     ${canQC?`<button class="qc-tab${QC_SUB==='production_sample'?' active':''}" onclick="selectQCSub('production_sample')">製程抽檢</button>`:''}
-    <button class="qc-tab${QC_SUB==='inspect'?' active':''}" onclick="selectQCSub('inspect')">📥 入料檢驗<span class="badge" style="background:rgba(77,142,245,.12);color:var(--blue)">${_qcInspectionsLoading?'讀取中':_qcInspectionsError?'讀取失敗':!qcInspectionsReady()?'未載入':allInspections.length}</span><small>含歷史</small></button>
-    <button class="qc-tab${QC_SUB==='report'?' active':''}" onclick="selectQCSub('report')">📈 歷史紀錄/報表${_qcInspectionsLoading?'<span class="badge" style="background:rgba(77,142,245,.12);color:var(--blue)">讀取中</span>':''}<small>${qcRangeLabel}</small></button>
+    <button class="qc-tab${QC_SUB==='inspect'?' active':''}" onclick="selectQCSub('inspect')">📥 檢驗紀錄<span class="badge" aria-label="期間內正式檢驗 ${historyCount}" style="background:rgba(77,142,245,.12);color:var(--blue)">${historyCount}</span><small>入料／訂單／手動</small></button>
+    <button class="qc-tab${QC_SUB==='report'?' active':''}" onclick="selectQCSub('report')">📈 品管報表${_qcInspectionsLoading?'<span class="badge" style="background:rgba(77,142,245,.12);color:var(--blue)">讀取中</span>':''}<small>${qcRangeLabel}</small></button>
   </div>`;
 
   // ══════════════════════════════
@@ -24972,7 +24993,7 @@ function renderQCTab(){
       <span style="font-size:0.6875rem;color:var(--text2)">報表範圍：</span>
       ${_qcReportDateOpts.map(([v,l])=>{const a=QC_DATE===v;return`<button onclick="setQCDateRange('${v}')" style="padding:3px 10px;border-radius:6px;font-size:0.6875rem;cursor:pointer;border:1px solid ${a?'var(--blue)':'var(--border)'};background:${a?'rgba(77,142,245,.12)':'var(--bg3)'};color:${a?'var(--blue)':'var(--text2)'}">${l}</button>`;}).join('')}
     </div>`;
-    return qcBrief+_notionBar+tabs+reportFilterBar+renderQCReport(allInspections,pendingInbound,pendingOrders,doneInbound);
+    return qcBrief+_notionBar+tabs+reportFilterBar+renderQCReport(allInspections,{inbound:pendingInboundCount,orders:pendingOrderCount,total:pendingTotalCount});
   }
 
   // ══════════════════════════════

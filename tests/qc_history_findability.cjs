@@ -8,6 +8,9 @@ function context(inspections=[],inbounds=[],options={}){
  let renders=0;
  const ctx=vm.createContext({window:{_qcInspections:inspections,_coreLoaded:true},QC_SUB:'inspect',QC_DATE:'0',QC_KIND:'all',QC_FILTER:'all',ROLE:'ai',inbounds,orders:[],mats:[],isViewOnly:()=>true,isAdminRole:()=>false,getInspectionOrders:()=>[],qcInspectionRangeDays:()=>30,qcLoadTimeLabel:()=> '已載入',qcInspectionsReady:()=>true,_qcInspectionsLoading:false,_qcInspectionsError:'',escapeHtml,applySort:(_k,rows)=>rows,document:{getElementById:()=>null},renderTab:()=>renders++,...options});
  require('./helpers/operational_read_context.cjs')(ctx,source);
+ vm.runInContext(source.slice(source.indexOf('function renderQCExceptions('),source.indexOf('function qcInspectionsReady(')),ctx);
+ vm.runInContext(source.slice(source.indexOf('function qcNeedsInspectionData('),source.indexOf('function setQCKind(')),ctx);
+ ctx.pill=escapeHtml;
  vm.runInContext(source.slice(source.indexOf('function qcPendingSearchState('),end),ctx);return {ctx,renders:()=>renders};
 }
 test('failure filter excludes passed legacy inbound supplements',()=>{
@@ -51,4 +54,31 @@ test('history uses inspection day over creation day and includes the entire cuto
  {id:'b',no:'QC-OLD',date:'2026-11-09',created:'2026-11-17',result:'通過'}];
  const {ctx}=context(rows,[],{QC_DATE:'7',todayStr:()=> '2026-11-17',qcInspectionRangeDays:()=>7});
  const out=ctx.renderQCTab();assert.match(out,/QC-RECENT/);assert.doesNotMatch(out,/>QC-OLD</);assert.match(out,/正式檢驗 1 筆/);
+ assert.match(out,/檢驗紀錄<span class="badge" aria-label="期間內正式檢驗 1"/);
+});
+
+test('report and pending tabs agree when the inbound count is unknown or zero',()=>{
+ const {ctx}=context([],[],{QC_SUB:'report',todayStr:()=> '2026-11-17'});
+ ctx.window._inboundsLoaded=false;
+ let out=ctx.renderQCTab();
+ assert.match(out,/入料待檢<span[^>]*>待載入/);
+ assert.match(out,/目前待檢<\/div><div class="kpi-num">—<\/div><div class="kpi-sub">入料 待載入 \/ 訂單 0 · 總數待確認/);
+ ctx.window._inboundsLoaded=true;
+ ctx.window._operationalReads={inbounds:{error:'讀取測試失敗'}};
+ out=ctx.renderQCTab();
+ assert.match(out,/讀取失敗 \/ 訂單 0 · 總數待確認/);
+ ctx.window._operationalReads={};
+ ctx.window._inboundDataSource='notion-fallback';
+ assert.match(ctx.renderQCTab(),/入料 唯讀備援 \/ 訂單 0 · 總數待確認/);
+ ctx.window._inboundDataSource='supabase';
+ assert.match(ctx.renderQCTab(),/目前待檢<\/div><div class="kpi-num">0<\/div><div class="kpi-sub">入料 0 \/ 訂單 0<\/div>/);
+});
+test('switching report and history preserves the chosen type, including all types',()=>{
+ const {ctx}=context([],[],{CURRENT_TAB:'qc'});
+ ctx.selectQCSub('inspect');
+ assert.equal(ctx.QC_KIND,'all');
+ ctx.QC_KIND='inbound';
+ ctx.selectQCSub('report');
+ ctx.selectQCSub('inspect');
+ assert.equal(ctx.QC_KIND,'inbound');
 });
