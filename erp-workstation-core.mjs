@@ -806,7 +806,7 @@ function atomicWorkstation(sql,payload,now) {
     if(!payload.erpPlanning)reject(403,'請從 ERP 開啟此訂單的生產紀錄。');
     source.writable=customerReady();
   }
-  const reportDays=payload.erpPlanning&&!['已完成','取消'].includes(source.erpStatus)?checkpointReportDays(settings,now):null;
+  const reportDays=(payload.erpPlanning||payload.includeOrderWork)&&!['已完成','取消'].includes(source.erpStatus)?checkpointReportDays(settings,now):null;
   const read=()=>rows.map(row=>{
     const batch=batchState(sql,row,source,now);
     const checkpoints=getBatchCheckpoints(sql,row.id);

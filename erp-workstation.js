@@ -865,7 +865,7 @@
     const todaysChoices=Object.entries(period.periods).filter(([key,window])=>
       now>=window.from&&!(Number.isFinite(created)&&created>=window.to)&&!(Number.isFinite(finish)&&finish<window.from)&&
       !saved.some(receipt=>receipt.day===period.day&&receipt.slot===key)).map(([key])=>key);
-    const options=!floor&&Array.isArray(batch.checkpointOptions)?batch.checkpointOptions:
+    const options=Array.isArray(batch.checkpointOptions)?batch.checkpointOptions:
       todaysChoices.length?[{day:period.day,slots:todaysChoices}]:[];
     if(!options.length){if(!saved.length)panel.append(element('p','目前沒有需要回報的時段。'));return;}
     const reportDay=element('select');
@@ -889,7 +889,7 @@
     }
     const currentStatus=({paused:'paused',done:'finished',handedOff:'finished',shortClosed:'finished',ready:'not_started'})[batch.status]||'working';
     const fields=[['時段',slot],['本時段狀態',status],['尚未登記的完成件數',extra],['本時段生產內容（選填）',content]];
-    if(!floor)fields.unshift(['回報日期（台灣）',reportDay]);
+    if(!floor||Array.isArray(batch.checkpointOptions))fields.unshift(['回報日期（台灣）',reportDay]);
     const form=formAction(panel,'確認時段回報',fields,()=>{
       begin('checkpoint',batch,extra.disabled?0:Number(extra.value),{day:reportDay.value,slot:slot.value,reportStatus:status.value,workNote:content.value});
     });

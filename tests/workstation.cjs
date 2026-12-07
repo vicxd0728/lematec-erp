@@ -827,3 +827,41 @@ test('standalone daily customer progress uses changes in cumulative amounts and 
   assert.equal(result.orderWork.progress.quantity,4);
   assert.equal(result.productionDays.days[2].hasRecords,false);
 });
+
+test('standalone checkpoint choices expose prior eligible windows and preserve the original event ledger',async t=>{
+  let stamp=Date.parse('2026-12-06T10:00:00+08:00');
+  t.mock.method(Date,'now',()=>stamp);
+  const {source,command,send}=await fixture();
+  const original={...source,kind:'assembly',erpStatus:'生產中'};
+  const unit=randomUUID();
+  const event=(type,version,amount=0,extra={})=>command(type,unit,version,0,amount,
+    {occurredAt:new Date(stamp).toISOString(),...extra});
+  const submit=(command,expected=200)=>send({kind:'event',source:original,actorRole:'production',
+    floorView:true,includeOrderWork:true,command},expected);
+  await submit(event('start',0,0,{requestId:unit}));
+  stamp=Date.parse('2026-12-06T10:20:00+08:00');
+  await submit(event('report',2,3));
+  stamp=Date.parse('2026-12-06T11:00:00+08:00');
+  await submit(event('pause',3,0,{pauseReason:'materials'}));
+  stamp=Date.parse('2026-12-07T10:00:00+08:00');
+  const read=()=>send({kind:'read',source:original,actorRole:'production',includeOrderWork:true});
+  const {batches:[batch]}=await read();
+  assert.deepEqual(batch.checkpointOptions,[
+    {day:'2026-12-07',slots:['am']},
+    {day:'2026-12-06',slots:['am','pm']},
+  ]);
+  const am=event('checkpoint',4,0,{day:'2026-12-06',slot:'am',reportStatus:'paused',workNote:'補登原紀錄'});
+  await submit({...am,quantityDelta:1},409);
+  const accepted=await submit(am);
+  assert.equal(accepted.batches[0].checkpoints[0].day,'2026-12-06');
+  assert.equal(accepted.batches[0].checkpoints[0].quantity,3);
+  assert.equal(accepted.batches[0].checkpoints[0].addedQuantity,0);
+  assert.equal(accepted.batches[0].quantity,3);
+  assert.equal(accepted.batches[0].version,4);
+  assert.equal((await submit(am)).duplicate,true);
+  const fresh=await read();
+  assert.ok(!fresh.batches[0].checkpointOptions.some(c=>c.day==='2026-12-06'&&c.slots.includes('am')));
+  assert.equal(fresh.batches[0].checkpoints.length,1);
+  const embedded=await send({kind:'read',source:original,actorRole:'production'});
+  assert.equal(embedded.batches[0].checkpointOptions,undefined);
+});
