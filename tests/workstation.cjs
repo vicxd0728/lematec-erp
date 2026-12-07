@@ -408,6 +408,12 @@ test('worker denies anonymous and disallowed role requests and keeps exact order
     },
     fetch:async (_url,opts)=>{
       const filters=JSON.parse(opts.body).filter.or;
+      if(filters[0].rich_text){
+        assert.ok(filters.every(item=>item.property==='業務備註'));
+        const linked={...page,id:randomUUID(),properties:{...page.properties,
+          '業務備註':{rich_text:[{plain_text:'缺料來源訂單：DOM-TEST ['+orderId+']'}]}}};
+        return Response.json({results:[linked,page],has_more:false});
+      }
       assert.deepEqual(filters.map(item=>item.select.equals),['待排程','生產中','待檢驗','待出貨']);
       return Response.json({results:[page],has_more:false});
     },
@@ -424,6 +430,9 @@ test('worker denies anonymous and disallowed role requests and keeps exact order
   vm.runInContext(code,context);
   const catalog=await context.workstationOrderPages('<test>');
   assert.equal(catalog[0].id,orderId);
+  const linkedOrders=await context.workstationLinkedOrders('<test>',orderId);
+  assert.equal(linkedOrders.length,1);
+  assert.notEqual(linkedOrders[0].id,orderId);
   const env={WORKSTATION_NOTION_TOKEN:'floor-server-test',PRODUCTION_SCHEDULE_GUARD:{idFromName:name=>name,get:name=>({fetch:async (_url,options)=>{
     assert.equal(name,'erp-workstation:v1:'+org);
     stored=JSON.parse(options.body);

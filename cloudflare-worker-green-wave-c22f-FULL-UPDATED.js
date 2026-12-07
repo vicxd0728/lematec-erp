@@ -791,14 +791,14 @@ async function workstationLinkedOrders(token,id){
     const response=await fetch('https://api.notion.com/v1/databases/'+BOARD_DB.orders+'/query',{
       method:'POST',headers:{Authorization:'Bearer '+token,'Notion-Version':'2022-06-28','Content-Type':'application/json'},
       body:JSON.stringify({page_size:100,...(cursor?{start_cursor:cursor}:{}),
-        filter:{or:ids.map(value=>({property:'備註',rich_text:{contains:'['+value+']'}}))}}),
+        filter:{or:ids.map(value=>({property:'業務備註',rich_text:{contains:'['+value+']'}}))}}),
       signal:AbortSignal.timeout(8000),
     });
     const data=await response.json();
     if(!response.ok||!Array.isArray(data.results))throw Error('關聯組立單待核對');
     for(const page of data.results){
       const order=workstationCandidate(page);
-      const note=(page.properties?.['備註']?.rich_text||[]).map(part=>part.plain_text||part.text?.content||'').join('');
+      const note=(page.properties?.['業務備註']?.rich_text||[]).map(part=>part.plain_text||part.text?.content||'').join('');
       const linked=note.match(/缺料來源訂單：[^\[]*\[([0-9a-fA-F-]{32,36})\]/)?.[1];
       if(order?.kind==='assembly'&&order.erpStatus!=='取消'&&linked&&canonicalNotionId(linked)===canonicalNotionId(id)){
         output.set(order.id,order);
