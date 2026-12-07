@@ -10,6 +10,7 @@
   let queue='production',readAt=null,reportPanelOpen=false;
   const taipeiTime=new Intl.DateTimeFormat('zh-TW',{timeZone:'Asia/Taipei',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
   const productionOrder=order=>(!order.kind||order.kind==='assembly')&&['待排程','生產中'].includes(order.erpStatus);
+  let embeddedReadAt='',embeddedLimit=24;
   let boardSort='due',boardKind='all';
   let boardPeriod=null,reportFilter='all',boardSlot='';
   const orderKinds={assembly:'組立單',domestic:'國內訂單',overseas:'國外訂單',other:'其他訂單'};
@@ -69,6 +70,7 @@
       owner=token();role=activeRole();board=detail=selected=activeBatch=null;
       queue='production';readAt=null;syncFailed=false;boardSort='due';reportPanelOpen=false;
       busy=false;filter='all';query='';pending=null;boardKind='all';boardPeriod=null;reportFilter='all';boardSlot='';
+      embeddedReadAt='';embeddedLimit=24;
       try{
         const stored=JSON.parse(sessionStorage.getItem(key)||'null');
         if(stored?.role===role&&(stored.loginId||'')===loginId()&&stored.command?.orderId)pending=stored.command;
@@ -94,6 +96,23 @@
   function refreshView(){
     if(!floor||!(selected?detail:board)){load();return;}
     load(selected,true,true);
+  }
+  function updateEmbeddedReadAt(){
+    const caption=host()?.querySelector('.erp-floor-read');
+    if(caption)caption.textContent=embeddedReadAt?
+      '訂單讀取 '+date.format(new Date(embeddedReadAt))+(syncFailed?' · 資料待更新':''):'等待訂單資料';
+  }
+  function refreshEmbedded(notify=false){
+    if(floor||!host()||!sameSession())return;
+    if(editing()){
+      if(notify)message('有尚未送出的資料。請先送出，或返回清單後重新讀取。');
+      return;
+    }
+    if(pending){
+      if(notify)message('請先續接原回執，再重新讀取。',true);
+      return;
+    }
+    return load(selected,!!(selected?detail:board),notify);
   }
   async function load(id=selected,background=false,manual=false){
     if(busy||!sameSession())return;
@@ -134,9 +153,12 @@
         readAt=result.data.readAt;
         showReadTime();
       }
+      if(!floor&&!selected&&Number.isFinite(Date.parse(result.data.readAt))){
+        embeddedReadAt=result.data.readAt;updateEmbeddedReadAt();
+      }
       if(background&&(syncFailed||manual)){
         syncFailed=false;
-        showReadTime();
+        showReadTime();updateEmbeddedReadAt();
         message(manual?'已重新讀取 ERP 資料。':'');
       }
       if(background&&((selected&&editing())||
@@ -159,9 +181,9 @@
           render();
         }
         syncFailed=background;
-        showReadTime();
+        showReadTime();updateEmbeddedReadAt();
         message(background?(floor?'更新失敗，仍顯示上次讀取內容。可重新整理，系統也會自動重試。':
-          'ERP 暫時無法同步，系統會自動重試。'):error.message,true);
+          '這次讀取失敗，畫面保留上次資料。請按「重新讀取」。'):error.message,true);
       }
     }finally{
       if(background)syncing=false;
@@ -213,7 +235,7 @@
       if(floor)back.classList.add('ws-heading-back');
       header.append(back);
     }
-    header.append(control(floor?'重新整理':'重新讀取',refreshView));
+    header.append(control(floor?'重新整理':'重新讀取',floor?refreshView:()=>refreshEmbedded(true)));
     if(floor){
       const heading=element('div','','ws-heading');
       const title=element('div','','ws-title');
@@ -226,12 +248,16 @@
       heading.append(title,header);
       main.append(heading);
       showReadTime();
-    }else main.append(element('h2',selected?'訂單進度':'生管訂單清單'));
-    if(!floor){
+    }else{
       const link=element('a','開啟現場子系統','btn btn-ghost');
       link.href='/workstation/';link.target='_blank';link.rel='noopener';header.append(link);
+      main.dataset.view=selected?'detail':'queue';
+      const hero=element('header','','erp-floor-heading');
+      const copy=element('div');
+      copy.append(element('h2',selected?'工單明細':'現場生產'));
+      if(!selected)copy.append(element('p','','erp-floor-read'));
+      hero.append(copy,header);main.append(hero);updateEmbeddedReadAt();
     }
-    if(!floor)main.append(header);
     const status=element('p');
     status.setAttribute('role','status');status.dataset.workstationMessage='';
     main.append(status);
@@ -266,7 +292,8 @@
     }
     sort.value=boardSort;
     const count=element('p');count.setAttribute('role','status');
-    const controls=floor?element('div','','ws-filters'):stack(),list=element('div','','ws-list');
+    const controls=floor?element('div','','ws-filters'):stack(),list=element('div','',floor?'ws-list':'erp-floor-list');
+    const stageBar=floor?null:element('div','','erp-floor-stages');
     const toolbar=floor?element('div','','ws-toolbar'):main;
     const queueControls=element('div','','ws-queue');
     if(floor){
@@ -281,19 +308,25 @@
       }
       toolbar.append(queueControls);
     }
-    controls.append(search,kind,pick,sort);toolbar.append(controls);
+    if(floor){controls.append(search,kind,pick,sort);toolbar.append(controls);}
+    else{
+      controls.append(search,kind,sort);controls.classList.add('erp-floor-filters');
+      count.classList.add('erp-floor-count');main.append(stageBar,controls);
+    }
     const reportControls=element('div','','ws-reports');
     const reportButtons=stack();
+    if(!floor)reportButtons.classList.add('erp-floor-report-filters');
     let selectedPeriod, reportSummary;
     if(boardPeriod){
       selectedPeriod=element('select');
       selectedPeriod.setAttribute('aria-label','查看回報時段');
+      if(!floor)selectedPeriod.classList.add('erp-floor-period');
       for(const key of boardPeriod.slot==='pm'?['am','pm']:['am']){
         const opt=element('option',shiftLabels[key]+'回報 · 截止 '+date.format(new Date(boardPeriod.periods[key].due)));
         opt.value=key;selectedPeriod.append(opt);
       }
       selectedPeriod.value=boardSlot&&[...selectedPeriod.options].some(opt=>opt.value===boardSlot)?boardSlot:boardPeriod.slot;
-      selectedPeriod.addEventListener('change',()=>{boardSlot=selectedPeriod.value;draw();});
+      selectedPeriod.addEventListener('change',()=>{boardSlot=selectedPeriod.value;embeddedLimit=24;draw();});
       if(floor){
         const disclosure=element('details','','ws-report-surface');
         reportSummary=element('summary','回報篩選');
@@ -305,7 +338,11 @@
         reportControls.append(selectedPeriod,reportButtons);
         disclosure.append(reportSummary,reportControls);
         toolbar.append(disclosure);
-      }else main.append(selectedPeriod,reportButtons);
+            }else{
+        const reportingPanel=element('details','','erp-floor-report');
+        reportSummary=element('summary','時段回報');
+        reportingPanel.append(reportSummary,selectedPeriod,reportButtons);main.append(reportingPanel);
+      }
     }
     let scope;
     if(floor){
@@ -343,20 +380,31 @@
         if(boardSort==='new')return (b.created||'').localeCompare(a.created||'')||due||byNumber;
         return due||(onQueue?Number(b.erpStatus==='生產中')-Number(a.erpStatus==='生產中'):0)||byNumber;
       });
-      const counters=filters.slice(1).map(([status,label])=>label+' '+matches.filter(order=>order.erpStatus===status).length);
       count.textContent=floor?'顯示 '+result.length+' / '+source.length+' 筆':
-        '顯示 '+result.length+' / '+matches.length+' 筆 · '+counters.join(' · ');
+        '顯示 '+Math.min(embeddedLimit,result.length)+'／'+result.length+' 筆'+(result.length!==matches.length?' · 搜尋與類型共 '+matches.length+' 筆':'');
+      if(stageBar){
+        stageBar.replaceChildren();
+        for(const [value,label] of filters){
+          const n=value==='all'?matches.length:matches.filter(order=>order.erpStatus===value).length;
+          const tile=control('',()=>{pick.value=value;embeddedLimit=24;draw();stageBar.querySelector('[aria-pressed="true"]')?.focus();});
+          tile.setAttribute('aria-pressed',String(filter===value));
+          tile.append(element('span',value==='all'?'未結案':label),element('strong',String(n)));
+          stageBar.append(tile);
+        }
+      }
       if(scope)scope.textContent=onQueue?'待排程與生產中的組立單 · 交期以台灣日期判斷':'含組立單及可查詢進度的客戶訂單';
       if(boardPeriod){
         reportButtons.replaceChildren();
         const options=[['all','全部'],['pending','待回報'],['confirmed','已回報'],['issue','抽檢異常']];
-        if(reportSummary){
+        if(reportSummary&&!floor){
+          reportSummary.textContent='時段回報 · 待回報 '+stages.filter(reportMatches.pending).length+' · 抽檢異常 '+stages.filter(reportMatches.issue).length;
+        }else if(reportSummary){
           const label=options.find(([value])=>value===reportFilter)?.[1];
           reportSummary.textContent='回報篩選 · '+shiftLabels[selectedPeriod.value]+(reportFilter==='all'?'':' · '+label);
         }
         for(const [value,label] of options){
           const hits=stages.filter(reportMatches[value]).length;
-          const action=control(label+' '+hits,()=>{reportFilter=value;draw();},reportFilter===value);
+          const action=control(label+' '+hits,()=>{reportFilter=value;embeddedLimit=24;draw();},reportFilter===value);
           action.setAttribute('aria-pressed',String(reportFilter===value));
           reportButtons.append(action);
         }
@@ -371,7 +419,7 @@
       if(!result.length)list.append(element('p',!board.length?'目前沒有未結案訂單。ERP 有新訂單時會自動顯示。':
         !source.length?'目前沒有待排程或生產中的組立單。可切換「全部未結案」查詢其他訂單。':
           '沒有符合條件的訂單。請調整搜尋或篩選。','empty'));
-      for(const order of result){
+      for(const order of floor?result:result.slice(0,embeddedLimit)){
         if(floor){
           list.append(renderFloorRow(order,reporting(order)));
           continue;
@@ -380,17 +428,32 @@
         const progress=order.progress;
         const assembly=!order.kind||order.kind==='assembly';
         const stage=progress?.handedOff>0&&progress.handedOff===order.planned?'已交接':progress?.started?'已開工':'尚未開工';
-        card.append(element('strong',order.number||'原單未編號'),
-          element('p',(orderKinds[order.kind]||'組立單')+' · '+(order.sku||'料件待核對')+' · ERP '+order.erpStatus+(assembly?' · 現場 '+stage:'')),
-          element('p',(assembly?'完成 '+(progress?.quantity||0)+' / ':'訂購 ')+(order.planned??'—')+' 件'+(order.due?' · 交期 '+order.due:'')),
-          control(assembly?'開啟組立單':'查看訂單',()=>{if(!pending){activeBatch=null;load(order.id);}},true));
-        if(reporting(order).due)card.append(element('p','本時段已回報 '+reporting(order).confirmed+' / '+reporting(order).due+' 批'));
+        const open=control(assembly?'開啟組立單':'查看訂單',()=>{if(!pending){activeBatch=null;load(order.id);}},assembly);
+        const report=reporting(order);
+        card.classList.add('erp-floor-card');
+        const heading=element('div','','erp-floor-card-heading');
+        const status=element('span',order.erpStatus,'erp-floor-badge');status.dataset.status=order.erpStatus;
+        heading.append(element('strong',order.number||'原單未編號'),status);
+        const quantity=element('p',assembly?'已回報 '+(progress?.quantity??0)+'／'+(order.planned??'—')+' 件':'訂購 '+(order.planned??'—')+' 件','erp-floor-card-quantity');
+        card.append(heading,element('p',(orderKinds[order.kind]||'組立單')+' · '+(order.sku||'料件待核對'),'erp-floor-card-meta'),quantity);
+        if(assembly&&Number(order.planned)>0){
+          const meter=element('progress');meter.max=order.planned;meter.value=progress?.quantity??0;meter.setAttribute('aria-label','組立回報進度');card.append(meter);
+        }
+        card.append(element('p',(assembly?stage+' · ':'')+'交期 '+(order.due||'未填'),'erp-floor-card-meta'));
+        if(report.due)card.append(element('p','本時段已回報 '+report.confirmed+'／'+report.due+' 批','erp-floor-card-meta'));
         if(order.reporting?.qc)card.append(element('p','抽檢異常 '+order.reporting.qc+' 件待處置','info-warn'));
-        list.append(card);
+        card.append(open);list.append(card);
+      }
+      if(!floor&&result.length>embeddedLimit){
+        const more=control('顯示更多訂單',()=>{
+          const firstNew=embeddedLimit;embeddedLimit+=24;draw();list.children[firstNew]?.querySelector('button')?.focus();
+        });
+        more.classList.add('erp-floor-more');list.append(more);
       }
     }
     drawBoard=draw;
-    search.addEventListener('input',draw);kind.addEventListener('change',draw);pick.addEventListener('change',draw);sort.addEventListener('change',draw);draw();
+    const refilter=()=>{embeddedLimit=24;draw();};
+    search.addEventListener('input',refilter);kind.addEventListener('change',refilter);pick.addEventListener('change',refilter);sort.addEventListener('change',refilter);draw();
   }
   function badge(text,tone=''){
     const label=element('span',text,'ws-badge');
@@ -456,7 +519,7 @@
   function formAction(main,label,inputs,callback){
     const form=element('form');
     form.style.display='grid';form.style.gap='8px';form.style.maxWidth='520px';
-    if(floor)form.addEventListener('input',()=>{form.dataset.editing='';});
+    form.addEventListener('input',()=>{form.dataset.editing='';});
     for(const [text,input] of inputs)form.append(field(text,input));
     const submit=control(label,()=>{},true);
     submit.type='submit';form.append(submit);
@@ -621,8 +684,8 @@
       checkpoints.append(element('summary','上午／下午生產回報'+(slot?' · '+shiftLabels[slot]+(saved?'已回報':''):'')));
       panel.append(checkpoints);
     }
-    renderCheckpoints(checkpoints,batch);
     if(!floor&&detail.source.writable&&batch.sourceMatches&&!pending)batchActions(panel,batch);
+    renderCheckpoints(checkpoints,batch);
     const history=element('details');
     history.append(element('summary','操作回執 '+batch.events.length+' 筆'));
     const list=element('ol');
@@ -867,5 +930,5 @@
     }
   }
 
-  window.erpWorkstation={allowed,initial,renderQc,reset(){loadSequence++;owner=role=board=detail=selected=activeBatch=pending=null;busy=false;}};
+  window.erpWorkstation={allowed,initial,refreshEmbedded,editing,renderQc,reset(){loadSequence++;owner=role=board=detail=selected=activeBatch=pending=null;busy=false;}};
 })();

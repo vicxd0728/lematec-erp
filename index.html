@@ -1951,6 +1951,50 @@ html[data-theme="warm"] #themePanel{
 .production-plan-filters label,.production-plan-form label{display:grid;gap:5px;min-width:0;color:var(--text2);font-size:.82rem}
 .production-plan-filters .inp,.production-plan-form .inp{width:100%;min-width:0}
 .production-plan-actions,.production-plan-list-head,.production-plan-month-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.erp-floor{display:grid;gap:14px;min-width:0;color:var(--text);--floor-accent:var(--cyan2)}
+.erp-floor :is(h2,h3,h4,p){margin:0;overflow-wrap:anywhere}
+.erp-floor-heading{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:14px;padding:clamp(15px,3vw,24px);border:1px solid var(--border);border-radius:14px;background:var(--bg2);box-shadow:inset 3px 0 var(--floor-accent)}
+.erp-floor-heading h2{font-size:clamp(1.32rem,3vw,1.8rem);letter-spacing:.02em}
+.erp-floor-read{margin-top:8px!important;color:var(--text2);font-size:.75rem;font-variant-numeric:tabular-nums}
+.erp-floor [data-workstation-message]:empty{display:none}
+.erp-floor [data-workstation-message]:not(:empty){padding:10px 14px}
+.erp-floor-filters{display:grid!important;grid-template-columns:minmax(14rem,2fr) repeat(2,minmax(0,1fr));gap:10px!important}
+.erp-floor :is(input:not([type=checkbox]),select,textarea){min-width:0;min-height:44px;padding:9px 12px;background:var(--bg2);color:var(--text);border:1px solid var(--border);border-radius:9px;font:inherit;color-scheme:inherit}
+.erp-floor-filters>*{width:100%}
+.erp-floor-period{justify-self:start;max-width:100%}
+.erp-floor-report{padding:0 12px;border:1px solid var(--border);border-radius:10px;background:var(--bg2)}
+.erp-floor-report>summary{padding:10px 0;cursor:pointer;font-size:.82rem;color:var(--text2)}
+.erp-floor-report[open]{padding-bottom:10px}
+.erp-floor-report-filters{margin-top:8px}
+.erp-floor-stages{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}
+.erp-floor-stages .btn{display:grid;justify-content:stretch;gap:4px;padding:9px 12px;text-align:left;white-space:normal;background:var(--bg2)}
+.erp-floor-stages .btn strong{font-size:1.2rem;font-variant-numeric:tabular-nums}
+.erp-floor-stages .btn[aria-pressed=true]{outline:1px solid var(--floor-accent);outline-offset:-1px;color:var(--floor-accent)}
+.erp-floor-report-filters .btn{min-height:42px!important}
+.erp-floor-count{font-size:.78rem;color:var(--text2)}
+.erp-floor-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:12px;align-items:stretch}
+.erp-floor .erp-floor-card{display:grid;gap:8px;grid-template-rows:auto auto auto auto 1fr;min-width:0;margin:0;padding:15px;border:1px solid var(--border);border-radius:13px;background:var(--bg2);color:var(--text)}
+.erp-floor-card-heading{display:flex;gap:8px;align-items:flex-start;justify-content:space-between}
+.erp-floor-card-heading strong{overflow-wrap:anywhere;color:var(--text);font-size:1.04rem}
+.erp-floor-badge{flex:none;border:1px solid var(--border);border-radius:999px;padding:3px 9px;font-size:.75rem;font-weight:700;color:var(--text2)}
+.erp-floor-badge[data-status="生產中"]{color:var(--floor-accent)}
+.erp-floor-badge[data-status="待檢驗"]{color:var(--amber)}
+.erp-floor-card-meta{color:var(--text2);font-size:.8rem}
+.erp-floor-card-quantity{font-size:.95rem;font-weight:650;font-variant-numeric:tabular-nums}
+.erp-floor-card progress{width:100%;height:7px;accent-color:var(--floor-accent)}
+.erp-floor-card>.btn{justify-self:start;align-self:end;margin-top:4px}
+.erp-floor-more{grid-column:1/-1;justify-self:center}
+.erp-floor[data-view="detail"]>.info-box{display:grid;gap:12px;margin:0;padding:clamp(12px,3vw,20px);background:var(--bg2);color:var(--text)}
+.erp-floor[data-view="detail"] form{width:100%;padding:12px;border:1px solid var(--border);border-radius:10px}
+.erp-floor[data-view="detail"] details summary{padding-block:8px;cursor:pointer}
+.erp-floor :focus-visible{outline:2px solid var(--floor-accent);outline-offset:2px}
+@media(max-width:700px){
+  .erp-floor{gap:10px}.erp-floor-heading{gap:8px;padding:12px}
+  .erp-floor-heading .btn{min-height:42px!important;padding:7px 10px}
+  .erp-floor-filters{grid-template-columns:repeat(2,minmax(0,1fr))}.erp-floor-filters input{grid-column:1/-1}
+  .erp-floor-stages{grid-template-columns:repeat(5,minmax(0,1fr));gap:5px}.erp-floor-stages .btn{padding:6px 3px!important;gap:2px;font-size:.72rem!important;text-align:center;white-space:nowrap}.erp-floor-stages .btn strong{font-size:1.02rem}
+  .erp-floor-list{grid-template-columns:1fr}.erp-floor-card>.btn{width:100%}
+}
 .production-plan-list-head,.production-plan-month-head{justify-content:space-between}
 .production-plan-list-head>span,.production-plan-month p{color:var(--text2);font-size:.8rem}
 .production-plan-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
@@ -8042,6 +8086,7 @@ function shouldDelayAutoSync(){
 // A completed read must eventually reach the screen without replacing an active draft.
 function renderLoadedTab(tab){
   if(CURRENT_TAB!==tab)return false;
+  if(tab==='schedule'&&progressCenterView==='workstation'&&window.erpWorkstation?.editing?.())return false;
   const input=document.activeElement;
   if(isModalOpen()||document.body?.dataset?.busy==='1'){
     window._pendingTabRefresh=tab;return false;
@@ -8688,6 +8733,7 @@ async function loadTabData(tab,{force=false}={}){
   if(tab==='picking'&&(force||!isFresh('picks')))return loadPicks();
   if((tab==='inbound'||tab==='qc'||tab==='ops')&&(force||!isFresh('inbounds')))return loadInbounds();
   if(force&&tab==='schedule'&&CURRENT_TAB===tab&&progressCenterView==='productionQueue')return loadProductionQueue();
+  if(force&&tab==='schedule'&&CURRENT_TAB===tab&&progressCenterView==='workstation')return window.erpWorkstation?.refreshEmbedded?.();
 }
 function invalidateBackgroundDataRefresh(){
   window._dataRefreshGeneration=(window._dataRefreshGeneration||0)+1;
@@ -9691,6 +9737,7 @@ function switchTab(tab){
   if(tab==='videos'&&mediaSubtab==='schedule')loadMarketingSchedule();
   if(tab==='schedule'&&progressCenterView==='supply')loadSupplyChain();
   if(tab==='schedule'&&progressCenterView==='productionQueue')loadProductionQueue();
+  if(tab==='schedule'&&progressCenterView==='workstation'&&previousTab!==tab)refreshEmbeddedProduction();
   if(tab==='health')setTimeout(()=>runHealthCheck(false),80);
 }
 function showTab(tab){CURRENT_TAB=tab;buildNav();renderTab(tab);}
@@ -13571,6 +13618,13 @@ function setProgressCenterView(view){
   if(CURRENT_TAB==='schedule')renderTab('schedule');
   if(view==='supply')loadSupplyChain();
   if(view==='productionQueue')loadProductionQueue();
+  if(view==='workstation')refreshEmbeddedProduction();
+}
+
+function refreshEmbeddedProduction(){
+  requestAnimationFrame(()=>{
+    if(CURRENT_TAB==='schedule'&&progressCenterView==='workstation')window.erpWorkstation?.refreshEmbedded?.();
+  });
 }
 
 function setProgressCenterFilter(value){
@@ -13725,7 +13779,7 @@ function renderProgressCenter(){
   if(progressCenterView==='productionQueue'&&canViewProductionQueue())return intro+nav+renderProductionQueue();
   if(progressCenterView==='workstation'&&window.erpWorkstation?.allowed()){
     requestAnimationFrame(()=>{if(CURRENT_TAB==='schedule'&&progressCenterView==='workstation')window.erpWorkstation.initial();});
-    return nav+'<section id="erp-workstation" aria-label="現場生產回報"></section>';
+    return nav+'<section id="erp-workstation" class="erp-floor" aria-label="現場生產回報"></section>';
   }
   if(progressCenterView==='legacy')return nav+renderSchedule();
   if(progressCenterView==='supply')return intro+nav+renderSupplyChainFoundation();
