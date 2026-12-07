@@ -12,7 +12,7 @@
   const productionOrder=order=>['待排程','生產中'].includes(order.erpStatus);
   const issueOrder=order=>!!order.orderWork?.plan&&['pending','unknown'].includes(order.issueState);
   let embeddedReadAt='',embeddedLimit=24;
-  let embeddedQueue='today',embeddedOrderRequest=null,embeddedHistory=false;
+  let embeddedQueue='today',embeddedOrderRequest=null,embeddedHistory=false,embeddedReportFocus=null;
   let boardSort='due',boardKind='all';
   let boardPeriod=null,reportFilter='all',boardSlot='';
   const orderKinds={assembly:'組立單',domestic:'國內訂單',overseas:'國外訂單',other:'其他訂單'};
@@ -73,7 +73,7 @@
       queue=floor&&role==='warehouse'?'issue':'production';readAt=null;syncFailed=false;boardSort='due';reportPanelOpen=false;
       busy=false;filter='all';query='';pending=null;boardKind='all';boardPeriod=null;reportFilter='all';boardSlot='';
       embeddedReadAt='';embeddedLimit=24;
-      embeddedQueue='today';embeddedHistory=false;
+      embeddedQueue='today';embeddedHistory=false;embeddedReportFocus=null;
       try{
         const stored=JSON.parse(sessionStorage.getItem(key)||'null');
         if(stored?.role===role&&(stored.loginId||'')===loginId()&&stored.command?.orderId)pending=stored.command;
@@ -85,7 +85,11 @@
     }
     if(!floor&&embeddedOrderRequest&&!busy){
       const next=embeddedOrderRequest;embeddedOrderRequest=null;
-      if(!pending){embeddedHistory=next.history;activeBatch=null;load(next.id);return;}
+      if(!pending){
+        embeddedHistory=next.history;
+        embeddedReportFocus=next.reportFocus?{...next.reportFocus,orderId:next.id}:null;
+        activeBatch=null;load(next.id);return;
+      }
     }
     render();
     if(!board&&!busy)load(pending?.orderId||selected);
@@ -174,7 +178,9 @@
       if(selected){
         detail=result.data;
         if(!detail.batches.some(b=>b.job.workUnitId===activeBatch)){
-          const active=floor&&detail.batches.find(b=>['running','paused'].includes(b.status));
+          const focus=embeddedReportFocus?.orderId===detail.source.id?embeddedReportFocus:null;
+          const active=focus?detail.batches.find(batch=>batch.checkpointOptions?.some(option=>option.day===focus.day&&option.slots.includes(focus.slot))):
+            floor&&detail.batches.find(b=>['running','paused'].includes(b.status));
           activeBatch=(active||detail.batches[0])?.job.workUnitId;
         }
       }else{board=result.data.orders;boardPeriod=result.data.reportPeriod||null;}
@@ -238,7 +244,7 @@
     main.replaceChildren();
     const header=stack();
     if(selected){
-      const back=control('返回清單',()=>{activeBatch=null;embeddedHistory=false;load(null);});
+      const back=control('返回清單',()=>{activeBatch=null;embeddedHistory=false;embeddedReportFocus=null;load(null);});
       if(floor)back.classList.add('ws-heading-back');
       header.append(back);
     }
@@ -752,7 +758,10 @@
       if(detail.linkedAssembly){
         const link=detail.linkedAssembly;
         main.append(element('p','共用組立單 '+link.number+' 的生產紀錄。','info-box'),
-          control('查看原組立單',()=>{activeBatch=null;embeddedHistory=true;load(link.id);},true));
+          control('查看原組立單',()=>{
+            if(embeddedReportFocus?.orderId===source.id)embeddedReportFocus.orderId=link.id;
+            activeBatch=null;embeddedHistory=true;load(link.id);
+          },true));
         return;
       }
       if(!pending&&['待排程','生產中'].includes(source.erpStatus))renderDailyPlan(main,source,batches,finished);
@@ -853,31 +862,67 @@
     const now=Date.now();
     const finish=Date.parse(batch.timing.finishedAt||'');
     const created=Date.parse(batch.dispatch?.occurredAt||batch.timing.startedAt||'');
-    const choices=Object.entries(period.periods).filter(([key,window])=>
+    const todaysChoices=Object.entries(period.periods).filter(([key,window])=>
       now>=window.from&&!(Number.isFinite(created)&&created>=window.to)&&!(Number.isFinite(finish)&&finish<window.from)&&
-      !saved.some(receipt=>receipt.day===period.day&&receipt.slot===key));
-    if(!choices.length){if(!saved.length)panel.append(element('p','目前沒有需要回報的時段。'));return;}
-    const slot=element('select'),status=element('select'),content=workNote();
-    const extra=number(Math.max(0,batch.job.quantity-batch.quantity));extra.min='0';extra.value='0';
-    for(const [key] of choices){
-      const opt=element('option',shiftLabels[key]+'回報');opt.value=key;slot.append(opt);
+      !saved.some(receipt=>receipt.day===period.day&&receipt.slot===key)).map(([key])=>key);
+    const options=!floor&&Array.isArray(batch.checkpointOptions)?batch.checkpointOptions:
+      todaysChoices.length?[{day:period.day,slots:todaysChoices}]:[];
+    if(!options.length){if(!saved.length)panel.append(element('p','目前沒有需要回報的時段。'));return;}
+    const reportDay=element('select');
+    reportDay.setAttribute('aria-label','回報日期（台灣）');
+    for(const option of options){
+      const item=element('option',option.day+(option.day===period.day?'（今天）':'（補報）'));
+      item.value=option.day;reportDay.append(item);
     }
-    if(choices.some(([key])=>key===period.slot))slot.value=period.slot;
+    const focus=embeddedReportFocus?.orderId===detail.source.id?embeddedReportFocus:null;
+    if(focus&&options.some(option=>option.day===focus.day))reportDay.value=focus.day;
+    const slot=element('select'),status=element('select'),content=workNote();
+    slot.setAttribute('aria-label','時段');
+    status.setAttribute('aria-label','本時段狀態');
+    const extra=number(Math.max(0,batch.job.quantity-batch.quantity));extra.min='0';extra.value='0';
+    slot.required=true;
+    status.required=true;
+    const chooseStatus=element('option','請選該時段的生產狀態');
+    chooseStatus.value='';status.append(chooseStatus);
     for(const [value,label] of Object.entries(reportStates)){
       const opt=element('option',label);opt.value=value;status.append(opt);
     }
-    status.value=({paused:'paused',done:'finished',handedOff:'finished',shortClosed:'finished',ready:'not_started'})[batch.status]||'working';
-    const form=formAction(panel,'確認時段回報',[['時段',slot],['本時段狀態',status],['尚未登記的完成件數',extra],['本時段生產內容（選填）',content]],()=>{
-      begin('checkpoint',batch,extra.disabled?0:Number(extra.value),{day:period.day,slot:slot.value,reportStatus:status.value,workNote:content.value});
+    const currentStatus=({paused:'paused',done:'finished',handedOff:'finished',shortClosed:'finished',ready:'not_started'})[batch.status]||'working';
+    const fields=[['時段',slot],['本時段狀態',status],['尚未登記的完成件數',extra],['本時段生產內容（選填）',content]];
+    if(!floor)fields.unshift(['回報日期（台灣）',reportDay]);
+    const form=formAction(panel,'確認時段回報',fields,()=>{
+      begin('checkpoint',batch,extra.disabled?0:Number(extra.value),{day:reportDay.value,slot:slot.value,reportStatus:status.value,workNote:content.value});
     });
-    const hint=element('p','目前累計 '+batch.quantity+' 件，已登記件數會自動帶入。');
+    const hint=element('p');
     form.prepend(hint);
     const allowQty=()=>{
-      const allowed=slot.value===period.slot&&detail.source.writable&&batch.sourceMatches&&batch.status==='running'&&
+      const allowed=reportDay.value===period.day&&slot.value===period.slot&&detail.source.writable&&batch.sourceMatches&&batch.status==='running'&&
         batch.quantity<batch.job.quantity&&!batch.rework;
-      extra.disabled=!allowed;extra.parentElement.hidden=!allowed;
+      extra.disabled=!allowed;extra.parentElement.style.display=allowed?'grid':'none';
+      if(!allowed)extra.value='0';
     };
-    slot.addEventListener('change',allowQty);allowQty();
+    const syncDay=()=>{
+      const historical=reportDay.value!==period.day;
+      const slots=options.find(entry=>entry.day===reportDay.value).slots;
+      slot.replaceChildren(...slots.map(key=>{
+        const opt=element('option',shiftLabels[key]+'回報');opt.value=key;return opt;
+      }));
+      if(historical&&slots.length>1){
+        const choice=element('option','請選補報時段');choice.value='';slot.prepend(choice);slot.value='';
+      }else if(!historical&&slots.includes(period.slot))slot.value=period.slot;
+      if(focus?.day===reportDay.value&&slots.includes(focus.slot))slot.value=focus.slot;
+      status.value=historical?'':currentStatus;
+      hint.textContent=historical?'補報會帶入所選時段已登記的件數與工時。':'目前累計 '+batch.quantity+' 件，已登記件數會自動帶入。';
+      form.querySelector('button[type=submit]').textContent=historical?'確認補報':'確認時段回報';
+      allowQty();
+    };
+    reportDay.addEventListener('change',syncDay);
+    slot.addEventListener('change',()=>{if(reportDay.value!==period.day)status.value='';allowQty();});
+    syncDay();
+    if(focus&&!focus.applied&&reportDay.value===focus.day&&slot.value===focus.slot){
+      focus.applied=true;
+      requestAnimationFrame(()=>{if(form.isConnected)reportDay.focus();});
+    }
   }
   function renderBatch(main,batch){
     const panel=element('section','',floor?'info-box ws-batch':'info-box');
@@ -1178,7 +1223,7 @@
     }
   }
 
-  window.erpWorkstation={allowed,initial,refreshEmbedded,editing,renderQc,openEmbedded(id,history=false){
-    if(!floor&&allowed())embeddedOrderRequest={id,history};
-  },reset(){loadSequence++;owner=role=board=detail=selected=activeBatch=pending=embeddedOrderRequest=null;busy=false;}};
+  window.erpWorkstation={allowed,initial,refreshEmbedded,editing,renderQc,openEmbedded(id,history=false,reportFocus=null){
+    if(!floor&&allowed())embeddedOrderRequest={id,history,reportFocus};
+  },reset(){loadSequence++;owner=role=board=detail=selected=activeBatch=pending=embeddedOrderRequest=embeddedReportFocus=null;busy=false;}};
 })();

@@ -435,6 +435,16 @@ function productionShiftReports(sql,batches,period,now,confirmedSlots,includePen
   }));
 }
 
+function batchCheckpointOptions(sql,row,batch,checkpoints,periods,now){
+  const batchInfo=new Map([[row.id,{events:batch.events,job:batch.job}]]);
+  return periods.flatMap(period=>{
+    const confirmed=new Set(checkpoints.filter(receipt=>receipt.day===period.day).map(receipt=>receipt.slot));
+    const shifts=productionShiftReports(sql,[row],period,now,()=>confirmed,true,batchInfo);
+    const slots=Object.keys(shifts).filter(slot=>['pending','overdue'].includes(shifts[slot].state));
+    return slots.length?[{day:period.day,slots}]:[];
+  });
+}
+
 function saveOrderPlanning(sql,{source,command,actorRole,linkedOrder,erpPlanning},period,now,rows){
   if(!erpPlanning||!workstationRoles.includes(actorRole))reject(403,'請從 ERP 訂單安排生產。');
   const linking=command.type==='link-assembly';
@@ -796,7 +806,12 @@ function atomicWorkstation(sql,payload,now) {
     if(!payload.erpPlanning)reject(403,'請從 ERP 開啟此訂單的生產紀錄。');
     source.writable=customerReady();
   }
-  const read=()=>rows.map(row=>({...batchState(sql,row,source,now),checkpoints:getBatchCheckpoints(sql,row.id)}));
+  const reportDays=payload.erpPlanning&&!['已完成','取消'].includes(source.erpStatus)?checkpointReportDays(settings,now):null;
+  const read=()=>rows.map(row=>{
+    const batch=batchState(sql,row,source,now);
+    const checkpoints=getBatchCheckpoints(sql,row.id);
+    return {...batch,checkpoints,...(reportDays?{checkpointOptions:batchCheckpointOptions(sql,row,batch,checkpoints,reportDays,now)}:{})};
+  });
   const readExtras=()=>{
     const link=(payload.erpPlanning||payload.includeOrderWork)?planningLink(sql,orderId):null;
     const linkedRows=link?[...sql.exec('SELECT * FROM floor_batches WHERE order_id=?',link.id)]:null;
@@ -832,7 +847,7 @@ function atomicWorkstation(sql,payload,now) {
     if(!row)reject(404,'請先開工或選取工單的批次。');
     const job=JSON.parse(row.job),events=readEvents(sql,row.id);
     const allowExtra=source.writable&&source.productId===job.productId&&source.pickingId===job.source.pickingId&&source.planned===job.orderQuantity;
-    const {saved,duplicate}=captureCheckpoint({sql,command,row,events,now,role:actorRole,actorId:actorAccess?.id??null,allowExtra,
+    const {saved,duplicate}=captureCheckpoint({sql,command,row,events,now,role:actorRole,actorId:actorAccess?.id??null,allowExtra,orderStatus:source.erpStatus,
       summarize:(items,cutoff)=>activityAt(items,job,cutoff),appendReport:entry=>{
         openLedger(events,event=>sql.exec('INSERT INTO floor_events (batch_id,sequence,body) VALUES (?,?,?)',
           row.id,event.expectedVersion+1,JSON.stringify(event)),job).accept(entry,now,actorRole,actorAccess);

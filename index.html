@@ -2289,9 +2289,9 @@ function floorProductionHistoryLink(o){
   if(!isSfgProductionOrder(o)&&!['domestic','overseas','國內','國外'].includes(o.orderType))return '';
   return `<a class="btn btn-ghost btn-xs" href="/workstation/?order=${o.id}&amp;history=1" data-production-order="${o.id}" onclick="if(openErpProductionOrder(this.dataset.productionOrder,true))return false" target="_blank" rel="noopener">生產紀錄</a>`;
 }
-function openErpProductionOrder(id,history=false){
+function openErpProductionOrder(id,history=false,reportFocus=null){
   if(!ROLES[ROLE]?.tabs.includes('schedule')||!window.erpWorkstation?.allowed())return false;
-  window.erpWorkstation.openEmbedded(id,history);
+  window.erpWorkstation.openEmbedded(id,history,reportFocus);
   progressCenterView='workstation';
   switchTab('schedule');
   return true;
@@ -18782,7 +18782,19 @@ async function openOrderTimeline(id,reportFocus=null){
     if(!active())return;
     host.innerHTML=renderOrderTimeline(order,events,issues,sourceSummary,production,reportFocus);
     host.querySelector('[data-timeline-refresh]').onclick=()=>openOrderTimeline(id,reportFocus);
-    if(reportFocus)host.querySelector('[data-timeline-report-focus]')?.focus();
+    if(reportFocus){
+      const target=host.querySelector('[data-timeline-report-focus]');
+      const report=production?.selectedReport;
+      if(target&&report?.day===reportFocus.day&&report.shifts?.[reportFocus.slot]?.state==='overdue'&&
+        ROLES[ROLE]?.tabs.includes('schedule')&&window.erpWorkstation?.allowed()){
+        const action=document.createElement('button');
+        action.type='button';action.className='btn btn-ghost btn-sm';action.textContent='前往補報';
+        action.style.marginTop='8px';
+        action.onclick=()=>{if(openErpProductionOrder(id,true,reportFocus))closeModal();};
+        target.append(action);
+      }
+      target?.focus();
+    }
   }catch(e){if(active()){host.innerHTML='<h3>訂單進度暫時無法載入</h3><p>請稍後重新開啟進度，原有訂單作業不受影響。</p><button class="btn btn-ghost" onclick="closeModal()">關閉</button>';}}
 }
 function _renderDeadlineTab(tabs, soonOrders, warnDays){

@@ -404,11 +404,25 @@ test('previous-day overdue reports remain date-addressable until the exact shift
   const detail=()=>send({kind:'order-summary',actorRole:'sales',reportDay:'2026-12-07',source:{id:source.id}});
   assert.equal((await detail()).selectedReport.shifts.pm.state,'overdue');
   assert.equal((await detail()).shiftReports.am.state,'pending');
-  await send({command:command('checkpoint',unit,3,30,0,{day:'2026-12-07',slot:'pm',reportStatus:'working'})});
+  const embedded=()=>send({kind:'read',erpPlanning:true,actorRole:'production'});
+  const savedOptions=(await embedded()).batches[0].checkpointOptions;
+  assert.deepEqual(savedOptions,[{day:'2026-12-08',slots:['am']},{day:'2026-12-07',slots:['am','pm']}]);
+  const fill=command('checkpoint',unit,3,30,0,{day:'2026-12-07',slot:'pm',reportStatus:'working'});
+  await send({command:{...fill,expectedVersion:2}},409);
+  await send({command:{...fill,quantityDelta:1}},409);
+  await send({command:fill});
+  assert.equal((await send({command:fill})).duplicate,true);
+  assert.equal((await send({source:{...source,erpStatus:'已完成'},command:fill})).duplicate,true);
+  await send({source:{...source,erpStatus:'已完成'},command:{...fill,slot:'am',requestId:randomUUID()}},409);
+  await send({command:{...fill,requestId:randomUUID()}},409);
+  assert.deepEqual((await embedded()).batches[0].checkpointOptions,[
+    {day:'2026-12-08',slots:['am']},{day:'2026-12-07',slots:['am']},
+  ]);
   assert.equal((await detail()).selectedReport.shifts.pm.state,'reported');
   assert.deepEqual((await readHistory()).orders,[{id:source.id,overdue:[{day:'2026-12-07',slot:'am'}]}]);
   assert.equal((await send({kind:'order-summary',reportDay:'2026-11-30',source:{id:source.id}})).selectedReport,null);
   assert.equal(db.prepare('SELECT COUNT(*) n FROM floor_events').get().n,3);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM floor_checkpoints').get().n,1);
 });
 
 test('scheduled QC draws only configured running batches and keeps failure, recheck and no-stock workflow separate',async t=>{

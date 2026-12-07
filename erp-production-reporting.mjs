@@ -63,7 +63,7 @@ export function checkpointBatchFinishedBeforePeriod(events,period,cutoff,summari
     !events.some(event=>event.type==='reopen'&&Date.parse(event.occurredAt)>=period.from&&Date.parse(event.occurredAt)<=cutoff);
 }
 
-export function captureCheckpoint({sql,command,row,events,now,role,actorId,allowExtra,summarize,appendReport}){
+export function captureCheckpoint({sql,command,row,events,now,role,actorId,allowExtra,orderStatus,summarize,appendReport}){
   const {slot,day,requestId,quantityDelta,expectedVersion}=command;
   const note=typeof command.workNote==='string'?command.workNote.trim():'';
   const status=command.reportStatus;
@@ -78,6 +78,7 @@ export function captureCheckpoint({sql,command,row,events,now,role,actorId,allow
       saved.expectedVersion!==expectedVersion)invalid(409,'此送出編號已有另一筆回報。');
     return {saved,duplicate:true};
   }
+  if(['已完成','取消'].includes(orderStatus))invalid(409,'這張訂單已結案或取消，目前只可查看回報紀錄。');
   const config=reportSettings(sql);
   const today=reportPeriods(config,now);
   const start=Date.parse(day+'T00:00:00+08:00');
