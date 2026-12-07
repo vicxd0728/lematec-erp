@@ -715,6 +715,7 @@ async function erpWorkstation(request,env,cors,url) {
   if(qcKind&&!['qc','manager','vic'].includes(actorRole))return reply({error:'只有品管與主管可處理製程抽檢。'},403);
   if(!qcKind&&!activate&&!operatorCode&&!workstationRoles.includes(actorRole))return reply({error:'目前 ERP 角色不可使用現場生產回報。'},403);
   const floorView=!!operatorCode||actorRole==='production'||url.searchParams.get('view')==='floor';
+  const erpPlanning=!operatorCode&&url.searchParams.get('view')!=='floor'&&url.searchParams.get('planning')==='1';
   const list=request.method==='GET'&&url.pathname==='/api/workstation/orders';
   const read=request.method==='GET'&&url.pathname==='/api/workstation/order';
   const write=request.method==='POST'&&url.pathname==='/api/workstation/events';
@@ -737,7 +738,8 @@ async function erpWorkstation(request,env,cors,url) {
   if(activate&&(!/^[0-9a-f]{40}$/.test(command?.deviceToken||'')||command.deviceToken===invite)){
     return reply({error:'無法識別此裝置，請重新開啟啟用連結。'},400);
   }
-  if(write&&floorView&&!floorActions.includes(command?.type))return reply({error:'此操作須由主管在 ERP 處理。'},403);
+  const planningCommand=erpPlanning&&['daily-plan','link-assembly'].includes(command?.type);
+  if(write&&floorView&&!planningCommand&&!floorActions.includes(command?.type))return reply({error:'此操作須由主管在 ERP 處理。'},403);
   const id=cleanText(write?command?.orderId:url.searchParams.get('id')).toLowerCase();
   if((read||write)&&!workstationId.test(id))return reply({error:'缺少有效的原訂單 ID。'},400);
   try{
@@ -782,10 +784,11 @@ async function erpWorkstation(request,env,cors,url) {
     }
     if(list){
       const orders=await workstationOrderPages(notionToken);
-      const {data,status}=await store({kind:'list',ids:orders.filter(order=>order.kind==='assembly').map(order=>order.id)});
+      const {data,status}=await store({kind:'list',erpPlanning,ids:orders.filter(order=>erpPlanning||order.kind==='assembly').map(order=>order.id)});
       if(status!==200)return reply(data,status);
       return reply({source:'notion',readAt:new Date().toISOString(),reportPeriod:data.period,orders:orders.map(order=>({...order,
-        progress:order.kind==='assembly'?data.totals[order.id]||null:null,reporting:data.reporting?.[order.id]||null}))});
+        progress:erpPlanning||order.kind==='assembly'?data.totals[order.id]||null:null,reporting:data.reporting?.[order.id]||null,
+        ...(erpPlanning?{daily:data.daily?.[order.id],linkedAssembly:data.links?.[order.id]}:{})}))});
     }
     let page;
     try{page=await corderRecoveryNotion(notionToken,id);}
@@ -795,15 +798,27 @@ async function erpWorkstation(request,env,cors,url) {
     }
     const order=workstationCandidate(page);
     if(!order||order.id!==id)return reply({error:'找不到相符的 ERP 訂單。'},404);
-    if(read&&!workstationOpenStatuses.includes(order.erpStatus)&&!(order.kind==='assembly'&&url.searchParams.get('history')==='1')){
+    const customerProduction=erpPlanning&&['domestic','overseas'].includes(order.kind);
+    if(read&&!workstationOpenStatuses.includes(order.erpStatus)&&!((customerProduction||order.kind==='assembly')&&url.searchParams.get('history')==='1')){
       return reply({error:'這張訂單已離開現場生產清單，請返回工單列表。'},404);
     }
-    if(order.kind!=='assembly'){
+    if(order.kind!=='assembly'&&!customerProduction){
       if(write)return reply({error:'這張訂單可追蹤 ERP 進度。開工與報工請使用組立單。'},403);
       return reply({source:{...order,writable:false},batches:[],pauseReasons:{}});
     }
-    const source=await workstationSource(env,organization.id,order);
-    const {data,status}=await store({kind:read?'read':'event',source,command,floorView});
+    let linkedOrder;
+    if(planningCommand&&command.type==='link-assembly'){
+      if(!customerProduction||!workstationId.test(command.assemblyId||''))return reply({error:'請選擇有效的原組立單。'},400);
+      try{linkedOrder=workstationCandidate(await corderRecoveryNotion(notionToken,command.assemblyId));}
+      catch(error){if(error.notionStatus!==404)throw error;}
+      if(linkedOrder?.id!==command.assemblyId)return reply({error:'找不到相符的原組立單。'},404);
+    }
+    const source=customerProduction?{...order,organizationId:organization.id,customerProduction:true,pickingId:null,
+      writable:workstationFloorStatus(order.erpStatus)&&!!order.productId&&Number.isSafeInteger(order.planned)&&order.planned>0}:
+      await workstationSource(env,organization.id,order);
+    if(customerProduction&&(!order.productId||!Number.isSafeInteger(order.planned)||order.planned<=0))source.block='請在 ERP 原訂單核對單一料件關聯及有效數量。';
+    const {data,status}=await store({kind:read?'read':'event',source,command,floorView,erpPlanning,linkedOrder});
+    if(status===200&&customerProduction)source.writable=data.customerReady===true;
     return reply(status===200?{...data,source}:data,status);
   }catch{
     if(activate)return reply({error:'暫時無法完成裝置啟用，請在這個畫面點「重新連線」。'},503);

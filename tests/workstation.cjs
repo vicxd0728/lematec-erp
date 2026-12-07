@@ -99,6 +99,58 @@ test('calendar finish needs a confirmed window, enough history and a running bat
   assert.equal(pause.batches[0].estimate.finishAt,null);
 });
 
+test('ERP daily target enables direct customer reporting without a warehouse receipt',async()=>{
+  const {source,command,send,db}=await fixture();
+  const customer={...source,kind:'overseas',customerProduction:true,pickingId:null,erpStatus:'待排程'};
+  const request={erpPlanning:true,actorRole:'production',source:customer};
+  const day=new Date(Date.now()+8*3600000).toISOString().slice(0,10),id=randomUUID();
+  const start=command('start',id,0,10,0,{requestId:id});
+  await send({...request,command:start},409);
+  const plan=command('daily-plan',randomUUID(),0,0,0,{day,target:6,planVersion:0,materialsReady:true});
+  await send({...request,erpPlanning:false,command:plan},403);
+  await send({...request,command:{...plan,materialsReady:false}},400);
+  const stored=await send({...request,command:plan});
+  assert.equal(stored.customerReady,true);
+  assert.equal(stored.daily.target,6);
+  assert.equal((await send({...request,command:plan})).duplicate,true);
+  await send({...request,command:{...plan,requestId:randomUUID(),target:8}},409);
+  await send({...request,command:start});
+  const report=command('report',id,2,20,4,{workNote:'開始組裝外銷品項'});
+  const progress=await send({...request,command:report});
+  assert.equal(progress.totals.quantity,4);
+  assert.equal(progress.daily.target,6);
+  assert.equal(progress.batches[0].job.source.productionOrderId,source.id);
+  assert.equal(progress.batches[0].job.source.pickingId,null);
+  assert.equal((await send({...request,command:report})).totals.quantity,4);
+  await send({...request,source:{...customer,planned:11},command:command('report',id,3,30,1)},409);
+  await send({...request,source:{...customer,writable:false,erpStatus:'待檢驗'},command:command('report',id,3,30,1)},409);
+  assert.equal(db.prepare('SELECT count(*) n FROM floor_daily_plans').get().n,1);
+});
+
+test('sales order and its linked assembly display one execution and cannot report twice',async()=>{
+  const {source,command,send}=await fixture();
+  const assembly={...source,kind:'assembly',number:'QA-ASSEMBLY',erpStatus:'生產中'};
+  const customer={...source,id:randomUUID(),kind:'domestic',customerProduction:true,pickingId:null,erpStatus:'待排程'};
+  const params={erpPlanning:true,actorRole:'production',source:customer};
+  const unit=randomUUID(),setLink=command('link-assembly',unit,0,0,0,{assemblyId:assembly.id});
+  await send({...params,command:setLink,linkedOrder:{...assembly,planned:99}},409);
+  assert.equal((await send({...params,command:setLink,linkedOrder:assembly})).linkedAssembly.id,assembly.id);
+  assert.equal((await send({...params,command:setLink,linkedOrder:assembly})).duplicate,true);
+  await send({...params,source:{...customer,id:randomUUID()},command:{...setLink,requestId:randomUUID()},linkedOrder:assembly},409);
+  const batch=randomUUID();
+  await send({source:assembly,command:command('dispatch',batch,0,0,0,{requestId:batch,batchQuantity:10})});
+  await send({source:assembly,command:command('start',batch,1,10)});
+  await send({source:assembly,command:command('report',batch,2,20,3)});
+  await send({...params,command:command('report',batch,3,30,1)},409);
+  const read=await send({...params,kind:'read'});
+  assert.equal(read.linkedQuantity,3);
+  assert.equal(read.batches.length,0);
+  const list=await send({kind:'list',erpPlanning:true,ids:[assembly.id,customer.id]});
+  assert.equal(list.totals[assembly.id].quantity,3);
+  assert.equal(list.totals[customer.id].quantity,3);
+  assert.equal(list.links[customer.id].id,assembly.id);
+});
+
 test('activation is single device, safely retried and revocable without changing the report actor',async()=>{
   const {source,command,send,db}=await fixture();
   const id=randomUUID(),inviteDigest='1'.repeat(64),digest='2'.repeat(64),unit=randomUUID();
@@ -458,6 +510,17 @@ test('worker denies anonymous and disallowed role requests and keeps exact order
       Authorization:'Bearer fake','X-ERP-Role':'production','Content-Type':'application/json',
     },body:JSON.stringify({orderId,type:'start'})}),env,{},eventURL);
     assert.equal(response.status,403);
+    assert.equal(materialReads,reads);
+    const embeddedEvent=new URL(eventURL);embeddedEvent.searchParams.set('planning','1');
+    const sendPlan=endpoint=>context.erpWorkstation(new Request(endpoint,{method:'POST',headers:{
+      Authorization:'Bearer fake','X-ERP-Role':'production','Content-Type':'application/json',
+    },body:JSON.stringify({orderId,type:'daily-plan'})}),env,{},endpoint);
+    assert.equal((await sendPlan(embeddedEvent)).status,200);
+    assert.equal(stored.erpPlanning,true);
+    assert.equal(stored.source.customerProduction,true);
+    assert.equal(stored.source.pickingId,null);
+    embeddedEvent.searchParams.set('view','floor');
+    assert.equal((await sendPlan(embeddedEvent)).status,403);
     assert.equal(materialReads,reads);
   }
   page.properties['訂單類型'].select.name='蝦皮';

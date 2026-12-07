@@ -1967,6 +1967,7 @@ html[data-theme="warm"] #themePanel{
 .erp-floor-report[open]{padding-bottom:10px}
 .erp-floor-report-filters{margin-top:8px}
 .erp-floor-stages{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}
+.erp-floor-stages[hidden]{display:none}
 .erp-floor-stages .btn{display:grid;justify-content:stretch;gap:4px;padding:9px 12px;text-align:left;white-space:normal;background:var(--bg2)}
 .erp-floor-stages .btn strong{font-size:1.2rem;font-variant-numeric:tabular-nums}
 .erp-floor-stages .btn[aria-pressed=true]{outline:1px solid var(--floor-accent);outline-offset:-1px;color:var(--floor-accent)}
@@ -2258,12 +2259,20 @@ function floorWorkOrderLink(o){
   if(!erpOrderInProductionScope(o)||!['待排程','生產中','待檢驗','品檢異常','待出貨'].includes(o.status))return '';
   const id=String(o.id||'').match(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i)?.[0];
   const label=isSfgProductionOrder(o)?'現場工單':'生管進度';
-  return id?`<a class="btn btn-ghost btn-xs" href="/workstation/?order=${id}" target="_blank" rel="noopener">${label} ↗</a>`:'';
+  return id?`<a class="btn btn-ghost btn-xs" href="/workstation/?order=${id}" data-production-order="${id}" onclick="if(openErpProductionOrder(this.dataset.productionOrder))return false" target="_blank" rel="noopener">${label}</a>`:'';
 }
 function floorProductionHistoryLink(o){
-  if(!isSfgProductionOrder(o)||!['已完成','取消'].includes(o.status)||
+  if(!erpOrderInProductionScope(o)||!['已完成','取消'].includes(o.status)||
     !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(o.id||''))return '';
-  return `<a class="btn btn-ghost btn-xs" href="/workstation/?order=${o.id}&amp;history=1" target="_blank" rel="noopener">生產紀錄 ↗</a>`;
+  if(!isSfgProductionOrder(o)&&!['domestic','overseas','國內','國外'].includes(o.orderType))return '';
+  return `<a class="btn btn-ghost btn-xs" href="/workstation/?order=${o.id}&amp;history=1" data-production-order="${o.id}" onclick="if(openErpProductionOrder(this.dataset.productionOrder,true))return false" target="_blank" rel="noopener">生產紀錄</a>`;
+}
+function openErpProductionOrder(id,history=false){
+  if(!ROLES[ROLE]?.tabs.includes('schedule')||!window.erpWorkstation?.allowed())return false;
+  window.erpWorkstation.openEmbedded(id,history);
+  progressCenterView='workstation';
+  switchTab('schedule');
+  return true;
 }
 function resolveOrderPickPlan(o){
   if(!o)throw new Error('找不到訂單，請同步後重試');

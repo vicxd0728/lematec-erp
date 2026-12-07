@@ -45,7 +45,8 @@ function project(events,job) {
     const closing = event.type==='finish'||event.type==='short_close';
     if (event.type === 'start') startEvent = event;
     if (event.type === 'dispatch') {
-      if (!job.source?.pickingId||job.source.pickingId!==event.pickingId) invalidTimeline=true;
+      if (job.source?.productionOrderId?job.source.productionOrderId!==event.productionOrderId:
+        !job.source?.pickingId||job.source.pickingId!==event.pickingId) invalidTimeline=true;
       dispatch = event;
     }
     if (event.type === 'handoff') {
@@ -235,10 +236,11 @@ export function openLedger(events, append, job) {
       reject(400, '請先回報剩餘數量，再登記完工。');
     }
     if (type === 'dispatch') {
-      if (job.source?.pickingStatus!=='issued'||!job.source.pickingId) {
+      if (!job.source?.productionOrderId&&(job.source?.pickingStatus!=='issued'||!job.source.pickingId)) {
         reject(409,'本批領料尚未確認。請由倉管核對領料後再派工。');
       }
-      details={pickingId:job.source.pickingId,...(automaticDispatch?{automatic:true}:{})};
+      details={...(job.source.productionOrderId?{productionOrderId:job.source.productionOrderId}:{pickingId:job.source.pickingId}),
+        ...(automaticDispatch?{automatic:true}:{})};
     }
     if (type === 'handoff') {
       if (finishEventId!==state.finishEventId||state.quantity!==job.quantity) {
@@ -306,6 +308,77 @@ function activityAt(events,job,cutoff){
   const {activeMs,pausedMs}=view.timing;
   return {status:view.status,quantity:view.quantity,activeMs:activeMs===null?null:activeMs+(view.runningSince!==null?cutoff-view.runningSince:0),
     pausedMs:pausedMs===null?null:pausedMs+(view.pause?cutoff-Date.parse(view.pause.startedAt):0)};
+}
+
+function planningTables(sql){
+  sql.exec('CREATE TABLE IF NOT EXISTS floor_daily_plans (order_id TEXT NOT NULL, day TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(order_id,day))');
+  sql.exec('CREATE INDEX IF NOT EXISTS floor_daily_plans_day ON floor_daily_plans(day)');
+  sql.exec('CREATE TABLE IF NOT EXISTS floor_order_links (customer_id TEXT PRIMARY KEY, assembly_id TEXT NOT NULL UNIQUE, body TEXT NOT NULL)');
+  sql.exec('CREATE TABLE IF NOT EXISTS floor_planning_receipts (request_id TEXT PRIMARY KEY, body TEXT NOT NULL)');
+}
+
+function planningLink(sql,id){
+  const row=[...sql.exec('SELECT body FROM floor_order_links WHERE customer_id=?',id)][0];
+  return row?JSON.parse(row.body):null;
+}
+
+function dailyProduction(sql,id,period,now,rows){
+  const entry=[...sql.exec('SELECT body FROM floor_daily_plans WHERE order_id=? AND day=?',id,period.day)][0];
+  const plan=entry?JSON.parse(entry.body):null;
+  let quantity=0,activeMs=0,pausedMs=0;
+  for(const row of rows){
+    const job=JSON.parse(row.job), events=readEvents(sql,row.id);
+    const before=activityAt(events,job,period.periods.am.from-1),current=activityAt(events,job,now);
+    quantity+=current.quantity-before.quantity;
+    activeMs=activeMs===null||current.activeMs===null||before.activeMs===null?null:activeMs+current.activeMs-before.activeMs;
+    pausedMs=pausedMs===null||current.pausedMs===null||before.pausedMs===null?null:pausedMs+current.pausedMs-before.pausedMs;
+  }
+  return {day:period.day,target:plan?.target??null,plan,quantity,activeMs,pausedMs};
+}
+
+function saveOrderPlanning(sql,{source,command,actorRole,linkedOrder,erpPlanning},period,now,rows){
+  if(!erpPlanning||!workstationRoles.includes(actorRole))reject(403,'請從 ERP 訂單安排生產。');
+  const linking=command.type==='link-assembly';
+  const fingerprint=JSON.stringify([source.id,actorRole,command.type,command.day,command.target,command.materialsReady,command.assemblyId,command.planVersion]);
+  const receipt=[...sql.exec('SELECT body FROM floor_planning_receipts WHERE request_id=?',command.requestId)][0];
+  if(receipt){
+    if(JSON.parse(receipt.body).fingerprint!==fingerprint)reject(409,'此送出編號已用於其他工作安排。');
+    return true;
+  }
+  if(!['待排程','生產中'].includes(source.erpStatus)||!source.productId||!Number.isSafeInteger(source.planned)||source.planned<=0){
+    reject(409,'請先核對原訂單狀態、料件與數量。');
+  }
+  const link=planningLink(sql,source.id);
+  if(link)reject(409,'此訂單已連結組立單，請從該組立單安排與回報。');
+  if(linking){
+    if(!source.customerProduction||!linkedOrder||linkedOrder.kind!=='assembly'||linkedOrder.id!==command.assemblyId||
+      !['待排程','生產中','待檢驗','待出貨'].includes(linkedOrder.erpStatus)||linkedOrder.productId!==source.productId||linkedOrder.planned!==source.planned){
+      reject(409,'只可連結尚未結案、料件及數量相同的原組立單。');
+    }
+    if(rows.length||[...sql.exec('SELECT order_id FROM floor_daily_plans WHERE order_id=? LIMIT 1',source.id)].length){
+      reject(409,'此訂單已有獨立工作安排或報工，請先由主管核對。');
+    }
+    if([...sql.exec('SELECT customer_id FROM floor_order_links WHERE assembly_id=?',linkedOrder.id)].length){
+      reject(409,'此組立單已綁定其他客戶訂單。');
+    }
+    sql.exec('INSERT INTO floor_order_links (customer_id,assembly_id,body) VALUES (?,?,?)',source.id,linkedOrder.id,
+      JSON.stringify({id:linkedOrder.id,number:linkedOrder.number,createdAt:new Date(now).toISOString(),actorRole}));
+  }else{
+    if(command.day!==period.day)reject(409,'日期已變更，請重新讀取今日工作。');
+    const daily=dailyProduction(sql,source.id,period,now,rows);
+    if((daily.plan?.version??0)!==command.planVersion)reject(409,'今日目標已更新，請重新讀取。');
+    const completed=rows.reduce((sum,row)=>sum+activityAt(readEvents(sql,row.id),JSON.parse(row.job),now).quantity,0);
+    const cap=Math.max(0,daily.quantity)+Math.max(0,source.planned-completed);
+    if(!Number.isSafeInteger(command.target)||command.target<Math.max(1,daily.quantity)||command.target>cap){
+      reject(400,'今日目標須為正整數，並介於今日已完成量與今日可完成上限之間。');
+    }
+    if(source.customerProduction&&command.materialsReady!==true)reject(400,'請確認這張原單需要現場作業，且物料已備妥。');
+    sql.exec('INSERT INTO floor_daily_plans (order_id,day,body) VALUES (?,?,?) ON CONFLICT(order_id,day) DO UPDATE SET body=excluded.body',
+      source.id,period.day,JSON.stringify({target:command.target,version:(daily.plan?.version??0)+1,productId:source.productId,
+        orderQuantity:source.planned,materialsReady:source.customerProduction?true:null,updatedAt:new Date(now).toISOString(),actorRole}));
+  }
+  sql.exec('INSERT INTO floor_planning_receipts (request_id,body) VALUES (?,?)',command.requestId,JSON.stringify({fingerprint}));
+  return false;
 }
 
 function batchState(sql,row,source,now) {
@@ -404,6 +477,7 @@ function atomicWorkstation(sql,payload,now) {
   sql.exec('CREATE INDEX IF NOT EXISTS floor_samples_history ON floor_samples(product_id,station_id,submitted_at)');
   sql.exec('CREATE TABLE IF NOT EXISTS floor_totals (order_id TEXT PRIMARY KEY, body TEXT NOT NULL)');
   productionTables(sql);
+  if(payload.erpPlanning)planningTables(sql);
   const {kind,actorRole,source,command}=payload;
   const qcRole=['qc','vic','manager'].includes(actorRole);
   if(kind==='qc-armed'||kind==='qc-draw'){
@@ -443,9 +517,23 @@ function atomicWorkstation(sql,payload,now) {
       rows.push(...sql.exec('SELECT order_id,body FROM floor_totals WHERE order_id IN ('+chunk.map(()=>'?').join(',')+')',...chunk));
     }
     const period=reportPeriods(reportSettings(sql),now);
-    const reporting={};
+    const reporting={},daily={},links={};
+    const totals=Object.fromEntries(rows.map(row=>[row.order_id,JSON.parse(row.body)]));
+    const scheduled=payload.erpPlanning?new Set([...sql.exec('SELECT order_id FROM floor_daily_plans WHERE day=?',period.day)].map(row=>row.order_id)):null;
+    const linked=payload.erpPlanning?new Map([...sql.exec('SELECT customer_id,body FROM floor_order_links')].map(row=>[row.customer_id,JSON.parse(row.body)])):null;
     for(const id of ids){
-      const batches=[...sql.exec('SELECT id,created_at FROM floor_batches WHERE order_id=?',id)];
+      const link=linked?.get(id);
+      const executionId=link?.id||id;
+      if(payload.erpPlanning&&!link&&!scheduled.has(executionId)&&!totals[executionId])continue;
+      const batches=[...sql.exec('SELECT id,created_at,job FROM floor_batches WHERE order_id=?',executionId)];
+      if(payload.erpPlanning){
+        daily[id]=dailyProduction(sql,executionId,period,now,batches);
+        if(link){
+          links[id]=link;
+          const linked=[...sql.exec('SELECT body FROM floor_totals WHERE order_id=?',executionId)][0];
+          if(linked)totals[id]=JSON.parse(linked.body);
+        }
+      }
       const slots={am:{due:0,confirmed:0},pm:{due:0,confirmed:0}};
       for(const batch of batches){
         const events=readEvents(sql,batch.id);
@@ -458,15 +546,35 @@ function atomicWorkstation(sql,payload,now) {
         }
       }
       if(batches.length){
-        const qc=[...sql.exec("SELECT id FROM floor_qc_tasks WHERE order_id=? AND status='issue'",id)].length;
+        const qc=[...sql.exec("SELECT id FROM floor_qc_tasks WHERE order_id=? AND status='issue'",executionId)].length;
         reporting[id]={...slots[period.slot],slots,qc};
       }
     }
-    return {totals:Object.fromEntries(rows.map(row=>[row.order_id,JSON.parse(row.body)])),reporting,period};
+    return {totals,reporting,period,...(payload.erpPlanning?{daily,links}:{})};
   }
-  const rows=[...sql.exec('SELECT * FROM floor_batches WHERE order_id=? ORDER BY created_at,id',source.id)];
+  const orderId=source.id;
+  const rows=[...sql.exec('SELECT * FROM floor_batches WHERE order_id=? ORDER BY created_at,id',orderId)];
+  const period=reportPeriods(reportSettings(sql),now);
+  const linkedAssembly=payload.erpPlanning?planningLink(sql,orderId):null;
+  const canProduce=source.writable;
+  const customerReady=()=>{
+    const plan=[...sql.exec('SELECT body FROM floor_daily_plans WHERE order_id=? ORDER BY day DESC LIMIT 1',orderId)][0];
+    const approved=plan?JSON.parse(plan.body):null;
+    return !!(canProduce&&!linkedAssembly&&approved?.materialsReady===true&&approved.productId===source.productId&&approved.orderQuantity===source.planned);
+  };
+  if(source.customerProduction){
+    if(!payload.erpPlanning)reject(403,'請從 ERP 開啟此訂單的生產紀錄。');
+    source.writable=customerReady();
+  }
   const read=()=>rows.map(row=>({...batchState(sql,row,source,now),checkpoints:getBatchCheckpoints(sql,row.id)}));
-  const readExtras=()=>({pauseReasons,reportPeriod:reportPeriods(reportSettings(sql),now),qcTasks:qcTaskRows(sql,source.id)});
+  const readExtras=()=>{
+    const link=payload.erpPlanning?planningLink(sql,orderId):null;
+    const linkedRows=link?[...sql.exec('SELECT * FROM floor_batches WHERE order_id=?',link.id)]:null;
+    return {pauseReasons,reportPeriod:period,qcTasks:qcTaskRows(sql,orderId),
+      ...(payload.erpPlanning?{daily:dailyProduction(sql,link?.id||orderId,period,now,linkedRows||rows),linkedAssembly:link,
+        linkedQuantity:linkedRows?.reduce((sum,row)=>sum+activityAt(readEvents(sql,row.id),JSON.parse(row.job),now).quantity,0),
+        customerReady:source.customerProduction?customerReady():undefined}:{})};
+  };
   if(payload.kind==='read')return {batches:read(),...readExtras()};
   if(!command||!workstationId.test(command.requestId||'')||!workstationId.test(command.workUnitId||'')) {
     reject(400,'缺少有效的操作或批次編號。');
@@ -474,6 +582,14 @@ function atomicWorkstation(sql,payload,now) {
   let row=rows.find(item=>item.id===command.workUnitId);
   const dispatch=command.type==='dispatch';
   const floorMode=!!actorAccess||actorRole==='production'||payload.floorView===true;
+  if(['daily-plan','link-assembly'].includes(command.type)){
+    const duplicate=saveOrderPlanning(sql,payload,period,now,rows);
+    return {event:{requestId:command.requestId,eventId:command.requestId},duplicate,batches:read(),...readExtras()};
+  }
+  if(source.customerProduction){
+    if(linkedAssembly)reject(409,'請到原組立單處理現場作業。');
+    if(!source.writable)source.block='請先核對原單，確認有生產需求及物料已備妥。';
+  }
   if(command.type==='checkpoint'){
     if(!row)reject(404,'請先開工或選取工單的批次。');
     const job=JSON.parse(row.job),events=readEvents(sql,row.id);
@@ -488,7 +604,7 @@ function atomicWorkstation(sql,payload,now) {
     if(!duplicate&&saved.addedQuantity)sql.exec('INSERT INTO floor_totals (order_id,body) VALUES (?,?) ON CONFLICT(order_id) DO UPDATE SET body=excluded.body',source.id,JSON.stringify(totals));
     return {event:{requestId:saved.id,eventId:saved.id},duplicate,batches,totals,...readExtras()};
   }
-  const firstStart=floorMode&&command.type==='start'&&command.expectedVersion===0&&command.workUnitId===command.requestId;
+  const firstStart=(floorMode||payload.erpPlanning)&&command.type==='start'&&command.expectedVersion===0&&command.workUnitId===command.requestId;
   const autoCreate=firstStart&&!rows.length;
   if(floorMode&&!floorActions.includes(command.type))reject(403,'此角色不可操作這項生產功能。');
   if(firstStart&&!row&&!autoCreate)reject(409,'這張工單已有批次，請重新讀取後選取該批次。');
@@ -516,7 +632,8 @@ function atomicWorkstation(sql,payload,now) {
     }
     const job={workUnitId:command.workUnitId,orderId:source.id,lineId:source.productId,productId:source.productId,
       organizationId:source.organizationId,stationId:'assembly',sku:source.sku,unit:'件',quantity,
-      orderQuantity:source.planned,batch:rows.length+1,window,source:{pickingId:source.pickingId,pickingStatus:'issued'}};
+      orderQuantity:source.planned,batch:rows.length+1,window,source:source.customerProduction?
+        {pickingId:null,productionOrderId:source.id}:{pickingId:source.pickingId,pickingStatus:'issued'}};
     row={id:job.workUnitId,job:JSON.stringify(job)};
     sql.exec('INSERT INTO floor_batches (id,order_id,job,created_at) VALUES (?,?,?,?)',row.id,source.id,row.job,now);
     rows.push(row);
