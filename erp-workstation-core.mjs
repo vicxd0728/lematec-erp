@@ -372,6 +372,21 @@ function reportingCounts(sql,batches,period,now,confirmedSlots,includePending=tr
   return counts;
 }
 
+function storedReportSlots(sql,id,day){
+  return new Set([...sql.exec('SELECT slot FROM floor_checkpoints WHERE batch_id=? AND day=?',id,day)].map(row=>row.slot));
+}
+
+function productionShiftReports(sql,batches,period,now,confirmedSlots,includePending=true){
+  const counts=reportingCounts(sql,batches,period,now,confirmedSlots,includePending);
+  return Object.fromEntries(Object.entries(period.periods).map(([slot,window])=>{
+    const {due:required,confirmed}=counts[slot];
+    let state='not-required';
+    if(required)state=required===confirmed?'reported':now>window.due?'overdue':'pending';
+    else if(includePending&&now<window.from&&batches.length)state='upcoming';
+    return [slot,{state,required,confirmed,dueAt:new Date(window.due).toISOString()}];
+  }));
+}
+
 function saveOrderPlanning(sql,{source,command,actorRole,linkedOrder,erpPlanning},period,now,rows){
   if(!erpPlanning||!workstationRoles.includes(actorRole))reject(403,'請從 ERP 訂單安排生產。');
   const linking=command.type==='link-assembly';
@@ -586,7 +601,7 @@ function atomicWorkstation(sql,payload,now) {
   sql.exec('CREATE INDEX IF NOT EXISTS floor_samples_history ON floor_samples(product_id,station_id,submitted_at)');
   sql.exec('CREATE TABLE IF NOT EXISTS floor_totals (order_id TEXT PRIMARY KEY, body TEXT NOT NULL)');
   productionTables(sql);
-  if(payload.erpPlanning||payload.includeOrderWork||['order-work-event','order-summary'].includes(payload.kind))planningTables(sql);
+  if(payload.erpPlanning||payload.includeOrderWork||['order-work-event','order-summary','order-overdue'].includes(payload.kind))planningTables(sql);
   sql.exec('CREATE TABLE IF NOT EXISTS floor_order_work (order_id TEXT PRIMARY KEY, body TEXT NOT NULL)');
   sql.exec('CREATE TABLE IF NOT EXISTS floor_order_work_events (request_id TEXT PRIMARY KEY,order_id TEXT NOT NULL,actor TEXT NOT NULL,body TEXT NOT NULL,at INTEGER NOT NULL)');
   const {kind,actorRole,source,command}=payload;
@@ -626,6 +641,24 @@ function atomicWorkstation(sql,payload,now) {
       return batch?project(readEvents(sql,id),JSON.parse(batch.job)).quantity:0;
     });
   }
+  if(kind==='order-overdue'){
+    const period=reportPeriods(reportSettings(sql),now);
+    const orders=[];
+    if(Object.values(period.periods).some(window=>now>window.due)){
+      const completedScopes=new Map();
+      for(const id of new Set(payload.ids)){
+        const executionId=planningLink(sql,id)?.id||id;
+        if(!completedScopes.has(executionId)){
+          const batches=[...sql.exec('SELECT id,created_at,job FROM floor_batches WHERE order_id=?',executionId)];
+          const shifts=productionShiftReports(sql,batches,period,now,batch=>storedReportSlots(sql,batch,period.day));
+          completedScopes.set(executionId,Object.keys(shifts).filter(slot=>shifts[slot].state==='overdue'));
+        }
+        const slots=completedScopes.get(executionId);
+        if(slots.length)orders.push({id,slots});
+      }
+    }
+    return {orders,readAt:new Date(now).toISOString()};
+  }
   if(payload.kind==='list'){
     const ids=Array.isArray(payload.ids)?[...new Set(payload.ids)]:[];
     const rows=[];
@@ -651,8 +684,7 @@ function atomicWorkstation(sql,payload,now) {
           if(linked)totals[id]=JSON.parse(linked.body);
         }
       }
-      const slots=reportingCounts(sql,batches,period,now,id=>new Set(
-        [...sql.exec('SELECT slot FROM floor_checkpoints WHERE batch_id=? AND day=?',id,period.day)].map(row=>row.slot)));
+      const slots=reportingCounts(sql,batches,period,now,id=>storedReportSlots(sql,id,period.day));
       if(batches.length){
         const qc=[...sql.exec("SELECT id FROM floor_qc_tasks WHERE order_id=? AND status='issue'",executionId)].length;
         reporting[id]={...slots[period.slot],slots,qc};
@@ -684,14 +716,7 @@ function atomicWorkstation(sql,payload,now) {
       }));
     }).sort((a,b)=>b.day.localeCompare(a.day)||b.slot.localeCompare(a.slot)||b.confirmedAt.localeCompare(a.confirmedAt)||a.batch-b.batch);
     const includePending=!['已完成','取消'].includes(source.erpStatus);
-    const counts=reportingCounts(sql,executionRows,period,now,id=>confirmedByBatch.get(id),includePending);
-    const shiftReports=Object.fromEntries(Object.entries(period.periods).map(([slot,window])=>{
-      const {due:required,confirmed}=counts[slot];
-      let state='not-required';
-      if(required)state=required===confirmed?'reported':now>window.due?'overdue':'pending';
-      else if(includePending&&now<window.from&&executionRows.length)state='upcoming';
-      return [slot,{state,required,confirmed,dueAt:new Date(window.due).toISOString()}];
-    }));
+    const shiftReports=productionShiftReports(sql,executionRows,period,now,id=>confirmedByBatch.get(id),includePending);
     delete daily.plan;
     return {orderId,assemblyNumber:link?.number||null,hasActivity:executionRows.length>0||daily.target!==null,
       daily,total,checkpoints,shiftReports,readAt:new Date(now).toISOString()};
@@ -820,7 +845,7 @@ export async function workstationStorage(request,storage) {
     const payload=await request.json();
     const activation=payload.actorRole==='floor-invite'&&payload.kind==='access-activate';
     const qcAccess=['qc','qc-cron'].includes(payload.actorRole)&&String(payload.kind).startsWith('qc-');
-    const summary=payload.kind==='order-summary';
+    const summary=['order-summary','order-overdue'].includes(payload.kind);
     if(summary&&!orderProgressRoles.includes(payload.actorRole))reject(403,'目前角色不可查看訂單報工。');
     if(!summary&&!activation&&!qcAccess&&!workstationRoles.includes(payload.actorRole)&&payload.actorRole!=='floor')reject(403,'目前角色不可使用生產回報。');
     return Response.json(storage.transactionSync(()=>atomicWorkstation(storage.sql,payload,Date.now())));

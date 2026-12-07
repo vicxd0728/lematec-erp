@@ -644,7 +644,7 @@ async function workstationOrderPages(token,statuses=workstationOpenStatuses) {
     if(!response.ok||!Array.isArray(data.results))throw Error('無法讀取原訂單');
     for(const page of data.results){
       const order=workstationCandidate(page);
-      if(order&&workstationOpenStatuses.includes(order.erpStatus))rows.set(order.id,order);
+      if(order&&statuses.includes(order.erpStatus))rows.set(order.id,order);
     }
     if(!data.has_more)break;
     cursor=data.next_cursor;
@@ -823,11 +823,12 @@ async function erpWorkstation(request,env,cors,url) {
   const actorRole=activate?'floor-invite':operatorCode?'floor':cleanText(request.headers.get('X-ERP-Role')).toLowerCase();
   const qcPath=url.pathname.slice('/api/workstation/'.length);
   const summary=request.method==='GET'&&qcPath==='order-summary';
-  if(summary&&!orderProgressRoles.includes(actorRole))return reply({error:'目前角色不可查看訂單報工。'},403);
+  const overdue=request.method==='GET'&&qcPath==='order-overdue';
+  if((summary||overdue)&&!orderProgressRoles.includes(actorRole))return reply({error:'目前角色不可查看訂單報工。'},403);
   const qcKind=request.method==='GET'&&qcPath==='qc-board'?'qc-board':
     request.method==='POST'&&['qc-config','qc-rule','qc-draw','qc-complete'].includes(qcPath)?qcPath:'';
   if(qcKind&&!['qc','manager','vic'].includes(actorRole))return reply({error:'只有品管與主管可處理製程抽檢。'},403);
-  if(!summary&&!qcKind&&!activate&&!operatorCode&&!workstationRoles.includes(actorRole))return reply({error:'目前 ERP 角色不可使用現場生產回報。'},403);
+  if(!summary&&!overdue&&!qcKind&&!activate&&!operatorCode&&!workstationRoles.includes(actorRole))return reply({error:'目前 ERP 角色不可使用現場生產回報。'},403);
   const floorView=!!operatorCode||actorRole==='production'||url.searchParams.get('view')==='floor';
   const erpPlanning=!operatorCode&&url.searchParams.get('view')!=='floor'&&url.searchParams.get('planning')==='1';
   const list=request.method==='GET'&&url.pathname==='/api/workstation/orders';
@@ -836,7 +837,7 @@ async function erpWorkstation(request,env,cors,url) {
   const access=request.method==='GET'&&url.pathname==='/api/workstation/access';
   const accessList=request.method==='GET'&&url.pathname==='/api/workstation/access-codes';
   const accessWrite=request.method==='POST'&&url.pathname==='/api/workstation/access-codes';
-  if(!summary&&!qcKind&&!list&&!read&&!write&&!access&&!accessList&&!accessWrite&&!activate)return reply({error:'找不到生產回報操作。'},404);
+  if(!summary&&!overdue&&!qcKind&&!list&&!read&&!write&&!access&&!accessList&&!accessWrite&&!activate)return reply({error:'找不到生產回報操作。'},404);
   if((accessList||accessWrite)&&!['vic','manager'].includes(actorRole))return reply({error:'此角色不可管理現場裝置。'},403);
   if(access&&!operatorCode)return floorView?reply({signedIn:true}):reply({error:'請從工作站登入。'},401);
   const serviceToken=cleanText(env.WORKSTATION_NOTION_TOKEN);
@@ -901,6 +902,11 @@ async function erpWorkstation(request,env,cors,url) {
       const code=Array.from(crypto.getRandomValues(new Uint8Array(20)),byte=>byte.toString(16).padStart(2,'0')).join('');
       const {data,status}=await store({kind:'access-create',id:grantId,label:cleanText(command?.label),digest:await hash(code)});
       return reply(status===200?{...data,invite:code}:data,status);
+    }
+    if(overdue){
+      const orders=await workstationOrderPages(notionToken,[...workstationOpenStatuses,'待生產']);
+      const {data,status}=await store({kind:'order-overdue',ids:orders.map(order=>order.id)});
+      return reply(data,status);
     }
     if(list){
       const orders=await workstationOrderPages(notionToken);
@@ -981,7 +987,7 @@ async function erpWorkstation(request,env,cors,url) {
     if(status===200&&customerProduction)source.writable=data.customerReady===true;
     return reply(status===200?{...data,source}:data,status);
   }catch{
-    if(summary)return reply({error:'生產回報暫時無法讀取，請重新載入。'},503);
+    if(summary||overdue)return reply({error:'生產回報暫時無法讀取，請重新載入。'},503);
     if(activate)return reply({error:'暫時無法完成裝置啟用，請在這個畫面點「重新連線」。'},503);
     return reply({error:'暫時無法確認原訂單或領料。請重新讀取，已送出操作請續接原回執。'},503);
   }

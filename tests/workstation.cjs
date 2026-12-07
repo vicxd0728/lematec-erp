@@ -141,7 +141,8 @@ test('ERP daily target enables direct customer reporting without a warehouse rec
 });
 
 test('sales order and its linked assembly display one execution and cannot report twice',async t=>{
-  t.mock.method(Date,'now',()=>Date.parse('2026-12-07T11:05:00+08:00'));
+  let now=Date.parse('2026-12-07T11:05:00+08:00');
+  t.mock.method(Date,'now',()=>now);
   const {source,command,send}=await fixture();
   const assembly={...source,kind:'assembly',number:'QA-ASSEMBLY',erpStatus:'生產中'};
   const customer={...source,id:randomUUID(),kind:'domestic',customerProduction:true,pickingId:null,erpStatus:'待排程'};
@@ -177,6 +178,10 @@ test('sales order and its linked assembly display one execution and cannot repor
   assert.equal(list.totals[assembly.id].quantity,3);
   assert.equal(list.totals[customer.id].quantity,3);
   assert.equal(list.links[customer.id].id,assembly.id);
+  now=Date.parse('2026-12-07T16:31:00+08:00');
+  const overdue=await send({kind:'order-overdue',actorRole:'sales',ids:[customer.id,assembly.id,randomUUID(),customer.id]});
+  assert.deepEqual(overdue.orders,[{id:customer.id,slots:['pm']},{id:assembly.id,slots:['pm']}]);
+  await send({kind:'order-overdue',actorRole:'floor',ids:[customer.id]},403);
 });
 
 test('activation is single device, safely retried and revocable without changing the report actor',async()=>{
@@ -304,10 +309,13 @@ test('morning and afternoon receipts preserve content, count each piece once and
   const readShifts=async(erpStatus=undefined)=>(await send({kind:'order-summary',source:{id:source.id,erpStatus},actorRole:'sales'})).shiftReports;
   now=Date.parse('2026-12-07T11:30:00+08:00');
   let shifts=await readShifts();
+  const overdue=()=>send({kind:'order-overdue',actorRole:'sales',ids:[source.id,randomUUID()]});
+  assert.deepEqual((await overdue()).orders,[]);
   assert.deepEqual(shifts.am,{state:'pending',required:1,confirmed:0,dueAt:'2026-12-07T03:30:00.000Z'});
   assert.equal(shifts.pm.state,'upcoming');
   now=Date.parse('2026-12-07T11:35:00+08:00');
   assert.equal((await readShifts()).am.state,'overdue');
+  assert.deepEqual((await overdue()).orders,[{id:source.id,slots:['am']}]);
   const am=command('checkpoint',unit,5,0,1,{day:'2026-12-07',slot:'am',reportStatus:'working',workNote:'上午完成本體'});
   const rep=await send({actorRole,command:am});
   const morning=rep.batches[0].checkpoints[0];
@@ -320,6 +328,7 @@ test('morning and afternoon receipts preserve content, count each piece once and
   assert.deepEqual(morning.workNotes,['裝配本體','裝配前四件','上午完成本體']);
   assert.equal(rep.batches[0].events.at(-1).workNote,'上午完成本體');
   assert.equal((await readShifts()).am.state,'reported');
+  assert.deepEqual((await overdue()).orders,[]);
   assert.equal((await send({actorRole,command:am})).duplicate,true);
   await send({actorRole,command:{...am,workNote:'已更改'}},409);
   await send({actorRole,command:{...am,requestId:randomUUID()}},409);
@@ -332,6 +341,7 @@ test('morning and afternoon receipts preserve content, count each piece once and
   await send({kind:'qc-config',actorRole:'manager',command:{afternoon:'15:00'}});
   shifts=await readShifts();
   assert.deepEqual(shifts.pm,{state:'overdue',required:1,confirmed:0,dueAt:'2026-12-07T07:00:00.000Z'});
+  assert.deepEqual((await overdue()).orders,[{id:source.id,slots:['pm']}]);
   const pm=command('checkpoint',unit,6,0,3,{day:'2026-12-07',slot:'pm',reportStatus:'working',workNote:'下午組裝'});
   const end=await send({actorRole,command:pm});
   assert.equal(end.batches[0].checkpoints[0].quantity,3);
@@ -487,8 +497,11 @@ test('worker denies anonymous and disallowed role requests and keeps exact order
           '業務備註':{rich_text:[{plain_text:'缺料來源訂單：DOM-TEST ['+orderId+']'}]}}};
         return Response.json({results:[linked,page],has_more:false});
       }
-      assert.deepEqual(filters.map(item=>item.select.equals),['待排程','生產中','待檢驗','待出貨']);
-      return Response.json({results:[page],has_more:false});
+      const statuses=filters.map(item=>item.select.equals);
+      assert.deepEqual(statuses,['待排程','生產中','待檢驗','待出貨',...(statuses.includes('待生產')?['待生產']:[])]);
+      const closed={...page,id:randomUUID(),properties:{...page.properties,'狀態':{select:{name:'已完成'}}}};
+      const shopee={...page,id:randomUUID(),properties:{...page.properties,'訂單類型':{select:{name:'蝦皮'}}}};
+      return Response.json({results:[page,closed,shopee],has_more:false});
     },
     getSupabaseInventoryContext:async()=>({organization:{id:org}}),
     supabaseFetch:async (_env,url,options)=>{
@@ -539,6 +552,15 @@ test('worker denies anonymous and disallowed role requests and keeps exact order
   page.properties['訂單類型'].select.name='蝦皮';
   assert.equal((await readSummary('viewer')).status,404);
   page.properties['訂單類型'].select.name='半成品';
+  const overdueRoute=new URL('https://offline.invalid/api/workstation/order-overdue');
+  const readOverdue=(role,authorization='Bearer fake')=>context.erpWorkstation(new Request(overdueRoute,{headers:{
+    'X-ERP-Role':role,...(authorization?{Authorization:authorization}:{}),
+  }}),env,{},overdueRoute);
+  assert.equal((await readOverdue('sales',null)).status,401);
+  assert.equal((await readOverdue('qc')).status,403);
+  assert.equal((await readOverdue('sales')).status,200);
+  assert.equal(stored.kind,'order-overdue');
+  assert.deepEqual(stored.ids,[orderId]);
   const productionAccess=new URL('https://offline.invalid/api/workstation/access?view=floor');
   assert.deepEqual(await (await context.erpWorkstation(new Request(productionAccess,{headers:{
     Authorization:'Bearer fake','X-ERP-Role':'production',

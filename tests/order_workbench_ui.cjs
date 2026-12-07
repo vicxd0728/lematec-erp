@@ -64,7 +64,7 @@ test('order list keeps actionable status counts without the duplicate intro tota
  const list=source('function _renderOrdersList(','function orderTimelineEvents(');
  assert.doesNotMatch(list,/<h2>訂單<\/h2>|<span class="module-pill">全部/);
  assert.match(list,/class="order-status-chips"/);
- assert.match(list,/訂單列表 <span class="badge">\$\{data.length\}\/\$\{orders.length\}/);
+ assert.match(list,/訂單列表 <span class="badge" data-order-list-count data-total="\$\{orders.length\}">\$\{data.length\}\/\$\{orders.length\}/);
  assert.match(list,/filters.deadline==='overdue'/);
 });
 test('ERP order shortcut shares the order tabs instead of occupying its own row',()=>{

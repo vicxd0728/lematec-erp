@@ -141,9 +141,17 @@ def main():
                 raise RuntimeError("The exact order did not expose both reporting periods and QC tasks")
         print(f"Workstation formal read: {len(rows)} orders, exact order detail {'PASS' if linked else 'unavailable (no linked candidate)'}, unauthorized reads denied")
         original = customer or linked
+        sales_headers = {**floor_headers, "X-ERP-Role": "sales"}
+        with urlopen(Request(workstation + "order-overdue", headers=sales_headers), timeout=30) as response:
+            overdue = json.load(response)
+        if (not overdue.get("readAt") or not isinstance(overdue.get("orders"), list) or any(
+                set(row) != {"id", "slots"} or not row["id"] or not row["slots"] or
+                any(slot not in ("am", "pm") for slot in row["slots"]) for row in overdue["orders"]
+                )):
+            raise RuntimeError("Overdue shift reports failed the read-only ERP order list contract")
+        print("Order list overdue shift reports for ERP Sales: PASS", flush=True)
         if original:
             path = "order-summary?" + urlencode({"id": original["id"]})
-            sales_headers = {**floor_headers, "X-ERP-Role": "sales"}
             with urlopen(Request(workstation + path, headers=sales_headers), timeout=30) as response:
                 report = json.load(response)
             if (report.get("orderId") != original["id"] or
