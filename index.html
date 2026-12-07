@@ -18495,11 +18495,33 @@ function orderTimelineDate(value){
   if(/^\d{4}-\d{2}-\d{2}$/.test(value))return value;
   return new Intl.DateTimeFormat('zh-TW',{timeZone:'Asia/Taipei',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(value));
 }
-function renderOrderTimeline(order,events,issues=[],sourceSummary=[]){
+function renderTimelineProduction(order,production){
+  if(production===null)return '';
+  const heading='<strong>生產回報</strong>';
+  if(!production)return `<section class="info-box info-warn" data-timeline-production>${heading}<div>暫時無法讀取報工，請按「重新載入」。</div></section>`;
+  const {daily,total,assemblyNumber,readAt,hasActivity}=production;
+  const duration=ms=>{
+    if(ms===null)return '待核對';
+    const seconds=Math.floor(ms/1000);
+    return `${Math.floor(seconds/3600)} 小時 ${Math.floor(seconds/60)%60} 分 ${seconds%60} 秒`;
+  };
+  const scope=assemblyNumber?`報工來源：組立單 ${escapeHtml(assemblyNumber)}`:'報工來源：原訂單';
+  const cards=hasActivity?`<div style="display:flex;flex-wrap:wrap;gap:8px;margin:8px 0">
+    <div class="work-item" style="flex:1 1 205px;margin:0"><b>今日完成 ${daily.quantity}${daily.target===null?'':`／${daily.target}`} 件</b>
+      <div>今日作業 ${duration(daily.activeMs)}</div><div>今日暫停 ${duration(daily.pausedMs)}</div></div>
+    <div class="work-item" style="flex:1 1 205px;margin:0"><b>累計完成 ${total.quantity}${Number.isFinite(order.qty)?`／${order.qty}`:''} 件</b>
+      ${Number.isFinite(order.qty)?`<div>剩餘 ${Math.max(0,order.qty-total.quantity)} 件</div>`:''}
+      <div>累計作業 ${duration(total.activeMs)}</div><div>累計暫停 ${duration(total.pausedMs)}</div></div>
+  </div>`:'<div>目前沒有生產報工。</div>';
+  return `<section class="panel" style="padding:11px;margin:10px 0" data-timeline-production>${heading}${cards}
+    <div class="work-caption">${scope} · 讀取於 ${escapeHtml(orderTimelineDate(readAt))}</div></section>`;
+}
+function renderOrderTimeline(order,events,issues=[],sourceSummary=[],production=null){
   const next={'待排程':'倉管／生管：確認物料並安排領料','生產中':'生管：確認生產進度與送檢安排','待檢驗':'品管：確認檢驗結果','待出貨':'業務／倉管：確認出貨安排','已完成':'目前訂單已完成，可查看履歷','取消':'目前訂單已取消，請確認相關退料紀錄'};
   return `<div data-contract="ORDER_TIMELINE_V1" style="overflow-wrap:anywhere">
     <h3>完整進度 · ${escapeHtml(order.no||'未編號')}</h3>
     <div class="info-box info-tip">目前：<b>${escapeHtml(order.status||'未填狀態')}</b><br>${escapeHtml(next[order.status]||'請依目前狀態確認下一步')}<br>交期：${escapeHtml(order.deadline||'未填')} · 數量：${escapeHtml(String(order.qty??'—'))}</div>
+    ${renderTimelineProduction(order,production)}
     ${sourceSummary.length?`<div class="panel" style="padding:11px;margin:10px 0"><strong>本次讀取摘要</strong><div style="display:flex;gap:7px;flex-wrap:wrap;margin-top:7px">${sourceSummary.map(item=>`<span style="border:1px solid var(--border);border-radius:7px;padding:5px 7px;font-size:.76rem">${escapeHtml(item.label)}：${escapeHtml(item.result)}</span>`).join('')}</div><div style="font-size:.7rem;color:var(--text3);margin-top:6px">讀取時間：${escapeHtml(new Date().toLocaleString('zh-TW',{timeZone:'Asia/Taipei',hour12:false}))}；「未查到」不代表尚未執行。</div></div>`:''}
     <p style="color:var(--text3);font-size:.8rem">依可查證日期排列；品檢結果及領料狀態顯示目前紀錄，不代表完整的歷次狀態變更。沒有紀錄不等於尚未執行。</p>
     ${issues.map(x=>`<div class="info-box info-warn">${escapeHtml(x)}</div>`).join('')}
@@ -18525,8 +18547,9 @@ async function orderTimelineQuery(db,filter){
   }while(cursor);
   return rows;
 }
-async function loadOrderProgress(id){
-  if(!TOKEN||!orders.some(o=>o.id===id))throw new Error('Order unavailable');
+async function loadOrderProgress(id,{includeProduction=false}={}){
+  const original=orders.find(o=>o.id===id);
+  if(!TOKEN||!original)throw new Error('Order unavailable');
     const page=await orderTimelineNotion('GET',`pages/${id}`);
     if(page.object!=='page'||page.archived||page.in_trash)throw new Error('訂單已不存在或已封存');
     const props=page.properties||{};
@@ -18537,10 +18560,11 @@ async function loadOrderProgress(id){
     };
     const numberCheck=(order.no?orderTimelineQuery(DB.orders,{property:'訂單號',title:{equals:order.no}}).catch(()=>null):Promise.resolve(null))
       .then(matches=>matches?.length===1&&canonicalPageId(matches[0].id)===canonicalPageId(id));
-    const [picking,qc,stock]=await Promise.allSettled([
+    const [picking,qc,stock,reporting]=await Promise.allSettled([
       api(`/api/picking/list?order_id=${encodeURIComponent(id)}&limit=5000`),
       numberCheck.then(allowNumber=>orderTimelineQuery(DB.qcInspection,{or:[{property:'關聯訂單號',rich_text:{contains:id}},{property:'關聯訂單號',rich_text:{contains:canonicalPageId(id)}},...(allowNumber?[{property:'關聯訂單號',rich_text:{equals:order.no}}]:[])]})),
       numberCheck.then(async allowNumber=>{if(!allowNumber)return [];const rows=[];let offset=0;do{const data=await api(`/api/stock-log/list?mode=all&ref_no=${encodeURIComponent(order.no)}&limit=995&offset=${offset}`);if(!Array.isArray(data.rows))throw new Error('格式異常');rows.push(...data.rows);if(!data.has_more)break;if(!(data.next_offset>offset))throw new Error('分頁未完成');offset=data.next_offset;}while(true);return rows;}),
+      includeProduction&&erpOrderInProductionScope(original)?api(`/api/workstation/order-summary?id=${encodeURIComponent(id)}`):null,
     ]);
     const allowNumber=await numberCheck;
     const issues=[];
@@ -18560,7 +18584,13 @@ async function loadOrderProgress(id){
       if(!Array.isArray(rows))return {label:labels[index],result:'格式異常'};
       return {label:labels[index],result:index===0&&rows.length>=5000?`至少 ${rows.length} 筆，可能未完整`:`${rows.length} 筆紀錄${rows.length?'':'（未查到）'}`};
     });
-    return {order,events,issues,sourceSummary,readAt:new Date().toISOString()};
+    const report=reporting.status==='fulfilled'?reporting.value:false;
+    const validDuration=ms=>ms===null||(Number.isFinite(ms)&&ms>=0);
+    const validMetrics=value=>Number.isSafeInteger(value?.quantity)&&value.quantity>=0&&validDuration(value.activeMs)&&validDuration(value.pausedMs);
+    const production=report===null?null:(report&&canonicalPageId(report.orderId)===canonicalPageId(id)&&
+      typeof report.hasActivity==='boolean'&&Number.isFinite(Date.parse(report.readAt))&&validMetrics(report.daily)&&validMetrics(report.total)&&
+      (report.daily.target===null||(Number.isSafeInteger(report.daily.target)&&report.daily.target>0)))?report:false;
+    return {order,events,issues,sourceSummary,production,readAt:new Date().toISOString()};
 }
 async function openOrderTimeline(id){
   if(!TOKEN||!orders.some(o=>o.id===id))return;
@@ -18570,9 +18600,9 @@ async function openOrderTimeline(id){
   const marker=document.createElement('span');marker.dataset.timelineTicket=ticket;host.appendChild(marker);openSharedModal();
   const active=()=>host.contains(marker)&&document.getElementById('modalBg').classList.contains('open');
   try{
-    const {order,events,issues,sourceSummary}=await loadOrderProgress(id);
+    const {order,events,issues,sourceSummary,production}=await loadOrderProgress(id,{includeProduction:true});
     if(!active())return;
-    host.innerHTML=renderOrderTimeline(order,events,issues,sourceSummary);
+    host.innerHTML=renderOrderTimeline(order,events,issues,sourceSummary,production);
     host.querySelector('[data-timeline-refresh]').onclick=()=>openOrderTimeline(id);
   }catch(e){if(active()){host.innerHTML='<h3>訂單進度暫時無法載入</h3><p>請稍後重新開啟進度，原有訂單作業不受影響。</p><button class="btn btn-ghost" onclick="closeModal()">關閉</button>';}}
 }

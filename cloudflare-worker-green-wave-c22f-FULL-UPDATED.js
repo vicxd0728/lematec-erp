@@ -1,4 +1,4 @@
-import {workstationStorage,workstationRoles,workstationId,floorActions,orderWorkActions} from './erp-workstation-core.mjs';
+import {workstationStorage,workstationRoles,orderProgressRoles,workstationId,floorActions,orderWorkActions} from './erp-workstation-core.mjs';
 
 export default {
   async scheduled(_controller,env){
@@ -822,10 +822,12 @@ async function erpWorkstation(request,env,cors,url) {
   if(!activate&&!operatorCode&&!(await erpClientAuthorized(request)))return unauthorizedErpClient(cors);
   const actorRole=activate?'floor-invite':operatorCode?'floor':cleanText(request.headers.get('X-ERP-Role')).toLowerCase();
   const qcPath=url.pathname.slice('/api/workstation/'.length);
+  const summary=request.method==='GET'&&qcPath==='order-summary';
+  if(summary&&!orderProgressRoles.includes(actorRole))return reply({error:'目前角色不可查看訂單報工。'},403);
   const qcKind=request.method==='GET'&&qcPath==='qc-board'?'qc-board':
     request.method==='POST'&&['qc-config','qc-rule','qc-draw','qc-complete'].includes(qcPath)?qcPath:'';
   if(qcKind&&!['qc','manager','vic'].includes(actorRole))return reply({error:'只有品管與主管可處理製程抽檢。'},403);
-  if(!qcKind&&!activate&&!operatorCode&&!workstationRoles.includes(actorRole))return reply({error:'目前 ERP 角色不可使用現場生產回報。'},403);
+  if(!summary&&!qcKind&&!activate&&!operatorCode&&!workstationRoles.includes(actorRole))return reply({error:'目前 ERP 角色不可使用現場生產回報。'},403);
   const floorView=!!operatorCode||actorRole==='production'||url.searchParams.get('view')==='floor';
   const erpPlanning=!operatorCode&&url.searchParams.get('view')!=='floor'&&url.searchParams.get('planning')==='1';
   const list=request.method==='GET'&&url.pathname==='/api/workstation/orders';
@@ -834,7 +836,7 @@ async function erpWorkstation(request,env,cors,url) {
   const access=request.method==='GET'&&url.pathname==='/api/workstation/access';
   const accessList=request.method==='GET'&&url.pathname==='/api/workstation/access-codes';
   const accessWrite=request.method==='POST'&&url.pathname==='/api/workstation/access-codes';
-  if(!qcKind&&!list&&!read&&!write&&!access&&!accessList&&!accessWrite&&!activate)return reply({error:'找不到生產回報操作。'},404);
+  if(!summary&&!qcKind&&!list&&!read&&!write&&!access&&!accessList&&!accessWrite&&!activate)return reply({error:'找不到生產回報操作。'},404);
   if((accessList||accessWrite)&&!['vic','manager'].includes(actorRole))return reply({error:'此角色不可管理現場裝置。'},403);
   if(access&&!operatorCode)return floorView?reply({signedIn:true}):reply({error:'請從工作站登入。'},401);
   const serviceToken=cleanText(env.WORKSTATION_NOTION_TOKEN);
@@ -858,7 +860,7 @@ async function erpWorkstation(request,env,cors,url) {
   }
   if(write&&floorView&&!orderWork&&!planningCommand&&!floorActions.includes(command?.type))return reply({error:'此操作須由主管在 ERP 處理。'},403);
   const id=cleanText(write?command?.orderId:url.searchParams.get('id')).toLowerCase();
-  if((read||write)&&!workstationId.test(id))return reply({error:'缺少有效的原訂單 ID。'},400);
+  if((summary||read||write)&&!workstationId.test(id))return reply({error:'缺少有效的原訂單 ID。'},400);
   try{
     const context=await getSupabaseInventoryContext(env);
     const {organization}=context;
@@ -924,6 +926,10 @@ async function erpWorkstation(request,env,cors,url) {
     }
     const order=workstationCandidate(page);
     if(!order||order.id!==id)return reply({error:'找不到相符的 ERP 訂單。'},404);
+    if(summary){
+      const {data,status}=await store({kind:'order-summary',source:{id:order.id}});
+      return reply(data,status);
+    }
     const customerProduction=erpPlanning&&['domestic','overseas'].includes(order.kind);
     if(read&&!workstationOpenStatuses.includes(order.erpStatus)&&!((customerProduction||order.kind==='assembly')&&url.searchParams.get('history')==='1')){
       return reply({error:'這張訂單已離開現場生產清單，請返回工單列表。'},404);
@@ -975,6 +981,7 @@ async function erpWorkstation(request,env,cors,url) {
     if(status===200&&customerProduction)source.writable=data.customerReady===true;
     return reply(status===200?{...data,source}:data,status);
   }catch{
+    if(summary)return reply({error:'生產回報暫時無法讀取，請重新載入。'},503);
     if(activate)return reply({error:'暫時無法完成裝置啟用，請在這個畫面點「重新連線」。'},503);
     return reply({error:'暫時無法確認原訂單或領料。請重新讀取，已送出操作請續接原回執。'},503);
   }

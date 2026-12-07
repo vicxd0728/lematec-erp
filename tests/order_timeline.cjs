@@ -90,6 +90,23 @@ test('source summary distinguishes no records, failed reads, and unqueried stock
  assert(text.includes('未查到'));assert(text.includes('讀取失敗'));assert(text.includes('未查（單號未確認）'));
  assert(text.includes('讀取時間'));
 });
+test('full progress shows original-order production totals and separates no reports from failure',()=>{
+ const production={daily:{target:60,quantity:30,activeMs:6900000,pausedMs:600000},
+  total:{quantity:50,activeMs:null,pausedMs:1200000},hasActivity:true,assemblyNumber:'QA-ASSEMBLY',readAt:'2026-09-07T03:05:00Z'};
+ const render=report=>c.renderOrderTimeline(order,[],[],[],report);
+ const text=render(production);
+ assert.match(text,/今日完成 30／60 件/);
+ assert.match(text,/今日作業 1 小時 55 分 0 秒/);
+ assert.match(text,/今日暫停 0 小時 10 分 0 秒/);
+ assert.match(text,/累計完成 50／120 件/);
+ assert.match(text,/剩餘 70 件/);
+ assert.match(text,/累計作業 待核對/);
+ assert.match(text,/報工來源：組立單 QA-ASSEMBLY/);
+ assert.match(render({...production,hasActivity:false}),/目前沒有生產報工/);
+ assert.match(render(false),/暫時無法讀取報工/);
+ assert.doesNotMatch(render(false),/完成 0|沒有生產報工/);
+ assert.doesNotMatch(render(null),/data-timeline-production/);
+});
 test('timeline query path cannot mutate operational records',()=>{
  const block=html.slice(html.indexOf('async function orderTimelineNotion'),html.indexOf('function _renderDeadlineTab'));
  assert(!/updatePage\(|applyInventory|loadQCInspections\(|loadPicks\(/.test(block));
@@ -170,6 +187,7 @@ test('partial failure still renders available order evidence',async()=>{
  const context=vm.createContext({TOKEN:'mock',ROLE:'viewer',orders:[order],crypto:require('node:crypto').webcrypto,
   document:{getElementById:id=>id==='modalInner'?host:{classList:{contains:()=>true}},createElement:()=>({dataset:{}})},openSharedModal:()=>{},
   PROXY:'https://offline.invalid',DB:{orders:'orders',qcInspection:'qc'},erpWorkerHeaders:()=>({}),
+  erpOrderInProductionScope:()=>true,
   fetch:async()=>{throw Error('offline');},canonicalPageId:c.canonicalPageId,getTitle:c.getTitle,
   orderTimelineEvents:c.orderTimelineEvents,renderOrderTimeline:c.renderOrderTimeline});
  vm.runInContext(html.slice(html.indexOf('async function loadOrderProgress'),html.indexOf('function _renderDeadlineTab')),context);
@@ -178,6 +196,7 @@ test('partial failure still renders available order evidence',async()=>{
  await context.openOrderTimeline(order.id);
  assert(host.innerHTML.includes('訂單建立'));assert(host.innerHTML.includes('領料載入失敗'));assert(host.innerHTML.includes('庫存異動載入失敗'));
  assert(host.innerHTML.includes('本次讀取摘要'));assert(host.innerHTML.includes('領料：讀取失敗'));
+ assert(host.innerHTML.includes('暫時無法讀取報工'));
 });
 if(process.argv.includes('--preview')){
  const styles=[...html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map(x=>x[1]).join('\n');

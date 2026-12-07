@@ -5,6 +5,7 @@ export const pauseReasons = {
   materials:'待料', quality:'待品檢', equipment:'設備處理', handoff:'交班', other:'其他',
 };
 export const workstationRoles = ['vic','manager','purchase','warehouse','production'];
+export const orderProgressRoles = [...workstationRoles,'sales','viewer','ai'];
 export const workstationId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 export const floorActions=['start','pause','resume','report','finish','rework_done','checkpoint'];
 export const orderWorkActions=['plan-order','clear-order-plan','record-order-progress'];
@@ -327,18 +328,26 @@ function hasNativeCustomerWork(sql,id,rows){
   return rows.length>0||[...sql.exec('SELECT order_id FROM floor_daily_plans WHERE order_id=? LIMIT 1',id)].length>0;
 }
 
-function dailyProduction(sql,id,period,now,rows){
+function productionActivity(sql,id,period,now,rows){
   const entry=[...sql.exec('SELECT body FROM floor_daily_plans WHERE order_id=? AND day=?',id,period.day)][0];
   const plan=entry?JSON.parse(entry.body):null;
   let quantity=0,activeMs=0,pausedMs=0;
+  const total={quantity:0,activeMs:0,pausedMs:0};
   for(const row of rows){
     const job=JSON.parse(row.job), events=readEvents(sql,row.id);
     const before=activityAt(events,job,period.periods.am.from-1),current=activityAt(events,job,now);
     quantity+=current.quantity-before.quantity;
     activeMs=activeMs===null||current.activeMs===null||before.activeMs===null?null:activeMs+current.activeMs-before.activeMs;
     pausedMs=pausedMs===null||current.pausedMs===null||before.pausedMs===null?null:pausedMs+current.pausedMs-before.pausedMs;
+    total.quantity+=current.quantity;
+    total.activeMs=total.activeMs===null||current.activeMs===null?null:total.activeMs+current.activeMs;
+    total.pausedMs=total.pausedMs===null||current.pausedMs===null?null:total.pausedMs+current.pausedMs;
   }
-  return {day:period.day,target:plan?.target??null,plan,quantity,activeMs,pausedMs};
+  return {daily:{day:period.day,target:plan?.target??null,plan,quantity,activeMs,pausedMs},total};
+}
+
+function dailyProduction(sql,id,period,now,rows){
+  return productionActivity(sql,id,period,now,rows).daily;
 }
 
 function saveOrderPlanning(sql,{source,command,actorRole,linkedOrder,erpPlanning},period,now,rows){
@@ -555,7 +564,7 @@ function atomicWorkstation(sql,payload,now) {
   sql.exec('CREATE INDEX IF NOT EXISTS floor_samples_history ON floor_samples(product_id,station_id,submitted_at)');
   sql.exec('CREATE TABLE IF NOT EXISTS floor_totals (order_id TEXT PRIMARY KEY, body TEXT NOT NULL)');
   productionTables(sql);
-  if(payload.erpPlanning||payload.includeOrderWork||payload.kind==='order-work-event')planningTables(sql);
+  if(payload.erpPlanning||payload.includeOrderWork||['order-work-event','order-summary'].includes(payload.kind))planningTables(sql);
   sql.exec('CREATE TABLE IF NOT EXISTS floor_order_work (order_id TEXT PRIMARY KEY, body TEXT NOT NULL)');
   sql.exec('CREATE TABLE IF NOT EXISTS floor_order_work_events (request_id TEXT PRIMARY KEY,order_id TEXT NOT NULL,actor TEXT NOT NULL,body TEXT NOT NULL,at INTEGER NOT NULL)');
   const {kind,actorRole,source,command}=payload;
@@ -648,6 +657,14 @@ function atomicWorkstation(sql,payload,now) {
   const orderId=source.id;
   const rows=[...sql.exec('SELECT * FROM floor_batches WHERE order_id=? ORDER BY created_at,id',orderId)];
   const period=reportPeriods(reportSettings(sql),now);
+  if(kind==='order-summary'){
+    const link=planningLink(sql,orderId);
+    const executionRows=link?[...sql.exec('SELECT * FROM floor_batches WHERE order_id=?',link.id)]:rows;
+    const {daily,total}=productionActivity(sql,link?.id||orderId,period,now,executionRows);
+    delete daily.plan;
+    return {orderId,assemblyNumber:link?.number||null,hasActivity:executionRows.length>0||daily.target!==null,
+      daily,total,readAt:new Date(now).toISOString()};
+  }
   const linkedAssembly=(payload.erpPlanning||payload.includeOrderWork)?planningLink(sql,orderId):null;
   const canProduce=source.writable;
   const customerReady=()=>{
@@ -772,7 +789,9 @@ export async function workstationStorage(request,storage) {
     const payload=await request.json();
     const activation=payload.actorRole==='floor-invite'&&payload.kind==='access-activate';
     const qcAccess=['qc','qc-cron'].includes(payload.actorRole)&&String(payload.kind).startsWith('qc-');
-    if(!activation&&!qcAccess&&!workstationRoles.includes(payload.actorRole)&&payload.actorRole!=='floor')reject(403,'目前角色不可使用生產回報。');
+    const summary=payload.kind==='order-summary';
+    if(summary&&!orderProgressRoles.includes(payload.actorRole))reject(403,'目前角色不可查看訂單報工。');
+    if(!summary&&!activation&&!qcAccess&&!workstationRoles.includes(payload.actorRole)&&payload.actorRole!=='floor')reject(403,'目前角色不可使用生產回報。');
     return Response.json(storage.transactionSync(()=>atomicWorkstation(storage.sql,payload,Date.now())));
   } catch (error) {
     return Response.json({error:error.status?error.message:'生產回報服務暫未確認。請重新讀取或續接原操作。'},

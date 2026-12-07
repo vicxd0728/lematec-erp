@@ -140,6 +140,18 @@ def main():
             if set(scope.get("reportPeriod",{}).get("periods",{}))!={"am","pm"} or not isinstance(scope.get("qcTasks"),list):
                 raise RuntimeError("The exact order did not expose both reporting periods and QC tasks")
         print(f"Workstation formal read: {len(rows)} orders, exact order detail {'PASS' if linked else 'unavailable (no linked candidate)'}, unauthorized reads denied")
+        original = customer or linked
+        if original:
+            path = "order-summary?" + urlencode({"id": original["id"]})
+            sales_headers = {**floor_headers, "X-ERP-Role": "sales"}
+            with urlopen(Request(workstation + path, headers=sales_headers), timeout=30) as response:
+                report = json.load(response)
+            if (report.get("orderId") != original["id"] or
+                    not isinstance(report.get("hasActivity"), bool) or
+                    set(report.get("daily", {})) != {"day", "target", "quantity", "activeMs", "pausedMs"} or
+                    set(report.get("total", {})) != {"quantity", "activeMs", "pausedMs"}):
+                raise RuntimeError("Original order production summary failed the read-only contract")
+            print("Original order production summary for ERP Sales: PASS", flush=True)
         # Nonexistent exact-match references prove filtering without creating test data.
         for path in ('/api/picking/list?order_id=00000000-0000-4000-8000-000000000000',
                      '/api/stock-log/list?mode=all&ref_no=ERP_READONLY_ABSENT_20260907'):

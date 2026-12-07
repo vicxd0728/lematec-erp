@@ -121,6 +121,16 @@ test('ERP daily target enables direct customer reporting without a warehouse rec
   assert.equal(progress.daily.target,6);
   assert.equal(progress.batches[0].job.source.productionOrderId,source.id);
   assert.equal(progress.batches[0].job.source.pickingId,null);
+  const summary=await send({kind:'order-summary',source:{id:customer.id},actorRole:'viewer'});
+  assert.equal(summary.orderId,customer.id);
+  assert.equal(summary.hasActivity,true);
+  assert.equal(summary.total.quantity,progress.totals.quantity);
+  assert.equal(summary.daily.target,progress.daily.target);
+  assert.equal(summary.daily.quantity,progress.daily.quantity);
+  assert.equal('plan' in summary.daily,false);
+  const empty=await send({kind:'order-summary',source:{id:randomUUID()},actorRole:'viewer'});
+  assert.equal(empty.hasActivity,false);
+  await send({kind:'order-summary',source:{id:customer.id},actorRole:'floor'},403);
   assert.equal((await send({...request,command:report})).totals.quantity,4);
   await send({...request,source:{...customer,planned:11},command:command('report',id,3,30,1)},409);
   await send({...request,source:{...customer,writable:false,erpStatus:'待檢驗'},command:command('report',id,3,30,1)},409);
@@ -145,6 +155,13 @@ test('sales order and its linked assembly display one execution and cannot repor
   const read=await send({...params,kind:'read'});
   assert.equal(read.linkedQuantity,3);
   assert.equal(read.batches.length,0);
+  const linkedSummary=await send({kind:'order-summary',source:{id:customer.id},actorRole:'sales'});
+  const assemblySummary=await send({kind:'order-summary',source:{id:assembly.id},actorRole:'production'});
+  assert.equal(linkedSummary.assemblyNumber,assembly.number);
+  assert.equal(linkedSummary.total.quantity,read.linkedQuantity);
+  assert.equal(linkedSummary.total.quantity,assemblySummary.total.quantity);
+  assert.equal(linkedSummary.total.activeMs-Date.parse(linkedSummary.readAt),assemblySummary.total.activeMs-Date.parse(assemblySummary.readAt));
+  assert.equal(linkedSummary.total.pausedMs,assemblySummary.total.pausedMs);
   const list=await send({kind:'list',erpPlanning:true,ids:[assembly.id,customer.id]});
   assert.equal(list.totals[assembly.id].quantity,3);
   assert.equal(list.totals[customer.id].quantity,3);
@@ -386,7 +403,7 @@ test('approved SKU frequency caps the random draw separately from the overall sh
 });
 
 test('worker denies anonymous and disallowed role requests and keeps exact order and picking validation read-only',async()=>{
-  const {workstationId,workstationRoles,floorActions,orderWorkActions}=await import('../erp-workstation-core.mjs');
+  const {workstationId,workstationRoles,orderProgressRoles,floorActions,orderWorkActions}=await import('../erp-workstation-core.mjs');
   const source=readFileSync(path.join(__dirname,'..','cloudflare-worker-green-wave-c22f-FULL-UPDATED.js'),'utf8');
   const code=source.slice(source.indexOf('const workstationFloorStatus='),source.indexOf('async function erpBoardSummary('));
   const orderId=randomUUID(),db=randomUUID(),productId=randomUUID(),pickId=randomUUID(),org=randomUUID();
@@ -396,7 +413,7 @@ test('worker denies anonymous and disallowed role requests and keeps exact order
   }};
   let picked=6, stored, allowFloor=false, sourceReads=0, materialReads=0;
   const context=vm.createContext({
-    Response, URL, AbortSignal, workstationId,workstationRoles,floorActions,orderWorkActions,crypto,TextEncoder,Uint8Array,
+    Response, URL, AbortSignal, workstationId,workstationRoles,orderProgressRoles,floorActions,orderWorkActions,crypto,TextEncoder,Uint8Array,
     BOARD_DB:{orders:db},canonicalNotionId:v=>String(v||'').replace(/-/g,'').toLowerCase(),
     propSelect:(p,key)=>p[key]?.select?.name||'',propDate:()=>'',cleanText:v=>String(v||'').trim(),
     erpClientAuthorized:async req=>req.headers.has('Authorization'),
@@ -447,6 +464,25 @@ test('worker denies anonymous and disallowed role requests and keeps exact order
   assert.equal((await read('warehouse',false)).status,401);
   assert.equal((await read('viewer')).status,403);
   assert.equal(stored,undefined);
+  const readSummary=(role,id=orderId,method='GET',authorization='Bearer fake')=>{
+    const route=new URL('https://offline.invalid/api/workstation/order-summary?id='+id);
+    return context.erpWorkstation(new Request(route,{method,headers:{'X-ERP-Role':role,...(authorization?{Authorization:authorization}:{})}}),env,{},route);
+  };
+  assert.equal((await readSummary('sales',orderId,'GET',null)).status,401);
+  assert.equal((await readSummary('qc')).status,403);
+  assert.equal((await readSummary('manager',orderId,'GET','Workstation '+'1'.repeat(40))).status,403);
+  assert.equal((await readSummary('manager',orderId,'POST')).status,404);
+  assert.equal((await readSummary('viewer','SFG-ISOLATED')).status,400);
+  assert.equal((await readSummary('viewer',randomUUID())).status,404);
+  page.properties['狀態'].select.name='已完成';
+  assert.equal((await readSummary('sales')).status,200);
+  assert.equal(stored.kind,'order-summary');
+  assert.deepEqual(stored.source,{id:orderId});
+  assert.equal(materialReads,0);
+  page.properties['狀態'].select.name='生產中';
+  page.properties['訂單類型'].select.name='蝦皮';
+  assert.equal((await readSummary('viewer')).status,404);
+  page.properties['訂單類型'].select.name='半成品';
   const productionAccess=new URL('https://offline.invalid/api/workstation/access?view=floor');
   assert.deepEqual(await (await context.erpWorkstation(new Request(productionAccess,{headers:{
     Authorization:'Bearer fake','X-ERP-Role':'production',
