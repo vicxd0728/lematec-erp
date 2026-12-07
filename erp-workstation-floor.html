@@ -63,7 +63,7 @@ p,li,summary { line-height: 1.5; }
 }
 .info-warn { background: #fff0d4; color: #644017; border-color: #c6a375; border-inline-start-width: 4px; }
 .empty { background: var(--surface); padding: 24px 18px; border: 1px dashed var(--control); border-radius: var(--radius); color: var(--muted); }
-input,button,select,textarea {
+input,button,select,textarea,.ws-issue-actions .btn {
   font: inherit;
   border: 1px solid var(--control);
   border-radius: 6px;
@@ -149,7 +149,7 @@ summary { cursor: pointer; min-height: 48px; padding: 12px 0; font-weight: 700; 
 .ws-row .btn-green { background: var(--accent-wash); border-color: #ae674a; color: #782a15; }
 .ws-row .btn-green:not(:disabled):hover { background: #f3dacc; }
 .ws-issue-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-.ws-issue-actions .btn { text-decoration: none; justify-content: center; }
+.ws-issue-actions .btn { display: inline-flex; align-items: center; justify-content: center; font-weight: 700; text-decoration: none; }
 
 .ws-identity { background: var(--surface); border: 1px solid var(--line); border-inline-start: 4px solid var(--accent); border-radius: var(--radius); padding: 13px 15px; margin: 10px 0; display: grid; gap: 4px; }
 .ws-daily { display: grid; gap: 8px; }
@@ -205,6 +205,7 @@ summary { cursor: pointer; min-height: 48px; padding: 12px 0; font-weight: 700; 
   .ws-row { grid-template-columns: repeat(2,minmax(0,1fr)); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
   .ws-row > button { grid-column: 2; grid-row: 3; justify-self: end; }
   .ws-row > .ws-issue-actions { grid-column: 1/-1; }
+  .ws-row > .ws-issue-actions .btn { flex: 1; }
   .ws-filters { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .ws-actions .ws-report-form { grid-template-columns: minmax(92px,.5fr) minmax(165px,1fr) minmax(0,1.2fr); }
   .ws-actions .ws-report-form button[type="submit"] { grid-column: 1/-1; }
