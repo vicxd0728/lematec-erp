@@ -94,15 +94,18 @@ export function captureCheckpoint({sql,command,row,events,now,role,actorId,allow
     appendReport({requestId,workUnitId:row.id,type:'report',expectedVersion,occurredAt:stamp(now),quantityDelta,workNote:note});
     view=summarize(events,cutoff);
   }
+  const included=events.filter((event,index)=>{
+    const when=Date.parse(event.occurredAt);
+    return when<=cutoff&&(baseline?.ledgerVersion!==undefined?index>=baseline.ledgerVersion:when>=(baseline?from+1:from));
+  });
+  const workNotes=[...new Set(included.map(event=>event.workNote).filter(Boolean))];
   const saved={id:requestId,batchId:row.id,day,slot,status,note,addedQuantity:quantityDelta,actor:role,actorId,
     expectedVersion,from,cutoff,confirmedAt:stamp(now),dueAt:stamp(period.due),late:now>period.due,
     quantity:view.quantity-before.quantity,cumulative:view.quantity,ledgerVersion:events.length,
     activityTotals:{activeMs:view.activeMs,pausedMs:view.pausedMs},
     activeMs:view.activeMs===null||before.activeMs===null?null:view.activeMs-before.activeMs,
     pausedMs:view.pausedMs===null||before.pausedMs===null?null:view.pausedMs-before.pausedMs,
-    reportIds:events.filter((event,index)=>['report','correct','rework_done'].includes(event.type)&&
-      (baseline?.ledgerVersion!==undefined?index>=baseline.ledgerVersion:Date.parse(event.occurredAt)>=(baseline?from+1:from))&&
-      Date.parse(event.occurredAt)<=cutoff).map(event=>event.eventId)};
+    workNotes,reportIds:included.filter(event=>['report','correct','rework_done'].includes(event.type)).map(event=>event.eventId)};
   sql.exec('INSERT INTO floor_checkpoints (batch_id,day,slot,request_id,body) VALUES (?,?,?,?,?)',row.id,day,slot,requestId,JSON.stringify(saved));
   return {saved,duplicate:false};
 }
@@ -113,10 +116,12 @@ export function qcRules(sql){
 
 export function saveQcRule(sql,command,role,now){
   const sku=String(command.sku||'').trim().toUpperCase(), instruction=String(command.instruction||'').trim();
+  const shiftLimit=command.shiftLimit??1;
   if(!sku||sku.length>90||!Number.isSafeInteger(command.sampleCount)||command.sampleCount<1||
-    command.sampleCount>500||!instruction||instruction.length>600)invalid(400,'請填核准料號、抽樣件數（1–500）及檢驗依據。');
+    command.sampleCount>500||!Number.isSafeInteger(shiftLimit)||shiftLimit<1||shiftLimit>20||
+    !instruction||instruction.length>600)invalid(400,'請填核准料號、抽樣件數（1–500）、每時段批數（1–20）及檢驗依據。');
   const rule={sku,instruction,sampleCount:command.sampleCount,indexed:command.indexed===true,
-    enabled:command.enabled===true,actor:role,updatedAt:stamp(now)};
+    shiftLimit,enabled:command.enabled===true,actor:role,updatedAt:stamp(now)};
   sql.exec('INSERT INTO floor_qc_rules (sku,body) VALUES (?,?) ON CONFLICT(sku) DO UPDATE SET body=excluded.body',sku,JSON.stringify(rule));
   return {rule};
 }
@@ -148,12 +153,18 @@ export function drawQcTask(sql,{candidates,now,role,requestId}){
   }
   const rules=new Map(qcRules(sql).filter(rule=>rule.enabled).map(rule=>[rule.sku,rule]));
   const settings=reportSettings(sql),{day,slot,periods}=reportPeriods(settings,now);
-  const used=[...sql.exec("SELECT batch_id,day,slot FROM floor_qc_tasks WHERE day=? OR status IN ('pending','issue')",day)];
-  if(used.filter(row=>row.day===day&&row.slot===slot).length>=settings.qcLimit)return {task:null,reason:'本時段抽檢上限已達。'};
+  const used=[...sql.exec("SELECT batch_id,day,slot,body FROM floor_qc_tasks WHERE day=? OR status IN ('pending','issue')",day)];
+  const thisSlot=used.filter(row=>row.day===day&&row.slot===slot);
+  if(thisSlot.length>=settings.qcLimit)return {task:null,reason:'本時段抽檢上限已達。'};
+  const skuCounts=new Map();
+  for(const row of thisSlot){
+    const sku=JSON.parse(row.body).rule.sku;
+    skuCounts.set(sku,(skuCounts.get(sku)||0)+1);
+  }
   const visited=new Set(used.map(row=>row.batch_id));
   const eligible=candidates.filter(({job,state})=>{
     const rule=rules.get(String(job.sku).toUpperCase());
-    return rule&&state.status==='running'&&!state.rework&&state.timing.state!=='invalid'&&state.quantity>=rule.sampleCount&&
+    return rule&&(skuCounts.get(rule.sku)||0)<(rule.shiftLimit??1)&&state.status==='running'&&!state.rework&&state.timing.state!=='invalid'&&state.quantity>=rule.sampleCount&&
       Date.parse(state.events.at(-1)?.occurredAt)>=periods.am.from&&!visited.has(job.workUnitId);
   });
   if(!eligible.length)return {task:null,reason:'目前沒有符合抽驗規則且件數足夠的在製批次。'};

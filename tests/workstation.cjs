@@ -231,6 +231,7 @@ test('morning and afternoon receipts preserve content, count each piece once and
   assert.ok(morning.activeMs>0);
   assert.equal(morning.late,true);
   assert.equal(morning.note,'上午完成本體');
+  assert.deepEqual(morning.workNotes,['裝配本體','裝配前四件','上午完成本體']);
   assert.equal(rep.batches[0].events.at(-1).workNote,'上午完成本體');
   assert.equal((await send({actorRole,command:am})).duplicate,true);
   await send({actorRole,command:{...am,workNote:'已更改'}},409);
@@ -303,6 +304,33 @@ test('a late accepted production event rolls forward without changing an earlier
   assert.equal(batch.checkpoints[0].quantity,4);
   assert.deepEqual(batch.checkpoints[0].reportIds,[report.event.eventId]);
   assert.equal(batch.checkpoints[1].quantity,0);
+});
+
+test('approved SKU frequency caps the random draw separately from the overall shift budget',async t=>{
+  const now=Date.parse('2026-12-07T10:00:00+08:00');
+  t.mock.method(Date,'now',()=>now);
+  const {source,command,send}=await fixture();
+  const sources=[source,{...source,id:randomUUID()}];
+  for(const original of sources){
+    const unit=randomUUID();
+    await send({source:original,command:command('dispatch',unit,0,0,0,{requestId:unit,batchQuantity:10})});
+    await send({source:original,command:command('start',unit,1,10)});
+    await send({source:original,command:command('report',unit,2,20,5)});
+  }
+  await send({kind:'qc-config',actorRole:'qc',command:{qcLimit:3}});
+  const rule={sku:source.sku,instruction:'查核外觀',sampleCount:2,shiftLimit:1,enabled:true};
+  await send({kind:'qc-rule',actorRole:'qc',command:rule});
+  const orders=sources.map(o=>({id:o.id,productId:o.productId,planned:o.planned}));
+  const draw={kind:'qc-draw',actorRole:'qc',orders,command:{requestId:randomUUID()}};
+  const first=await send(draw);
+  assert.ok(first.task);
+  assert.deepEqual(await send(draw),{task:first.task,duplicate:true});
+  const next={...draw,command:{requestId:randomUUID()}};
+  assert.equal((await send(next)).task,null);
+  await send({kind:'qc-rule',actorRole:'qc',command:{...rule,shiftLimit:2}});
+  const added=await send(next);
+  assert.notEqual(added.task.batchId,first.task.batchId);
+  assert.equal(added.task.rule.shiftLimit,2);
 });
 
 test('worker denies anonymous and disallowed role requests and keeps exact order and picking validation read-only',async()=>{

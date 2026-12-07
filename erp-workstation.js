@@ -355,7 +355,7 @@
       content.append(element('strong',receipt.day+' '+shiftLabels[receipt.slot]+(receipt.late?' · 補報':'')),
         element('p',reportStates[receipt.status]+' · 本時段 '+receipt.quantity+' 件 · 累計 '+receipt.cumulative+' 件'),
         element('p','作業 '+time(receipt.activeMs)+' · 暫停 '+time(receipt.pausedMs)+' · '+date.format(new Date(receipt.confirmedAt))),
-        element('p',receipt.note||'組裝 '+batch.job.sku));
+        element('p',receipt.note||receipt.workNotes?.join('、')||'組裝 '+batch.job.sku));
       summary.append(content);
     }
     if(saved.length)panel.append(summary);
@@ -590,15 +590,17 @@
     formAction(setup,'儲存時段設定',fields,()=>save('qc-config',{
       qcLimit:Number(limit.value),...(ownerRole==='qc'?{}:{morning:morning.value,afternoon:afternoon.value}),
     }));
-    const sku=element('input'),count=number(500),standard=element('textarea'),indexed=element('input'),enabled=element('input');
+    const sku=element('input'),count=number(500),ruleLimit=number(20),standard=element('textarea'),indexed=element('input'),enabled=element('input');
     sku.required=true;sku.maxLength=90;standard.required=true;standard.rows=2;standard.maxLength=600;
+    ruleLimit.required=true;ruleLimit.value='1';
     indexed.type=enabled.type='checkbox';
-    const ruleForm=formAction(setup,'儲存料號規則',[['組立料號',sku],['每批應抽件數',count],['檢驗項目與依據',standard],
+    const ruleForm=formAction(setup,'儲存料號規則',[['組立料號',sku],['每批應抽件數',count],['此料號每時段最多抽檢批數',ruleLimit],['檢驗項目與依據',standard],
       ['成品有固定序號或位置',indexed],['啟用此規則',enabled]],()=>save('qc-rule',{
-      sku:sku.value,sampleCount:Number(count.value),instruction:standard.value,indexed:indexed.checked,enabled:enabled.checked,
+      sku:sku.value,sampleCount:Number(count.value),shiftLimit:Number(ruleLimit.value),instruction:standard.value,indexed:indexed.checked,enabled:enabled.checked,
     }));
     for(const rule of rules)setup.append(button(rule.sku+' · '+rule.sampleCount+' 件 · '+(rule.enabled?'啟用':'停用'),()=>{
       sku.value=rule.sku;count.value=String(rule.sampleCount);standard.value=rule.instruction;
+      ruleLimit.value=String(rule.shiftLimit??1);
       indexed.checked=rule.indexed;enabled.checked=rule.enabled;sku.focus();
     }));
     ruleForm.prepend(element('p','請按已核准的料號檢驗規則填寫。啟用後，系統會抽選符合條件的組裝中批次。'));
