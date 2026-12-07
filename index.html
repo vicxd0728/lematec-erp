@@ -7846,6 +7846,14 @@ function workstationLoginTarget(){
     '/workstation/?order='+id+(query.get('history')==='1'?'&history=1':''):'/workstation/';
 }
 if(workstationLoginTarget())document.getElementById('roleSelect').value='production';
+function warehouseOrderTarget(){
+  const query=new URLSearchParams(location.search);
+  const action=query.get('action');
+  const id=query.get('order')||'';
+  if(!['order','pick'].includes(action)||!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id))return null;
+  return {id:id.toLowerCase(),action};
+}
+if(warehouseOrderTarget()&&!workstationLoginTarget())document.getElementById('roleSelect').value='warehouse';
 async function login(){
   const t=document.getElementById('tokenInput').value.trim().replace(/\s+/g,'');
   const r=document.getElementById('roleSelect').value;
@@ -7997,7 +8005,9 @@ async function startApp(){
     renderTab(CURRENT_TAB);
   }
 
-  await refreshAll();
+  const refreshed=await refreshAll();
+  const warehouseTarget=warehouseOrderTarget();
+  if(refreshed&&warehouseTarget&&CURRENT_TAB===homepage)await openWarehouseOrderTarget(warehouseTarget);
   if(!isViewOnly())flushReliableMirrorQueues({quiet:true}).catch(e=>console.warn('可靠性補同步失敗:',e));
   else if(ROLE==='ai')flushNotesNotionMirrorQueue({quiet:true}).catch(e=>console.warn('記事補同步失敗:',e));
   loadNotes().then(()=>schedulePendingNoteNotification(true)).catch(e=>console.warn('notes notify failed:',e));
@@ -8866,6 +8876,7 @@ async function refreshAll(manual=false){
     setSyncState(`已同步 ${now} · ${elapsed}s`,'ok');
     queueBackgroundDataRefresh(loadedTabs);
     if(manual)showToast('✅ 主要資料已同步，其他資料背景補上','ok');
+    return true;
   }catch(e){
     if(syncEl)syncEl.textContent='❌ 失敗';
     setSyncState('同步失敗，點此重試','err',true);
@@ -26346,6 +26357,34 @@ async function doEditOrder(orderId){
 
 function openPickPreview(orderId){
   return openPickModal(orderId);
+}
+async function openWarehouseOrderTarget({id,action}){
+  const tabs=ROLES[ROLE]?.tabs||[];
+  if(!tabs.includes('orders')){showToast('目前角色無法查看 ERP 原單','warn');return;}
+  const order=orders.find(row=>canonicalPageId(row.id)===canonicalPageId(id));
+  if(!order){showToast('找不到此原單，請確認同步狀態後重新開啟待辦','warn');return;}
+  progressOpenNextStep(order.id);
+  if(action==='order'){openOrderTimeline(order.id);return;}
+  if(!(ROLE==='warehouse'||ROLE==='purchase'||isAdminRole())){
+    showToast('目前角色無法辦理訂單領料','warn');return;
+  }
+  if(order.status!=='待排程'||isShopeeProductionOrder(order)){
+    showToast('原單目前無法領料，請先核對訂單狀態與領料紀錄','warn');return;
+  }
+  try{
+    const audit=await orderIdentityRead(order.id);
+    if(CURRENT_TAB!=='orders')return;
+    const active=audit.picks.filter(row=>!row.archived_at&&!ORDER_PICKING_INACTIVE_STATUSES.has(row.status));
+    const deducted=audit.rows.some(isOrderPickingDeductLog)&&!orderAuditPickingIsResolvedByReversal(audit.rows);
+    if(deducted||active.length>1||active.some(row=>!['待領料','待確認','缺料待補'].includes(row.status))){
+      goToOrderPickingRows(order.id);
+      showToast('此單已有發料或待核對紀錄，已開啟原單領料清單','warn');
+      return;
+    }
+    openPickPreview(order.id);
+  }catch(error){
+    showToast('無法核對原單領料：'+error.message,'err',8000);
+  }
 }
 const _orderPickLocks=new Set();
 async function archiveNotionPageQuietly(pageId){

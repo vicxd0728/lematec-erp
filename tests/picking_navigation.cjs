@@ -3,6 +3,39 @@ const assert=require('node:assert/strict');
 const {test}=require('node:test');
 const html=fs.readFileSync(path.join(__dirname,'../index.html'),'utf8');
 function section(start,end){const a=html.indexOf(start),b=html.indexOf(end,a+start.length);assert(a>=0&&b>a);return html.slice(a,b);}
+test('warehouse order links retain the original UUID and only open an eligible picking preview',async()=>{
+  const id='42cff6f4-24bb-8113-bbf7-c315e7b3d2b8';
+  const calls=[];
+  const order={id,status:'待排程'};
+  const ctx=vm.createContext({
+    URLSearchParams, location:{search:'?order='+id.toUpperCase()+'&action=pick'},
+    document:{getElementById:()=>({})},workstationLoginTarget:()=>'',canonicalPageId:String,
+    ROLES:{warehouse:{tabs:['orders']},production:{tabs:['orders']}},ROLE:'warehouse',
+    CURRENT_TAB:'orders',orders:[order],isAdminRole:()=>false,isShopeeProductionOrder:()=>false,
+    progressOpenNextStep:id=>calls.push(['source',id]),openOrderTimeline:id=>calls.push(['timeline',id]),
+    openPickPreview:id=>calls.push(['preview',id]),goToOrderPickingRows:id=>calls.push(['records',id]),
+    ORDER_PICKING_INACTIVE_STATUSES:new Set(['已沖銷']),isOrderPickingDeductLog:row=>row.deducted,
+    orderAuditPickingIsResolvedByReversal:()=>false,showToast:()=>{},
+    orderIdentityRead:async id=>{calls.push(['audit',id]);return {rows:[],picks:[]};},
+  });
+  vm.runInContext(section('function warehouseOrderTarget(){','async function login(){'),ctx);
+  vm.runInContext(section('async function openWarehouseOrderTarget','const _orderPickLocks'),ctx);
+  const target=ctx.warehouseOrderTarget();
+  assert.equal(target.id,id);
+  assert.equal(target.action,'pick');
+  await ctx.openWarehouseOrderTarget(target);
+  assert.deepEqual(calls.splice(0),[['source',id],['audit',id],['preview',id]]);
+  await ctx.openWarehouseOrderTarget({id,action:'order'});
+  assert.deepEqual(calls.splice(0),[['source',id],['timeline',id]]);
+  ctx.orderIdentityRead=async()=>({rows:[{deducted:true}],picks:[{status:'已領料'}]});
+  await ctx.openWarehouseOrderTarget(target);
+  assert.deepEqual(calls.splice(0),[['source',id],['records',id]]);
+  ctx.ROLE='production';
+  await ctx.openWarehouseOrderTarget(target);
+  assert.deepEqual(calls.splice(0),[['source',id]]);
+  ctx.location.search='?action=pick&order=PK-123';
+  assert.equal(ctx.warehouseOrderTarget(),null);
+});
 const escapeHtml=v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
 function context(overrides={}){
   const ctx=vm.createContext({window:{},ROLE:'warehouse',picks:[],orders:[],inbounds:[],mats:[],escapeHtml,

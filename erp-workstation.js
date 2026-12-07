@@ -554,9 +554,22 @@
     const work=productionOrder(order)&&!(progress?.handedOff>0&&progress.handedOff===order.planned);
     const action=queue==='issue'?'查看發料待辦':!work?'查看訂單':
       order.erpStatus==='生產中'||progress?.started?'查看／更新進展':plan?'查看排程':'查看料況／排程';
-    row.append(identity,state,counts,due,control(action,
-      ()=>{if(!pending){activeBatch=null;load(order.id);}},work));
+    const actions=queue==='issue'&&activeRole()==='warehouse'?warehouseOrderLinks(order):control(action,
+      ()=>{if(!pending){activeBatch=null;load(order.id);}},work);
+    row.append(identity,state,counts,due,actions);
     return row;
+  }
+  function warehouseOrderLinks(order){
+    const actions=element('div','','ws-issue-actions');
+    const modes=[['order','查看 ERP 原單','btn-ghost']];
+    if(order.erpStatus==='待排程'&&order.kind!=='shopee')modes.push(['pick','開啟發料','btn-green']);
+    for(const [action,label,style] of modes){
+      const link=element('a',label,'btn '+style);
+      link.href='/?'+new URLSearchParams({order:order.id,action});
+      link.target='_blank';link.rel='noopener';
+      actions.append(link);
+    }
+    return actions;
   }
   function number(max){
     const input=element('input');
@@ -599,9 +612,7 @@
         element('p',source.writable?'發料已確認，可進行現場作業。':'發料待確認 · 已列入倉管的優先發料清單。','ws-muted'));
     }
     if(activeRole()==='warehouse'&&plan&&!source.writable){
-      const erp=element('a','前往 ERP 訂單辦理發料','btn btn-ghost');
-      erp.href='/';erp.target='_blank';erp.rel='noopener';
-      panel.append(element('p','原單 '+source.number+' · 在 ERP 訂單搜尋此單並依原流程確認領料。','ws-muted'),erp);
+      panel.append(warehouseOrderLinks(source));
     }
     if(planning?.items?.length){
       const shortage=planning.items.some(item=>item.stock<item.need);
