@@ -686,8 +686,7 @@ test('production queue keeps scheduling and picking independent and opens only t
   vm.runInContext("productionQueue={owner:TOKEN,role:ROLE,rows:fixtureRows,total:2,missing:[],readAt:''}",ctx);
   const markup=ctx.renderProductionQueue();
   assert.match(markup,/清單共 2 筆/);
-  assert.match(markup,/已有領料紀錄 <b>1<\/b>/);
-  assert.match(markup,/已有排程 <b>1<\/b>/);
+  assert.match(markup,/待核對 <b>2<\/b>/);
   assert.match(markup,/<b>排程<\/b> · 已有排程<br><b>領料<\/b> · 缺料待補/);
   assert.match(markup,/data-order-id="order-a" data-pick-id="pick-a"/);
   assert.doesNotMatch(markup,/data-pick-id="inactive"|>安排生產</);

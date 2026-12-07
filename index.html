@@ -14036,8 +14036,8 @@ function renderProductionQueue(){
   if(!state||state.error)return header+`<div class="info-warn" role="status">${escapeHtml(state?.error||'尚未讀取來源。')} ${refresh}</div>`;
   const materialsCurrent=productionQueueMaterialsCurrent(state.inventoryVersions);
   const canViewPicking=ROLES[ROLE]?.tabs.includes('picking');
-  const stageCounts={'待安排':0,'待核對':0,'已有領料紀錄':0,'已有排程':0,'可派工':0};
-  for(const row of state.rows)stageCounts[row.status]++;
+  const stageCounts={'待安排':0,'待核對':0,'可派工':0};
+  for(const row of state.rows)stageCounts[row.status==='待安排'||row.status==='可派工'?row.status:'待核對']++;
   const compare=ROLES[ROLE]?.tabs.includes('orders')?'<button type="button" class="btn btn-ghost btn-sm" onclick="openProductionQueueInOrders()">到訂單核對待排程組立單</button>':'';
   const cards=state.rows.map(row=>`<article class="panel" style="min-width:0;overflow-wrap:anywhere">
     <h3 style="margin:0 0 8px">${escapeHtml(row.no||'未編號')} · ${escapeHtml(row.matCode||'料號待核對')}</h3>
@@ -14046,6 +14046,7 @@ function renderProductionQueue(){
     <p>原單數量 ${row.qty??'待核對'}${row.pickRows.length===1?` · 領料單生產件數 ${row.pickingQty??'待核對'}`:''} · 交期 ${escapeHtml(row.due||'未填')}</p>
     ${row.status==='可派工'?'<p><strong>可派工</strong></p>':''}
     <p>${escapeHtml(row.next)}</p>
+    ${row.status==='可派工'?`<button type="button" class="btn btn-blue btn-sm" data-order-id="${escapeHtml(row.id)}" onclick="openErpProductionOrder(this.dataset.orderId)">到生管派工</button>`:''}
     ${canViewPicking&&row.pickRows.some(pick=>pick.id)?`<details class="order-work-hint" data-queue-pick-details="${escapeHtml(row.id)}">
       <summary>查看領料明細（${row.pickRows.length} 筆）</summary>
       ${row.pickRows.length===1&&row.pickRows[0].items?.length?`<ul>${row.pickRows[0].items.map(item=>
@@ -14055,7 +14056,6 @@ function renderProductionQueue(){
     </details>`:''}
     ${renderProductionQueueMaterials(row,materialsCurrent)}
     ${row.status==='待安排'&&scheduleCanEdit()? `<button type="button" class="btn btn-blue btn-sm" data-order-id="${escapeHtml(row.id)}" onclick="scheduleOpenQueueOrder(this.dataset.orderId)">安排生產</button>`:''}
-    ${row.status==='可派工'?`<button type="button" class="btn btn-blue btn-sm" data-order-id="${escapeHtml(row.id)}" onclick="openErpProductionOrder(this.dataset.orderId)">到生管派工</button>`:''}
     <a class="btn btn-ghost btn-sm" href="https://www.notion.so/${encodeURIComponent(row.id)}" target="_blank" rel="noopener noreferrer">查看原訂單</a>
   </article>`).join('');
   return header+`<div class="panel" style="display:grid;gap:10px">
