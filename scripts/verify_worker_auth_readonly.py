@@ -149,7 +149,11 @@ def main():
             if (report.get("orderId") != original["id"] or
                     not isinstance(report.get("hasActivity"), bool) or
                     set(report.get("daily", {})) != {"day", "target", "quantity", "activeMs", "pausedMs"} or
-                    set(report.get("total", {})) != {"quantity", "activeMs", "pausedMs"}):
+                    set(report.get("total", {})) != {"quantity", "activeMs", "pausedMs"} or
+                    not isinstance(report.get("checkpoints"), list) or any(
+                        set(row) != {"batch", "day", "slot", "confirmedAt", "quantity", "activeMs", "pausedMs", "content"}
+                        for row in report["checkpoints"]
+                    )):
                 raise RuntimeError("Original order production summary failed the read-only contract")
             print("Original order production summary for ERP Sales: PASS", flush=True)
         # Nonexistent exact-match references prove filtering without creating test data.

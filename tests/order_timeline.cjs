@@ -107,6 +107,31 @@ test('full progress shows original-order production totals and separates no repo
  assert.doesNotMatch(render(false),/完成 0|沒有生產報工/);
  assert.doesNotMatch(render(null),/data-timeline-production/);
 });
+test('confirmed report rows expose time, work and net quantities inside a collapsed disclosure',()=>{
+ const report={daily:{target:60,quantity:50,activeMs:9600000,pausedMs:9300000},total:{quantity:50,activeMs:9600000,pausedMs:9300000},
+  hasActivity:true,readAt:'2026-12-07T06:15:00Z',checkpoints:[
+   {batch:1,day:'2026-12-07',slot:'pm',confirmedAt:'2026-12-07T06:15:00Z',quantity:20,activeMs:2700000,pausedMs:8700000,content:'裝上快接頭 <b>20</b>'},
+   {batch:1,day:'2026-12-07',slot:'am',confirmedAt:'2026-12-07T03:05:00Z',quantity:30,activeMs:null,pausedMs:600000,content:''},
+  ]};
+ const view=c.renderOrderTimeline(order,[],[],[],report);
+ assert.match(view,/<details class="order-report-details">\s*<summary>報工明細（2 筆）<\/summary>/);
+ assert.match(view,/下午 · 第 1 批/);
+ assert.match(view,/上午 · 第 1 批/);
+ assert.match(view,/<\/time>/);
+ assert.match(view,/14:15/);
+ assert.match(view,/11:05/);
+ assert.match(view,/裝上快接頭 &lt;b&gt;20&lt;\/b&gt;/);
+ assert.match(view,/本時段完成 20 件/);
+ assert.match(view,/本時段完成 30 件/);
+ assert.match(view,/作業工時 0 小時 45 分 0 秒/);
+ assert.match(view,/作業工時 待核對/);
+ assert.match(view,/未填生產內容/);
+ const empty=c.renderOrderTimeline(order,[],[],[],{...report,checkpoints:[]});
+ assert.match(empty,/尚無已確認的上午或下午回報/);
+ const partial=c.renderOrderTimeline(order,[],[],[],{...report,checkpoints:null});
+ assert.match(partial,/時段報工明細暫時無法讀取/);
+ assert.match(partial,/累計完成 50／120 件/);
+});
 test('timeline query path cannot mutate operational records',()=>{
  const block=html.slice(html.indexOf('async function orderTimelineNotion'),html.indexOf('function _renderDeadlineTab'));
  assert(!/updatePage\(|applyInventory|loadQCInspections\(|loadPicks\(/.test(block));

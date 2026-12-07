@@ -661,9 +661,15 @@ function atomicWorkstation(sql,payload,now) {
     const link=planningLink(sql,orderId);
     const executionRows=link?[...sql.exec('SELECT * FROM floor_batches WHERE order_id=?',link.id)]:rows;
     const {daily,total}=productionActivity(sql,link?.id||orderId,period,now,executionRows);
+    const checkpoints=executionRows.flatMap(row=>{
+      const {batch}=JSON.parse(row.job);
+      return getBatchCheckpoints(sql,row.id).map(({day,slot,confirmedAt,quantity,activeMs,pausedMs,note,workNotes})=>({
+        batch,day,slot,confirmedAt,quantity,activeMs,pausedMs,content:note||workNotes?.join('、')||'',
+      }));
+    }).sort((a,b)=>b.day.localeCompare(a.day)||b.slot.localeCompare(a.slot)||b.confirmedAt.localeCompare(a.confirmedAt)||a.batch-b.batch);
     delete daily.plan;
     return {orderId,assemblyNumber:link?.number||null,hasActivity:executionRows.length>0||daily.target!==null,
-      daily,total,readAt:new Date(now).toISOString()};
+      daily,total,checkpoints,readAt:new Date(now).toISOString()};
   }
   const linkedAssembly=(payload.erpPlanning||payload.includeOrderWork)?planningLink(sql,orderId):null;
   const canProduce=source.writable;

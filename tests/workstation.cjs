@@ -130,6 +130,7 @@ test('ERP daily target enables direct customer reporting without a warehouse rec
   assert.equal('plan' in summary.daily,false);
   const empty=await send({kind:'order-summary',source:{id:randomUUID()},actorRole:'viewer'});
   assert.equal(empty.hasActivity,false);
+  assert.deepEqual(empty.checkpoints,[]);
   await send({kind:'order-summary',source:{id:customer.id},actorRole:'floor'},403);
   assert.equal((await send({...request,command:report})).totals.quantity,4);
   await send({...request,source:{...customer,planned:11},command:command('report',id,3,30,1)},409);
@@ -137,7 +138,8 @@ test('ERP daily target enables direct customer reporting without a warehouse rec
   assert.equal(db.prepare('SELECT count(*) n FROM floor_daily_plans').get().n,1);
 });
 
-test('sales order and its linked assembly display one execution and cannot report twice',async()=>{
+test('sales order and its linked assembly display one execution and cannot report twice',async t=>{
+  t.mock.method(Date,'now',()=>Date.parse('2026-12-07T11:05:00+08:00'));
   const {source,command,send}=await fixture();
   const assembly={...source,kind:'assembly',number:'QA-ASSEMBLY',erpStatus:'生產中'};
   const customer={...source,id:randomUUID(),kind:'domestic',customerProduction:true,pickingId:null,erpStatus:'待排程'};
@@ -150,7 +152,10 @@ test('sales order and its linked assembly display one execution and cannot repor
   const batch=randomUUID();
   await send({source:assembly,command:command('dispatch',batch,0,0,0,{requestId:batch,batchQuantity:10})});
   await send({source:assembly,command:command('start',batch,1,10)});
-  await send({source:assembly,command:command('report',batch,2,20,3)});
+  await send({source:assembly,command:command('report',batch,2,20,3,{workNote:'已組立三件'})});
+  await send({source:assembly,command:command('checkpoint',batch,3,30,0,{
+    day:'2026-12-07',slot:'am',reportStatus:'working',
+  })});
   await send({...params,command:command('report',batch,3,30,1)},409);
   const read=await send({...params,kind:'read'});
   assert.equal(read.linkedQuantity,3);
@@ -162,6 +167,9 @@ test('sales order and its linked assembly display one execution and cannot repor
   assert.equal(linkedSummary.total.quantity,assemblySummary.total.quantity);
   assert.equal(linkedSummary.total.activeMs-Date.parse(linkedSummary.readAt),assemblySummary.total.activeMs-Date.parse(assemblySummary.readAt));
   assert.equal(linkedSummary.total.pausedMs,assemblySummary.total.pausedMs);
+  assert.deepEqual(linkedSummary.checkpoints,assemblySummary.checkpoints);
+  assert.equal(linkedSummary.checkpoints.length,1);
+  assert.equal(linkedSummary.checkpoints[0].content,'已組立三件');
   const list=await send({kind:'list',erpPlanning:true,ids:[assembly.id,customer.id]});
   assert.equal(list.totals[assembly.id].quantity,3);
   assert.equal(list.totals[customer.id].quantity,3);
@@ -317,6 +325,15 @@ test('morning and afternoon receipts preserve content, count each piece once and
   assert.equal(end.totals.quantity,8);
   const archived=await send({kind:'read',source:{...source,writable:false}});
   assert.equal(archived.batches[0].checkpoints.length,2);
+  const rowsBefore=[...db.prepare('SELECT body FROM floor_checkpoints ORDER BY slot').all()];
+  const summary=await send({kind:'order-summary',source:{id:source.id},actorRole:'sales'});
+  assert.equal(summary.total.quantity,8);
+  assert.deepEqual(summary.checkpoints,archived.batches[0].checkpoints.map(receipt=>({
+    batch:1,day:receipt.day,slot:receipt.slot,confirmedAt:receipt.confirmedAt,quantity:receipt.quantity,
+    activeMs:receipt.activeMs,pausedMs:receipt.pausedMs,content:receipt.note,
+  })));
+  assert.deepEqual([...db.prepare('SELECT body FROM floor_checkpoints ORDER BY slot').all()],rowsBefore);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM floor_events').get().n,7);
 });
 
 test('scheduled QC draws only configured running batches and keeps failure, recheck and no-stock workflow separate',async t=>{
