@@ -329,13 +329,10 @@ function hasNativeCustomerWork(sql,id,rows){
   return rows.length>0||[...sql.exec('SELECT order_id FROM floor_daily_plans WHERE order_id=? LIMIT 1',id)].length>0;
 }
 
-function productionActivity(sql,id,period,now,rows){
-  const entry=[...sql.exec('SELECT body FROM floor_daily_plans WHERE order_id=? AND day=?',id,period.day)][0];
-  const plan=entry?JSON.parse(entry.body):null;
+function measureProduction(period,now,batches,plan){
   let quantity=0,activeMs=0,pausedMs=0;
   const total={quantity:0,activeMs:0,pausedMs:0};
-  for(const row of rows){
-    const job=JSON.parse(row.job), events=readEvents(sql,row.id);
+  for(const {job,events} of batches){
     const before=activityAt(events,job,period.periods.am.from-1),current=activityAt(events,job,now);
     quantity+=current.quantity-before.quantity;
     activeMs=activeMs===null||current.activeMs===null||before.activeMs===null?null:activeMs+current.activeMs-before.activeMs;
@@ -345,6 +342,58 @@ function productionActivity(sql,id,period,now,rows){
     total.pausedMs=total.pausedMs===null||current.pausedMs===null?null:total.pausedMs+current.pausedMs;
   }
   return {daily:{day:period.day,target:plan?.target??null,plan,quantity,activeMs,pausedMs},total};
+}
+
+
+function productionActivity(sql,id,period,now,rows){
+  const entry=[...sql.exec('SELECT body FROM floor_daily_plans WHERE order_id=? AND day=?',id,period.day)][0];
+  const batches=rows.map(row=>({job:JSON.parse(row.job),events:readEvents(sql,row.id)}));
+  return measureProduction(period,now,batches,entry?JSON.parse(entry.body):null);
+}
+
+function recentProduction(sql,id,rows,now,manual=false){
+  const settings=reportSettings(sql);
+  const today=reportPeriods(settings,now);
+  const dayMs=24*60*60*1000;
+  const periods=Array.from({length:7},(_,offset)=>reportPeriods(settings,today.periods.am.from-offset*dayMs));
+  const firstDay=periods.at(-1).day;
+  if(manual){
+    const events=[...sql.exec('SELECT body,at FROM floor_order_work_events WHERE order_id=? ORDER BY at,rowid',id)]
+      .flatMap(row=>{
+        const event=JSON.parse(row.body);
+        return event.type==='record-order-progress'?[{at:row.at,quantity:event.quantity}]:[];
+      });
+    const days=periods.map(period=>{
+      const {from}=period.periods.am;
+      const end=Math.min(now,period.periods.pm.to-1);
+      const previous=events.findLast(event=>event.at<from)?.quantity??0;
+      const current=events.findLast(event=>event.at<=end)?.quantity??0;
+      return {day:period.day,quantity:current-previous,target:null,hasRecords:events.some(event=>event.at>=from&&event.at<=end)};
+    });
+    return {source:'order-progress',days};
+  }
+  const plans=new Map([...sql.exec('SELECT day,body FROM floor_daily_plans WHERE order_id=? AND day>=? AND day<=?',id,firstDay,today.day)]
+    .map(row=>[row.day,JSON.parse(row.body)]));
+  const batches=rows.map(row=>({job:JSON.parse(row.job),events:readEvents(sql,row.id)}));
+  const receipts=new Map();
+  for(const row of rows){
+    for(const record of sql.exec('SELECT day,slot FROM floor_checkpoints WHERE batch_id=? AND day>=? AND day<=?',row.id,firstDay,today.day)){
+      if(!receipts.has(record.day))receipts.set(record.day,{am:0,pm:0});
+      receipts.get(record.day)[record.slot]++;
+    }
+  }
+  const days=periods.map(period=>{
+    const until=Math.min(now,period.periods.pm.to-1);
+    const {daily:{plan,...daily}}=measureProduction(period,until,batches,plans.get(period.day));
+    const checkpoints=receipts.get(period.day)||{am:0,pm:0};
+    const hasRecords=!!plan||daily.quantity!==0||daily.activeMs>0||daily.pausedMs>0||
+      checkpoints.am>0||checkpoints.pm>0||batches.some(batch=>batch.events.some(event=>{
+        const at=Date.parse(event.occurredAt);
+        return at>=period.periods.am.from&&at<=until;
+      }));
+    return {...daily,checkpoints,hasRecords};
+  });
+  return {source:'batch-work',days};
 }
 
 function dailyProduction(sql,id,period,now,rows){
@@ -736,8 +785,12 @@ function atomicWorkstation(sql,payload,now) {
   const readExtras=()=>{
     const link=(payload.erpPlanning||payload.includeOrderWork)?planningLink(sql,orderId):null;
     const linkedRows=link?[...sql.exec('SELECT * FROM floor_batches WHERE order_id=?',link.id)]:null;
-    return {pauseReasons,reportPeriod:period,qcTasks:qcTaskRows(sql,orderId),
-      ...((payload.erpPlanning||payload.includeOrderWork)?{nativeCustomerWork:source.kind!=='assembly'&&hasNativeCustomerWork(sql,orderId,rows),daily:dailyProduction(sql,link?.id||orderId,period,now,linkedRows||rows),linkedAssembly:link,
+    const customer=!!source.kind&&source.kind!=='assembly';
+    const nativeCustomerWork=(payload.erpPlanning||payload.includeOrderWork)&&customer&&hasNativeCustomerWork(sql,orderId,rows);
+    const history=payload.includeOrderWork&&(!source.linkedAssembly?.length||link)?
+      {productionDays:recentProduction(sql,link?.id||orderId,linkedRows||rows,now,customer&&!nativeCustomerWork&&!link)}:{};
+    return {pauseReasons,reportPeriod:period,qcTasks:qcTaskRows(sql,orderId),...history,
+      ...((payload.erpPlanning||payload.includeOrderWork)?{nativeCustomerWork,daily:dailyProduction(sql,link?.id||orderId,period,now,linkedRows||rows),linkedAssembly:link,
         linkedQuantity:linkedRows?.reduce((sum,row)=>sum+activityAt(readEvents(sql,row.id),JSON.parse(row.job),now).quantity,0),
         customerReady:source.customerProduction?customerReady():undefined}:{})};
   };

@@ -150,6 +150,17 @@ summary { cursor: pointer; min-height: 48px; padding: 12px 0; font-weight: 700; 
 .ws-row .btn-green:not(:disabled):hover { background: #f3dacc; }
 
 .ws-identity { background: var(--surface); border: 1px solid var(--line); border-inline-start: 4px solid var(--accent); border-radius: var(--radius); padding: 13px 15px; margin: 10px 0; display: grid; gap: 4px; }
+.ws-daily { display: grid; gap: 8px; }
+.ws-daily-heading { display: flex; align-items: baseline; flex-wrap: wrap; justify-content: space-between; gap: 3px 12px; }
+.ws-daily-metrics { display: grid; gap: 7px; grid-template-columns: repeat(4,minmax(0,1fr)); margin: 0; }
+.ws-daily-metrics > div { min-width: 0; padding: 6px 9px; background: var(--base); border: 1px solid var(--line); border-radius: 6px; }
+.ws-daily-metrics > div:first-child { border-inline-start: 3px solid var(--accent); }
+.ws-daily-metrics dt { color: var(--muted); font-size: .8rem; }
+.ws-daily-metrics dd { font-size: 1rem; font-variant-numeric: tabular-nums; font-weight: 750; margin: 2px 0 0; overflow-wrap: anywhere; }
+.ws-daily details { border-top: 1px solid var(--line); }
+.ws-daily-row { display: grid; grid-template-columns: minmax(95px,.4fr) minmax(0,1fr); gap: 4px 10px; border-top: 1px solid var(--line); padding: 7px 0; }
+.ws-daily-row .ws-muted { grid-column: 1/-1; }
+@media(max-width: 520px) { .ws-daily-metrics { grid-template-columns: repeat(2,minmax(0,1fr)); } }
 .ws-work-plan { display: grid; gap: 7px; }
 .ws-work-plan a { justify-self: start; }
 .ws-work-plan form { margin: 0; }
@@ -255,7 +266,7 @@ summary { cursor: pointer; min-height: 48px; padding: 12px 0; font-weight: 700; 
 <script defer src="/erp-workstation.js"></script>
 </head>
 <body>
-<header><div class="header"><div class="brand"><strong>LEMATEC · 生管工作站</strong><span class="version" data-floor-version>V.2</span></div>
+<header><div class="header"><div class="brand"><strong>LEMATEC · 生管工作站</strong><span class="version" data-floor-version>V.3</span></div>
   <div class="session"><span id="floor-person" hidden></span><button id="floor-logout" type="button" hidden>登出工作站</button></div></div></header>
 <main>
   <section id="floor-signin" class="card">

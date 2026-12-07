@@ -669,6 +669,56 @@
     main.append(panel);
   }
 
+  function renderProductionDays(main,source,total){
+    if(!floor)return;
+    const history=detail.productionDays;
+    if(!history&&source.linkedAssembly?.length){
+      main.append(element('p','各關聯組立單的每日數量與工時，可從下方組立單連結查看。','ws-muted'));
+      return;
+    }
+    const card=element('section','','info-box ws-daily');
+    const info=element('div','','ws-daily-heading');
+    info.append(element('h4','每日生產進度'));
+    const today=history?.days?.[0];
+    if(!today){
+      card.append(info,element('p','每日進度暫未取得，請重新整理。','ws-muted'));
+      main.append(card);
+      return;
+    }
+    info.append(element('p',today.day+' · 台灣時間','ws-muted'));
+    const metrics=element('dl','','ws-daily-metrics');
+    const addMetric=(label,value)=>{
+      const item=element('div');
+      item.append(element('dt',label),element('dd',value));
+      metrics.append(item);
+    };
+    const quantity=value=>Number.isFinite(value)?value+' 件':'待核對';
+    const finished=history.source==='order-progress'?(detail.orderWork?.progress?.quantity??0):total;
+    addMetric(today.quantity<0?'今日數量更正':'今日完成',quantity(today.quantity));
+    addMetric('今日目標',today.target===null?'未設定':quantity(today.target));
+    addMetric('整單累計',Number.isFinite(finished)&&Number.isFinite(source.planned)?
+      finished+'／'+source.planned+' 件':quantity(finished));
+    addMetric('整單剩餘',Number.isFinite(finished)&&Number.isFinite(source.planned)?
+      quantity(Math.max(0,source.planned-finished)):'待核對');
+    card.append(info,metrics);
+    const activityLabel=day=>'作業 '+time(day.activeMs)+' · 暫停 '+time(day.pausedMs);
+    const receiptsLabel=day=>'上午 '+day.checkpoints.am+' 筆 · 下午 '+day.checkpoints.pm+' 筆';
+    if(history.source==='batch-work')card.append(element('p',activityLabel(today)+' ｜ 憑證 '+receiptsLabel(today),'ws-muted'));
+    const recent=history.days.slice(1).filter(day=>day.hasRecords);
+    const log=element('details');
+    log.append(element('summary','前 6 天紀錄 · '+recent.length+' 天'));
+    if(!recent.length)log.append(element('p','前 6 天沒有生產紀錄。','ws-muted'));
+    for(const day of recent){
+      const row=element('div','','ws-daily-row');
+      row.append(element('strong',day.day),element('p',(day.quantity<0?'數量更正 ':'完成 ')+quantity(day.quantity)+
+        (day.target===null?'':'／目標 '+quantity(day.target))));
+      if(history.source==='batch-work')row.append(element('p',activityLabel(day)+' ｜ 憑證 '+receiptsLabel(day),'ws-muted'));
+      log.append(row);
+    }
+    card.append(log);
+    main.append(card);
+  }
+
   function renderOrder(main){
     const {source,batches}=detail;
     if(source.kind&&source.kind!=='assembly'&&!source.customerProduction){
@@ -676,6 +726,7 @@
         element('p',orderKinds[source.kind]+' · ERP '+source.erpStatus),
         element('p','訂購 '+(source.planned??'—')+' 件 · 交期 '+(source.due||'未填')));
       if(floor){
+        renderProductionDays(main,source,detail.linkedQuantity??batches.reduce((total,batch)=>total+batch.quantity,0));
         renderOrderWork(main,source);
         if(productionOrder(source))renderCustomerWork(main,source);
       }else main.append(element('p','此單可用於追蹤訂單進度；有組立作業時，請從對應組立單開工及報工。','info-box'));
@@ -686,14 +737,16 @@
     const identity=floor?element('section','','ws-identity'):main;
     identity.append(element('h3',source.number+' · '+(source.sku||'料件待核對')));
     const orderMeta=floor?element('div','','ws-identity-meta'):identity;
-    orderMeta.append(element('p','ERP '+source.erpStatus+' · 累計 '+finished+'／'+(source.planned??'—')+' 件'+
-      (Number.isFinite(source.planned)?' · 剩 '+Math.max(0,source.planned-finished)+' 件':'')));
+    const quantitySummary=floor&&detail.productionDays?'':' · 累計 '+finished+'／'+(source.planned??'—')+' 件'+
+      (Number.isFinite(source.planned)?' · 剩 '+Math.max(0,source.planned-finished)+' 件':'');
+    orderMeta.append(element('p','ERP '+source.erpStatus+quantitySummary));
     if(!source.customerProduction)orderMeta.append(element('p',source.pickingNumber?'原領料單 '+source.pickingNumber:'原領料尚未確認','ws-muted'));
     if(floor){
       identity.append(orderMeta);
       main.append(identity);
     }
     if(source.block)main.append(element('p',source.block,'info-warn'));
+    renderProductionDays(main,source,finished);
     if(!floor&&detail.daily){
       main.append(element('p',dailyText(detail.daily),'info-box'));
       if(detail.linkedAssembly){
@@ -712,7 +765,7 @@
       }
       startForm(start,null);
     }
-    renderOrderWork(main,source);
+    if(!batches.length)renderOrderWork(main,source);
     const same=batches.every(batch=>batch.sourceMatches);
     if(batches.length&&!same&&source.writable)main.append(element('p','物料、領料單或訂購數量已變更。請先與生管核對。','info-warn'));
     if(!operatorView()&&source.writable&&same&&!pending&&source.planned>allocated&&(batches.length||!detail.daily?.target)){
@@ -735,6 +788,7 @@
     }
     const batch=batches.find(row=>row.job.workUnitId===activeBatch);
     if(batch)renderBatch(main,batch);
+    if(batches.length)renderOrderWork(main,source);
     if(!source.customerProduction&&!operatorView()&&finished===source.planned&&batches.length&&batches.every(b=>b.status==='handedOff')&&source.erpStatus==='生產中'){
       main.append(element('p','所有組立批次已登記交接。請在原訂單切換至待檢驗，品檢依 ERP 既有流程執行。','info-box'),
         control('開啟原訂單狀態',()=>{

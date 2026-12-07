@@ -733,3 +733,57 @@ test('shared ERP work and standalone order progress retain one reporting owner',
   assert.equal(linked.linkedAssembly.id,child.id);
   await send({kind:'order-work-event',includeOrderWork:true,source:{...third,customerProduction:false},command:entry(),actorRole:'production'},409);
 });
+
+test('standalone recent production separates Taiwan dates and does not count shift receipts twice',async t=>{
+  let stamp=Date.parse('2026-12-07T09:00:00+08:00');
+  t.mock.method(Date,'now',()=>stamp);
+  const {source,command,send}=await fixture();
+  const original={...source,kind:'assembly',erpStatus:'生產中'};
+  const unit=randomUUID();
+  const sendEvent=(type,version,amount=0,extra={})=>send({kind:'event',source:original,actorRole:'production',
+    floorView:true,includeOrderWork:true,command:command(type,unit,version,0,amount,{occurredAt:new Date(stamp).toISOString(),...extra})});
+  const started=await sendEvent('start',0,0,{requestId:unit});
+  assert.equal(started.productionDays.days[0].quantity,0);
+  stamp=Date.parse('2026-12-07T09:30:00+08:00');
+  await sendEvent('report',2,3);
+  stamp=Date.parse('2026-12-07T11:00:00+08:00');
+  const checkpoint=await sendEvent('checkpoint',3,0,{day:'2026-12-07',slot:'am',reportStatus:'working'});
+  assert.equal(checkpoint.productionDays.days[0].quantity,3);
+  assert.deepEqual(checkpoint.productionDays.days[0].checkpoints,{am:1,pm:0});
+  stamp=Date.parse('2026-12-07T11:05:00+08:00');
+  await sendEvent('pause',3,0,{pauseReason:'materials'});
+  stamp=Date.parse('2026-12-08T09:00:00+08:00');
+  await sendEvent('resume',4);
+  stamp=Date.parse('2026-12-08T09:15:00+08:00');
+  const result=await sendEvent('report',5,2);
+  const history=result.productionDays.days;
+  assert.equal(result.productionDays.source,'batch-work');
+  assert.equal(history.length,7);
+  assert.equal(history[0].day,'2026-12-08');
+  assert.equal(history[0].quantity,2);
+  assert.equal(history[0].activeMs,15*60000);
+  assert.equal(history[1].day,'2026-12-07');
+  assert.equal(history[1].quantity,3);
+  assert.deepEqual(history[1].checkpoints,{am:1,pm:0});
+  assert.equal(history[2].hasRecords,false);
+  assert.equal(result.batches[0].quantity,5);
+});
+
+test('standalone daily customer progress uses changes in cumulative amounts and retains corrections',async t=>{
+  let stamp=Date.parse('2026-12-07T09:00:00+08:00');
+  t.mock.method(Date,'now',()=>stamp);
+  const {source,send}=await fixture();
+  const customer={...source,kind:'overseas',erpStatus:'生產中'};
+  const report=(version,amount,workNote='')=>send({kind:'order-work-event',includeOrderWork:true,actorRole:'production',source:customer,
+    command:{type:'record-order-progress',requestId:randomUUID(),expectedVersion:version,completedQuantity:amount,workNote}});
+  await report(0,2);
+  await report(1,5);
+  stamp=Date.parse('2026-12-08T09:00:00+08:00');
+  const result=await report(2,4,'盤點修正');
+  assert.equal(result.productionDays.source,'order-progress');
+  assert.deepEqual(result.productionDays.days.slice(0,2),[
+    {day:'2026-12-08',quantity:-1,target:null,hasRecords:true},{day:'2026-12-07',quantity:5,target:null,hasRecords:true},
+  ]);
+  assert.equal(result.orderWork.progress.quantity,4);
+  assert.equal(result.productionDays.days[2].hasRecords,false);
+});
