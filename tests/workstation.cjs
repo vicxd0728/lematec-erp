@@ -498,7 +498,7 @@ test('worker denies anonymous and disallowed role requests and keeps exact order
         return Response.json({results:[linked,page],has_more:false});
       }
       const statuses=filters.map(item=>item.select.equals);
-      assert.deepEqual(statuses,['待排程','生產中','待檢驗','待出貨',...(statuses.includes('待生產')?['待生產']:[])]);
+      assert.deepEqual(statuses,['待排程','生產中','待檢驗','待出貨',...(statuses.includes('待品檢')?['待品檢']:[])]);
       const closed={...page,id:randomUUID(),properties:{...page.properties,'狀態':{select:{name:'已完成'}}}};
       const shopee={...page,id:randomUUID(),properties:{...page.properties,'訂單類型':{select:{name:'蝦皮'}}}};
       return Response.json({results:[page,closed,shopee],has_more:false});

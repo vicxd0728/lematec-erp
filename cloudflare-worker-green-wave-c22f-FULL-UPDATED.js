@@ -904,7 +904,7 @@ async function erpWorkstation(request,env,cors,url) {
       return reply(status===200?{...data,invite:code}:data,status);
     }
     if(overdue){
-      const orders=await workstationOrderPages(notionToken,[...workstationOpenStatuses,'待生產']);
+      const orders=await workstationOrderPages(notionToken,[...workstationOpenStatuses,'待品檢']);
       const {data,status}=await store({kind:'order-overdue',ids:orders.map(order=>order.id)});
       return reply(data,status);
     }
