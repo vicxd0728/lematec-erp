@@ -2229,7 +2229,7 @@ async function openStatusModal(id, cur){
       console.warn('狀態視窗開啟前領料沖銷修復失敗',e);
     }
   }
-  const statuses=['待排程','生產中','待檢驗','待出貨','已完成','取消'];
+  const statuses=[...(isShopeeProductionOrder(order)?[]:['待領料']),'待排程','生產中','待檢驗','待出貨','已完成','取消'];
   document.getElementById('modalInner').innerHTML=`<h3>📋 更新訂單狀態</h3>
   <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:16px">
     ${statuses.map(s=>{
@@ -2276,6 +2276,13 @@ function erpOrderMatchesType(o,type){
 }
 function erpOrderInProductionScope(o){
   return !!o&&(isSfgProductionOrder(o)||!isShopeeProductionOrder(o));
+}
+function orderNeedsPicking(order){
+  if(order?.status==='待領料')return true;
+  if(order?.status!=='待排程')return false;
+  if(!order.id||typeof picks==='undefined')return true;
+  return !picks.some(pick=>canonicalPageId(pick.orderId)===canonicalPageId(order.id)&&
+    ['已領料','已確認扣料'].includes(pick.status));
 }
 function floorWorkOrderLink(o){
   if(!erpOrderInProductionScope(o)||!['待排程','生產中','待檢驗','品檢異常','待出貨'].includes(o.status))return '';
@@ -2338,10 +2345,17 @@ function resolveOrderPickPlan(o){
 }
 function canMoveOrderStatus(oldStatus,newStatus,o){
   if(oldStatus===newStatus) return {ok:true,msg:''};
+  if(o&&!isShopeeProductionOrder(o)){
+    if(['待領料','待排程'].includes(newStatus))return {ok:false,msg:'請依原領料單完成領料或核對回料狀態'};
+    if(newStatus==='生產中'&&oldStatus==='待排程'){
+      return {ok:canProductionToQcRole()||ROLE==='production',msg:'須由授權人員核對正式領料單後變更'};
+    }
+    if(oldStatus==='待領料'&&newStatus!=='取消')return {ok:false,msg:'請先完成原單領料'};
+  }
   if(isSfgProductionOrder(o)){
     if(newStatus==='取消'){
       const active=orderActivePickingRecords(o.id);
-      if(oldStatus==='待排程'&&!active.some(p=>completedOrderPickingRows([p]).length||(p.items||[]).some(i=>Number(i.pickedQty)>0)))return {ok:true,msg:''};
+      if(['待領料','待排程'].includes(oldStatus)&&!active.some(p=>completedOrderPickingRows([p]).length||(p.items||[]).some(i=>Number(i.pickedQty)>0)))return {ok:true,msg:''};
       if(oldStatus!=='已完成'&&orderCanCancelAfterPickingReversal(o.id))return {ok:true,msg:''};
       return {ok:false,msg:'組立單已領料或入庫，請先確認實物並處理回料／入庫沖銷，不可直接取消'};
     }
@@ -2416,7 +2430,9 @@ async function doUpdateStatus(id, s, opts={}){
   showToast('更新狀態中...','warn');
   try{
     if(s==='取消'){const audit=await orderIdentityRead(id);await executeOrderIdentityAction(id,'cancel',audit.signature);}
-    else await updatePage(id,{'狀態':{select:{name:s}}});
+    else if(o&&!isShopeeProductionOrder(o)&&s==='生產中'&&oldStatus==='待排程'){
+      await pickingWorkerRequest('/api/workstation/events?planning=1',{method:'POST',body:{type:'mark-production',orderId:id}});
+    }else await updatePage(id,{'狀態':{select:{name:s}}});
     if(o){o.status=s;renderTab(CURRENT_TAB);}
     if(o&&!isSfgProductionOrder(o)&&(s==='待出貨'||s==='已完成')){
       try{
@@ -3023,7 +3039,7 @@ async function withSystemAuditWrite(fn){
 const PILL={
   '出貨中':['rgba(77,142,245,.12)','#4d8ef5'],
   '品檢異常':['rgba(239,68,68,.12)','#ef4444'],
-  '待排程':['rgba(245,185,66,.12)','#f5b942'],'生產中':['rgba(77,142,245,.12)','#4d8ef5'],
+  '待領料':['rgba(247,153,71,.15)','#f79947'],'待排程':['rgba(245,185,66,.12)','#f5b942'],'生產中':['rgba(77,142,245,.12)','#4d8ef5'],
   '待檢驗':['rgba(139,92,246,.15)','#a78bfa'],
   '待出貨':['rgba(155,127,245,.12)','#9b7ff5'],'已完成':['rgba(46,196,138,.12)','#2ec48a'],
   '取消':['rgba(245,101,101,.12)','#f56565'],'已確認扣料':['rgba(46,196,138,.12)','#2ec48a'],
@@ -9826,7 +9842,7 @@ function renderOpsBoard(){
   const today=todayStr();
   const readyShip=orders.filter(o=>o.status==='待出貨');
   const todayShip=orders.filter(o=>o.shipDate===today);
-  const pendingPick=orders.filter(o=>o.status==='待排程');
+  const pendingPick=orders.filter(o=>orderNeedsPicking(o));
   const production=orders.filter(o=>o.status==='生產中');
   const qcList=orders.filter(o=>o.status==='待檢驗'||o.status==='品檢異常');
   const inboundQC=inbounds.filter(i=>i.qcStatus==='待品檢');
@@ -12058,7 +12074,7 @@ async function runHealthCheck(manual=false){
     stockLog:['異動項目','異動類型','異動數量','異動日期','操作人員']
   };
   const selectReq={
-    orders:{'狀態':['待排程','生產中','待檢驗','待出貨','已完成','取消']},
+    orders:{'狀態':['待領料','待排程','生產中','待檢驗','待出貨','已完成','取消']},
     pickMaster:{'狀態':['待確認','已確認扣料','缺料待補','待領料','已領料']},
     inbound:{'品管狀態':['待品檢','品檢通過','品檢不合格'],'入庫狀態':['待入庫','已入庫','退回供應商','退回倉管']}
   };
@@ -12747,7 +12763,7 @@ function analyticsAgeDays(created,today){
 }
 function analyticsOrderActionInsight(orderRows,materials,today){
   const active=orderRows.filter(row=>analyticsCustomerOrder(row)&&analyticsIsActive(row.status));
-  const stageOrder=['待排程','生產中','待檢驗','品檢異常','待出貨'];
+  const stageOrder=['待領料','待排程','生產中','待檢驗','品檢異常','待出貨'];
   const stages=stageOrder.map(status=>{
     const rows=active.filter(row=>row.status===status);
     const dated=rows.map(row=>({row,days:analyticsAgeDays(row.created,today)})).filter(item=>item.days!==null);
@@ -12756,7 +12772,7 @@ function analyticsOrderActionInsight(orderRows,materials,today){
     return {status,total:rows.length,covered:dated.length,median:sorted.length?(sorted.length%2?sorted[middle]:(sorted[middle-1]+sorted[middle])/2):null,oldest:sorted.length?sorted[sorted.length-1]:null};
   });
   const materialById=new Map(materials.map(row=>[String(row.id||''),row]));
-  const pending=active.filter(row=>row.status==='待排程');
+  const pending=active.filter(row=>orderNeedsPicking(row));
   const blocked=[],unknown=[],demandByMaterial=new Map();
   for(const order of pending){
     const qty=Number(order.qty),material=materialById.get(String(order.productId||''));
@@ -13182,7 +13198,7 @@ function analyticsShowMoreDemand(){
 function analyticsMaterialDemandPanel(data){
   const all=(data.materialDemand||[]).filter(row=>row.short===null||row.short>0).sort((a,b)=>(b.short||0)-(a.short||0));
   const rows=all.slice(0,window._analyticsDemandLimit||12);
-  return `<section class="analytics-panel" aria-label="同料號合併需求缺口"><div class="analytics-panel-head"><div><h3>同料號合併需求缺口</h3><p>將目前待排程的國內／國外訂單依料件 ID 合併，庫存只比較一次。可找出「逐單足夠、合計不足」；不含組立、蝦皮補庫及 C 端訂單。</p></div></div>
+  return `<section class="analytics-panel" aria-label="同料號合併需求缺口"><div class="analytics-panel-head"><div><h3>同料號合併需求缺口</h3><p>將目前待領料的國內／國外訂單依料件 ID 合併，庫存只比較一次。可找出「逐單足夠、合計不足」；不含組立、蝦皮補庫及 C 端訂單。</p></div></div>
     ${!isFresh('core')?'<div class="info-warn" role="status">目前快照可能已過期，請重新整理後再確認需求。</div>':''}
     <div class="analytics-source-strip">${all.length} 個料號需確認 · 已核對 ${data.checked}/${data.pending} 筆待領料訂單${data.unknown.length?` · ${data.unknown.length} 筆因關聯、數量或庫存未知，未納入計算`:''}。這是需求試算，不代表庫存預留、採購量或已承諾交期。</div>
     ${rows.length?`<div class="table-wrap"><table><tr><th>料號／來源訂單</th><th>合計需求</th><th>目前庫存</th><th>合計缺口</th><th>查詢</th></tr>${rows.map(row=>`<tr><td><b>${escapeHtml(row.sku)}</b><details><summary style="cursor:pointer;font-size:.75rem">${row.orders.length} 張來源訂單</summary>${row.orders.map(order=>`<div style="margin:6px 0"><button class="btn btn-ghost btn-xs" data-order-id="${escapeHtml(order.id)}" onclick="openPickingSourceOrder(this.dataset.orderId)">${escapeHtml(order.no||'未編號訂單')}</button> × ${analyticsNum(order.qty)} · ${escapeHtml(order.deadline||'交期未填')}</div>`).join('')}</details></td><td>${Number.isSafeInteger(row.needed)?analyticsNum(row.needed):'需求超出安全計算範圍'}</td><td>${analyticsNum(row.stock)}</td><td style="color:var(--red2)">${row.short===null?'待確認':analyticsNum(row.short)}</td><td><button class="btn btn-ghost btn-xs" data-sku="${escapeHtml(row.sku)}" onclick="analyticsGo('inventory','sku',this.dataset.sku)">查庫存</button></td></tr>`).join('')}</table></div>`:'<div class="empty">已核對範圍內，合併需求沒有高於目前庫存；未知資料仍須另行確認。</div>'}
@@ -13194,7 +13210,7 @@ function analyticsOrderActionPanel(data){
   const stageRows=data.stages.map(stage=>`<button type="button" class="analytics-row-link analytics-stage-row" style="width:100%;border:0;background:transparent;color:var(--text);text-align:left" onclick="analyticsGo('orders','status',this.dataset.status)" data-status="${escapeHtml(stage.status)}"><b>${escapeHtml(stage.status)}</b><span>${stage.total} 筆</span><span>${stage.median===null?'—':`${stage.median} 天`}</span><span>${stage.oldest===null?'—':`${stage.oldest} 天`}</span></button>`).join('');
   const shortageList=shortageRows.length?shortageRows.map(item=>`<div class="analytics-row-link" style="display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap"><div><b>${escapeHtml(item.order.no||'未編號')}</b> · ${escapeHtml(item.sku)} · 缺 ${analyticsNum(item.short)}<div style="font-size:.72rem;color:var(--text3)">需要 ${analyticsNum(item.needed)}，目前 ${analyticsNum(item.stock)}；${item.overdue?`交期 ${escapeHtml(item.order.deadline)} 已逾期`:`交期 ${escapeHtml(item.order.deadline||'未填')}`}</div></div><button type="button" class="btn btn-ghost btn-xs" data-order="${escapeHtml(item.order.no||'')}" onclick="analyticsGo('orders','customer',this.dataset.order)">查訂單</button></div>`).join(''):'<div style="color:var(--text3);font-size:.78rem;padding:10px 0">已核對的待領料訂單，沒有單筆需求高於目前庫存的項目。</div>';
   return `<div class="analytics-panel-grid">
-    <section class="analytics-panel"><div class="analytics-panel-head"><div><h3>待領料缺料與逾期</h3><p>僅國內／國外、目前「待排程」的訂單；S- 商品依 C端 BOM 直接子件比對，非 S- 比對訂購料號本身。不代表已預留庫存。</p></div></div>
+    <section class="analytics-panel"><div class="analytics-panel-head"><div><h3>待領料缺料與逾期</h3><p>僅國內／國外、目前待領料的訂單；S- 商品依 C端 BOM 直接子件比對，非 S- 比對訂購料號本身。不代表已預留庫存。</p></div></div>
       ${!isFresh('core')?'<div class="info-warn" role="status">訂單或庫存快照可能不是最新；請先按營運分析的「重新整理」，再核對缺料判斷。</div>':''}
       <div class="analytics-source-strip" style="margin-bottom:10px">可計算 ${data.checked}/${data.pending} 筆待領料訂單；其中缺料 ${data.blocked.length} 筆，交期已逾期且缺料 ${data.overdueBlocked.length} 筆。${data.unknown.length?'其餘料號關聯、數量或庫存待確認。':''}</div>
       ${shortageList}${shortageRows.length<data.blocked.length?'<button type="button" class="btn btn-ghost btn-sm" onclick="analyticsShowMoreShortages()">顯示更多缺料訂單</button>':''}<div style="font-size:.7rem;color:var(--text3);margin-top:8px">顯示前 ${shortageRows.length}/${data.blocked.length} 筆；多張訂單共用料號時，尚未扣除彼此需求，實際領料仍以執行前檢查為準。</div>
@@ -13642,7 +13658,7 @@ let progressCenterSearchDraft='';
 let progressOrderVisibleLimit=40;
 let progressOrderType='all';
 let progressOrderSort='due';
-const PROGRESS_ORDER_STAGES=['待排程','生產中','待檢驗','品檢異常','待出貨'];
+const PROGRESS_ORDER_STAGES=['待領料','待排程','生產中','待檢驗','品檢異常','待出貨'];
 const PROGRESS_DUE_BUCKETS=[
   ['overdue','已逾期','var(--red)'],
   ['today','今天到期','var(--amber)'],
@@ -13737,7 +13753,8 @@ function progressOrderKind(o){
   return erpOrderMatchesType(o,'overseas')?'國外訂單':'其他訂單';
 }
 function progressOrderNextAction(o){
-  if(o.status==='待排程')return '倉管／採購：確認領料或排程';
+  if(o.status==='待領料')return '倉管／採購：確認物料並領料';
+  if(o.status==='待排程')return '生管：確認領料與開工安排';
   if(o.status==='生產中')return '倉管／採購：追蹤生產並送檢';
   return {'待檢驗':'品管：確認檢驗結果','品檢異常':'品管：處理異常並安排重檢','待出貨':'業務／倉管：安排出貨'}[o.status]||'請核對目前狀態';
 }
@@ -13802,7 +13819,7 @@ function progressDueLabel(value,today){
   return days<0?`逾期 ${-days} 天`:days===0?'今天到期':`剩 ${days} 天`;
 }
 function renderProgressOrderCharts(summary){
-  const stageColors={'待排程':'var(--blue)','生產中':'var(--cyan2)','待檢驗':'var(--amber)','品檢異常':'var(--red)','待出貨':'var(--green)','其他狀態':'var(--purple)'};
+  const stageColors={'待領料':'var(--amber)','待排程':'var(--blue)','生產中':'var(--cyan2)','待檢驗':'var(--amber)','品檢異常':'var(--red)','待出貨':'var(--green)','其他狀態':'var(--purple)'};
   const stageNames=[...PROGRESS_ORDER_STAGES,'其他狀態'];
   const stageRows=stageNames.map(name=>{
     const count=summary.stages[name],filter=name==='其他狀態'?'stageOther':'stage:'+name;
@@ -14076,7 +14093,7 @@ function renderProgressOrders(){
   const soonDay=taipeiDateKey(new Date(Date.now()+7*86400000));
   const scoped=active.filter(o=>!progressCenterSearch||searchIncludesAll(orderSearchBlob(o),progressCenterSearch));
   const summary=progressOrderOverview(scoped,today,soonDay);
-  const counts=[['未結案訂單',summary.total,'var(--cyan2)','all'],['待排程',summary.stages['待排程'],'var(--blue)','stage:待排程'],['生產中',summary.stages['生產中'],'var(--cyan2)','stage:生產中'],['已逾交期',summary.due.overdue,'var(--red)','overdue'],['7 天內交期',summary.due.today+summary.due.soon,'var(--amber)','soon'],['品檢異常',summary.stages['品檢異常'],'var(--red)','qcException'],['未填交期',summary.due.missingDue,'var(--text2)','missingDue']];
+  const counts=[['未結案訂單',summary.total,'var(--cyan2)','all'],['待領料',summary.stages['待領料'],'var(--amber)','stage:待領料'],['待排程',summary.stages['待排程'],'var(--blue)','stage:待排程'],['生產中',summary.stages['生產中'],'var(--cyan2)','stage:生產中'],['已逾交期',summary.due.overdue,'var(--red)','overdue'],['7 天內交期',summary.due.today+summary.due.soon,'var(--amber)','soon'],['品檢異常',summary.stages['品檢異常'],'var(--red)','qcException'],['未填交期',summary.due.missingDue,'var(--text2)','missingDue']];
   const filtered=scoped.filter(o=>{
     const due=progressDueBucket(o.deadline,today,soonDay);
     if(progressCenterFilter==='overdue'&&due!=='overdue')return false;
@@ -17911,7 +17928,7 @@ function dashboardTodoItems(){
     {key:'ship',title:'訂單待出貨',source:'core',tab:'orders',route:'order:status:待出貨',roles:['sales','warehouse','purchase',...admin,'viewer'],detail:'確認出貨安排與實際出貨日。'},
     {key:'overdue',title:'逾期未完成訂單',source:'core',tab:'orders',route:'orders:overdue',roles:['sales','purchase',...admin,'viewer'],detail:'先確認目前進度與交期，再更新訂單或聯繫相關人員。',count:()=>orders.filter(o=>o.deadline&&o.deadline<todayStr()&&o.status!=='已完成'&&o.status!=='取消').length},
     {key:'shopee',title:'蝦皮庫存待轉入',source:'core',tab:'orders',route:'order:shopee-pending',roles:['sales'],detail:'確認對應的倉庫來源料號與數量，再執行一對一轉入蝦皮庫存。',count:()=>orders.filter(o=>o.status==='待排程'&&isShopeeProductionOrder(o)).length},
-    {key:'production',title:'待排程（領料／蝦皮轉庫）',source:'core',tab:'picking',route:'order:status:待排程',roles:['warehouse','purchase',...admin,'viewer'],detail:'國內／國外訂單扣所選料號；組立單扣 BOM 直接子件；蝦皮補庫一對一轉庫。缺料時停止扣料並列出原因。',count:()=>orders.filter(o=>o.status==='待排程').length},
+    {key:'production',title:'待領料',source:'core',tab:'picking',route:'order:status:needs-picking',roles:['warehouse','purchase',...admin,'viewer'],detail:'國內／國外訂單扣所選料號；組立單扣 BOM 直接子件；蝦皮補庫一對一轉庫。缺料時停止扣料並列出原因。',count:()=>orders.filter(o=>orderNeedsPicking(o)).length},
     {key:'shortage',title:'領料缺料待處理',source:'picks',tab:'picking',route:'pick:shortage',roles:['warehouse','purchase',...admin,'viewer'],detail:'因所需料號或組立子件不足而停下，尚未完成扣料。開啟領料單查看缺料料號、需求與現有量；補足後重新檢查。',count:()=>picks.filter(p=>pickingVisualStage(p)==='shortage').length},
     {key:'return',title:'待確認回料',source:'picks',tab:'picking',route:'pick:return',roles:['warehouse',...admin,'viewer'],detail:'核對實物已回倉後確認；系統才會補回庫存。',count:()=>picks.filter(p=>pickingVisualStage(p)==='return').length},
     {key:'inboundQc',title:'入料待品檢',source:'inbounds',tab:'qc',route:'qc:inbound',roles:['qc',...admin,'viewer'],detail:'檢查入料與檢驗資料；檢驗合格時 ERP 會執行入庫，不合格則依退回流程處理。',count:()=>inbounds.filter(i=>i.qcStatus==='待品檢').length},
@@ -18382,7 +18399,7 @@ function shortageSourceOrderLink(note){
 // 原有訂單列表
 // ══════════════════════════════════════
 function orderWorkDecision(o){
-  if(o.status!=='待排程')return {label:({'生產中':'生產中','待檢驗':'等待品管確認','品檢異常':'處理品檢異常','待出貨':'確認出貨安排'})[o.status]||'',items:[]};
+  if(!orderNeedsPicking(o))return {label:({'生產中':'生產中','待檢驗':'等待品管確認','品檢異常':'處理品檢異常','待出貨':'確認出貨安排'})[o.status]||'',items:[]};
   if(!isFresh('core'))return {label:'庫存快照待更新',detail:'目前不判定缺料；請同步後再檢查。',items:[]};
   try{
     const plan=resolveOrderPickPlan(o);
@@ -18401,13 +18418,13 @@ function renderOrderWorkHint(o){
   const hint=orderWorkDecision(o);
   if(!hint.label)return '';
   const details=hint.items.length?hint.items.map(item=>`<div class="work-item"><b>${escapeHtml(item.code)}</b><br>需求 ${item.needed??'待確認'} · 現有 ${item.stock??'待確認'} · 缺少 ${item.missing??'待確認'}</div>`).join(''):'';
-  const progress=o.status!=='待排程';
+  const progress=!orderNeedsPicking(o);
   return `<details class="order-work-hint${hint.blocked?' is-blocked':''}" ${progress?`data-order-id="${escapeHtml(o.id||'')}" ontoggle="loadOrderWorkProgress(this)"`:''} aria-label="${escapeHtml(o.no||'訂單')} 作業摘要"><summary>作業摘要 · ${escapeHtml(hint.label)}</summary>
     <div class="work-caption">快速查看${progress?'最近作業紀錄與下一步；完整履歷請按「完整進度」。':'領料需求與缺料原因。'}</div>
     ${hint.detail?`<div>${escapeHtml(hint.detail)}</div>`:''}${details}${progress?'<div data-work-progress role="status" aria-live="polite">展開後讀取原訂單作業紀錄…</div>':'<div class="work-caption">依目前已載入資料；未預留庫存，實際領料仍需重新檢查。</div>'}</details>`;
 }
 function orderProgressNext(status){
-  return ({'待排程':'倉管／生管：確認物料並安排領料','生產中':'生管：確認生產進度與送檢安排','待檢驗':'品管：確認檢驗結果','品檢異常':'品管／生管：處理異常並確認是否重新送檢','待出貨':'業務／倉管：確認出貨安排','已完成':'訂單已完成，可查看履歷','取消':'確認相關退料紀錄'})[status]||'請核對訂單目前狀態';
+  return ({'待領料':'倉管：確認物料並領料','待排程':'生管：安排開工','生產中':'生管：確認生產進度與送檢安排','待檢驗':'品管：確認檢驗結果','品檢異常':'品管／生管：處理異常並確認是否重新送檢','待出貨':'業務／倉管：確認出貨安排','已完成':'訂單已完成，可查看履歷','取消':'確認相關退料紀錄'})[status]||'請核對訂單目前狀態';
 }
 function renderOrderProgressSummary(data){
   const events=data.events.filter(e=>e.id!=='created');
@@ -18474,12 +18491,13 @@ function _renderOrdersList(tabs, soonOrders=[]){
   }
   const statusScope=data;
   if(_ordStatus==='production-active') data=data.filter(o=>o.status==='待排程'||o.status==='生產中');
+  else if(_ordStatus==='needs-picking') data=data.filter(orderNeedsPicking);
   else if(_ordStatus!=='all') data=data.filter(o=>(o.status||'')===_ordStatus);
-  const ORDER_STATUS_OPTIONS=['待排程','生產中','待檢驗','待出貨','已完成','取消'];
+  const ORDER_STATUS_OPTIONS=['待領料','待排程','生產中','待檢驗','待出貨','已完成','取消'];
   const orderStatusOptions=[...new Set([...ORDER_STATUS_OPTIONS,...orders.map(o=>o.status).filter(Boolean)])];
   const orderActiveCount=statusScope.filter(o=>o.status==='待排程'||o.status==='生產中').length;
   const countStatus=s=>s==='all'?statusScope.length:s==='production-active'?orderActiveCount:statusScope.filter(o=>(o.status||'')===s).length;
-  const statusChips=['all','production-active','待排程','生產中','待檢驗','待出貨','已完成','取消'].map(s=>{
+  const statusChips=['all','production-active','待領料','待排程','生產中','待檢驗','待出貨','已完成','取消'].map(s=>{
     const label=s==='all'?'全部':s==='production-active'?'待排程／生產中':s;
     const active=_ordStatus===s||(!_ordStatus&&s==='all');
     return `<button class="order-status-chip${active?' active':''}" onclick="updateOrderFilter('status','${s}')">${label} <b>${countStatus(s)}</b></button>`;
@@ -18518,6 +18536,7 @@ function _renderOrdersList(tabs, soonOrders=[]){
       <select class="inp" id="ordStatusFilter" onchange="updateOrderFilter('status',this.value)">
         <option value="all" ${_ordStatus==='all'?'selected':''}>全部狀態</option>
         <option value="production-active" ${_ordStatus==='production-active'?'selected':''}>待排程／生產中</option>
+        <option value="needs-picking" ${_ordStatus==='needs-picking'?'selected':''}>待領料（含舊單）</option>
         ${orderStatusOptions.map(s=>`<option value="${escapeHtml(s)}" ${_ordStatus===s?'selected':''}>${escapeHtml(s)}</option>`).join('')}
       </select>
       <label style="font-size:0.6875rem;color:var(--text2);display:flex;align-items:center;gap:4px;cursor:pointer">
@@ -18545,7 +18564,7 @@ function _renderOrdersList(tabs, soonOrders=[]){
     <td class="hide-m" style="font-family:monospace;font-size:0.6875rem;color:${o.shipDate?'var(--green2)':'var(--text3)'}">${o.shipDate||'—'}</td>
     <td data-label="狀態與作業摘要">${pill(o.status)}${renderOrderWorkHint(o)}</td>
     ${canOperate?`<td data-label="操作"><div class="order-row-actions">
-      ${o.status==='待排程'&&(isShopeeProductionOrder(o)?canTransferShopeeStockRole():(ROLE==='warehouse'||ROLE==='purchase'||isAdminRole()))?`<button class="btn btn-green btn-sm" onclick="openPickPreview('${o.id}')">${isShopeeProductionOrder(o)?'轉入蝦皮庫存':'🗂 領料'}</button>`:''}${o.status==='待出貨'&&canCompleteShipmentRole()?`<button class="btn btn-green btn-sm" onclick="openShipOrderModal('${o.id}')">🚚 出貨</button>`:''}<button class="btn btn-ghost btn-sm" data-status="${escapeHtml(o.status||'')}" onclick="openStatusModal('${o.id}',this.dataset.status)">狀態</button>${isShopeeProductionOrder(o)&&o.status==='生產中'&&canCompleteShopeeProductionRole()?`<button class="btn btn-green btn-sm" onclick="completeShopeeOrder('${o.id}','${o.no}','${o.matCode||o.product||''}',${o.qty||1})" title="完成並入庫">✅ 完成</button>`:''}
+      ${orderNeedsPicking(o)&&(isShopeeProductionOrder(o)?canTransferShopeeStockRole():(ROLE==='warehouse'||ROLE==='purchase'||isAdminRole()))?`<button class="btn btn-green btn-sm" onclick="openPickPreview('${o.id}')">${isShopeeProductionOrder(o)?'轉入蝦皮庫存':'🗂 領料'}</button>`:''}${o.status==='待出貨'&&canCompleteShipmentRole()?`<button class="btn btn-green btn-sm" onclick="openShipOrderModal('${o.id}')">🚚 出貨</button>`:''}<button class="btn btn-ghost btn-sm" data-status="${escapeHtml(o.status||'')}" onclick="openStatusModal('${o.id}',this.dataset.status)">狀態</button>${isShopeeProductionOrder(o)&&o.status==='生產中'&&canCompleteShopeeProductionRole()?`<button class="btn btn-green btn-sm" onclick="completeShopeeOrder('${o.id}','${o.no}','${o.matCode||o.product||''}',${o.qty||1})" title="完成並入庫">✅ 完成</button>`:''}
       <details class="order-secondary-actions"><summary>編輯／刪除</summary><div><button class="btn btn-ghost btn-sm" onclick="openEditOrder('${o.id}')">編輯訂單</button><button class="btn btn-red btn-sm" data-order-no="${escapeHtml(o.no||'')}" onclick="deleteOrder('${o.id}',this.dataset.orderNo)">刪除訂單</button></div></details>
     </div></td>`:''}
   </tr>`;}).join('')}
@@ -18757,7 +18776,7 @@ function renderTimelineProduction(order,production){
     ${renderTimelineCheckpoints(production.checkpoints,duration)}</section>`;
 }
 function renderOrderTimeline(order,events,issues=[],sourceSummary=[],production=null,reportFocus=null){
-  const next={'待排程':'倉管／生管：確認物料並安排領料','生產中':'生管：確認生產進度與送檢安排','待檢驗':'品管：確認檢驗結果','待出貨':'業務／倉管：確認出貨安排','已完成':'目前訂單已完成，可查看履歷','取消':'目前訂單已取消，請確認相關退料紀錄'};
+  const next={'待領料':'倉管：確認物料並領料','待排程':'生管：安排開工','生產中':'生管：確認生產進度與送檢安排','待檢驗':'品管：確認檢驗結果','待出貨':'業務／倉管：確認出貨安排','已完成':'目前訂單已完成，可查看履歷','取消':'目前訂單已取消，請確認相關退料紀錄'};
   return `<div data-contract="ORDER_TIMELINE_V1" style="overflow-wrap:anywhere">
     <h3>完整進度 · ${escapeHtml(order.no||'未編號')}</h3>
     <div class="info-box info-tip">目前：<b>${escapeHtml(order.status||'未填狀態')}</b><br>${escapeHtml(next[order.status]||'請依目前狀態確認下一步')}<br>交期：${escapeHtml(order.deadline||'未填')} · 數量：${escapeHtml(String(order.qty??'—'))}</div>
@@ -26396,7 +26415,21 @@ async function doEditOrder(orderId){
 }
 
 
-function openPickPreview(orderId){
+async function confirmOrderIssueStatus(order){
+  try{
+    const data=await pickingWorkerRequest('/api/workstation/events?planning=1',{method:'POST',body:{type:'mark-issued',orderId:order.id}});
+    order.status=data.erpStatus;
+    return {pending:false};
+  }catch(error){return {pending:true,error:error.message};}
+}
+async function openPickPreview(orderId){
+  const order=orders.find(row=>row.id===orderId);
+  if(order?.status==='待領料'&&orderActivePickingRecords(order.id).some(isPickingPicked)){
+    const result=await confirmOrderIssueStatus(order);
+    renderTab(CURRENT_TAB);
+    showToast(result.pending?'領料狀態待同步：'+result.error:'已核對原領料單，可安排開工',result.pending?'warn':'ok');
+    return;
+  }
   return openPickModal(orderId);
 }
 async function openWarehouseOrderTarget({id,action}){
@@ -26409,7 +26442,7 @@ async function openWarehouseOrderTarget({id,action}){
   if(!(ROLE==='warehouse'||ROLE==='purchase'||isAdminRole())){
     showToast('目前角色無法辦理訂單領料','warn');return;
   }
-  if(order.status!=='待排程'||isShopeeProductionOrder(order)){
+  if(!orderNeedsPicking(order)||isShopeeProductionOrder(order)){
     showToast('原單目前無法領料，請先核對訂單狀態與領料紀錄','warn');return;
   }
   try{
@@ -26417,6 +26450,12 @@ async function openWarehouseOrderTarget({id,action}){
     if(CURRENT_TAB!=='orders')return;
     const active=audit.picks.filter(row=>!row.archived_at&&!ORDER_PICKING_INACTIVE_STATUSES.has(row.status));
     const deducted=audit.rows.some(isOrderPickingDeductLog)&&!orderAuditPickingIsResolvedByReversal(audit.rows);
+    if(order.status==='待領料'&&active.length===1&&['已領料','已確認扣料'].includes(active[0].status)){
+      const result=await confirmOrderIssueStatus(order);
+      renderTab(CURRENT_TAB);
+      showToast(result.pending?'領料狀態待同步：'+result.error:'已核對原領料單，可安排開工',result.pending?'warn':'ok');
+      return;
+    }
     if(deducted||active.length>1||active.some(row=>!['待領料','待確認','缺料待補'].includes(row.status))){
       goToOrderPickingRows(order.id);
       showToast('此單已有發料或待核對紀錄，已開啟原單領料清單','warn');
@@ -26476,7 +26515,7 @@ async function doPick(orderId){
 
   try{
     if(!o) throw new Error('找不到訂單，請同步後重試');
-    if(isSfgProductionOrder(o)&&o.status&&o.status!=='待排程')throw new Error('組立單目前狀態不可重新領料，請同步後確認');
+    if(o.status&&!orderNeedsPicking(o))throw new Error('原訂單目前不可重新領料，請同步後核對原領料單');
     if(isShopeeProductionOrder(o)){await executeShopeeTransfer(o);return;}
     const {items,production:hasBOM,sSales}=resolveOrderPickPlan(o);
     if(!items.length) throw new Error('訂單未關聯成品料件，無法扣庫存');
@@ -26524,14 +26563,10 @@ async function doPick(orderId){
         throw new Error('原領料單已標記完成，但件數或實領明細不符。請由倉管核對原單與扣庫憑證');
       }
       await ensurePickingNotionMirror(pick);
-      const orderSync=await updateWorkflowPageAfterInventory(
-        orderId,
-        {'狀態':{select:{name:'生產中'}}},
-        `訂單 ${o.no||orderId} 生產中狀態`
-      );
+      const orderSync=await confirmOrderIssueStatus(o);
       await loadPicks();
       showToast(orderSync.pending
-        ? `✅ 領料單 ${no} 先前已完成，訂單狀態待自動補同步`
+        ? `⚠ 領料單 ${no} 已完成；請按領料續接「待排程」狀態：${orderSync.error}`
         : `✅ 領料單 ${no} 先前已完成，未重複扣料`,orderSync.pending?'warn':'ok');
       return;
     }
@@ -26590,18 +26625,14 @@ async function doPick(orderId){
       {'狀態':{select:{name:'已領料'}}},
       `領料單 ${no} 完成狀態`
     );
-    const statusSync=await updateWorkflowPageAfterInventory(
-      orderId,
-      {'狀態':{select:{name:'生產中'}}},
-      `訂單 ${o.no||orderId} 生產中狀態`
-    );
+    const statusSync=await confirmOrderIssueStatus(o);
     criticalCommitted=true;
     notionPending=notionPending||pickStatusSync.pending||statusSync.pending;
     logUserAction('確認領料',no,`${o.no||orderId} ${hasBOM||sSales?'BOM直接子件':'直接扣料'}`,ROLE);
     await refreshAffectedData({core:true,tabs:['picking'],label:'領料與庫存已更新'});
     const modeNote=hasBOM||sSales?`（${sSales?'S- 商品 ':''}BOM直接子件 ${items.length} 項）`:'（直接扣訂購料號庫存）';
     showToast(notionPending
-      ? `✅ Supabase 領料與扣庫完成；Notion 鏡像狀態待自動補同步 ${modeNote}`
+      ? `✅ Supabase 領料與扣庫完成；${statusSync.pending?'請回原單續接待排程狀態：'+statusSync.error:'Notion 鏡像待補同步'} ${modeNote}`
       : `✅ 領料單 ${no} 建立完成 ${modeNote}`,notionPending?'warn':'ok');
   }catch(e){
     if(criticalCommitted){
@@ -27676,7 +27707,7 @@ async function submitMultiOrders(){
         '成品':{relation:[{id:prodId}]},
         '訂購數量':{number:item.qty},
         '交期':{date:{start:date}},
-        '狀態':{select:{name:'待排程'}},
+        '狀態':{select:{name:'待領料'}},
         '訂單類型':{select:{name:orderType}},
         '業務備註':{rich_text:[{text:{content:note||(piNo?'PI: '+piNo:'')}}]},
         ...(piNo?{'PI單號':{rich_text:[{text:{content:piNo}}]}}:{}),
@@ -29383,7 +29414,7 @@ async function submitNormalOrder(isDomestic){
           '訂單號':    {title:[{text:{content:orderNo}}]},
           '客戶名稱':  {select:{name:(!isDomestic&&(custCode||selectedCust?.code))||custName||'未知'}},
           '訂購數量':  {number:Number(item.qty)},
-          '狀態':      {select:{name:'待排程'}},
+          '狀態':      {select:{name:'待領料'}},
           '訂單類型':  {select:{name:orderType}},
           '業務備註':  {rich_text:[{text:{content:[note,piNo?`PI: ${piNo}`:''].filter(Boolean).join(' / ')}}]},
           '成品':      {relation:[{id:mat.id}]},
@@ -29440,7 +29471,7 @@ async function submitSFGOrder(){
       '訂單號':    {title:[{text:{content:orderNo}}]},
       '客戶名稱':  {select:{name:'組立單'}},
       '訂購數量':  {number:qty},
-      '狀態':      {select:{name:'待排程'}},
+      '狀態':      {select:{name:'待領料'}},
       '訂單類型':  {select:{name:'半成品'}},
       '業務備註':  {rich_text:[{text:{content:note}}]},
     };

@@ -40,7 +40,7 @@ function makeContext(overrides = {}) {
   });
   ctx.window._coreLoaded ??= true;
   vm.runInContext(html.slice(dateStart, dateEnd), ctx);
-  vm.runInContext(html.slice(start, end), ctx);
+  vm.runInContext(html.slice(html.indexOf('function orderNeedsPicking('),html.indexOf('function floorWorkOrderLink(')),ctx);vm.runInContext(html.slice(start, end), ctx);
   return ctx;
 }
 
@@ -72,7 +72,7 @@ test('first analytics entry loads its default range even when other tabs preload
     renderAnalytics: () => '<section>90-day analysis</section>',
     loadAnalyticsData: async () => { calls.push('load-default-range'); },
   });
-  vm.runInContext(html.slice(start, end), ctx);
+  vm.runInContext(html.slice(html.indexOf('function orderNeedsPicking('),html.indexOf('function floorWorkOrderLink(')),ctx);vm.runInContext(html.slice(start, end), ctx);
   ctx.renderTab('analytics');
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(calls, ['load-default-range']);

@@ -8,44 +8,53 @@ export const pauseReasons = {
 export const workstationRoles = ['vic','manager','purchase','warehouse','production'];
 export const orderProgressRoles = [...workstationRoles,'sales','viewer','ai'];
 export const workstationId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-export const floorActions=['start','pause','resume','report','finish','rework_done','checkpoint'];
+export const floorActions=['start','pause','resume','report','finish','end_session','confirm_timeout','rework_done','checkpoint'];
 export const orderWorkActions=['plan-order','clear-order-plan','record-order-progress'];
+const sessionLimitMs=12*60*60*1000;
 
 const transitions = {
   unassigned: {dispatch:'ready'},
   ready: {start: 'running'},
-  running: {pause: 'paused', report: 'running', finish: 'done',correct:'running',short_close:'shortClosed',rework_open:'running',rework_done:'running'},
+  running: {pause: 'paused', report: 'running', finish: 'done',timeout:'review',end_session:'paused',correct:'running',short_close:'shortClosed',rework_open:'running',rework_done:'running'},
   paused: {resume: 'running',correct:'paused',short_close:'shortClosed',rework_open:'paused'},
   done: {},
+  review: {confirm_timeout:'paused'},
   shortClosed: {reopen:'paused'},
 };
 
-function nextStatus(job,status,type) {
+function nextStatus(job,status,type,completed=false) {
   if (job.source && status==='done' && type==='handoff') return 'handedOff';
   const options=transitions[status];
-  return typeof type==='string'&&options&&Object.hasOwn(options,type)?options[type]:null;
+  if(typeof type!=='string'||!options||!Object.hasOwn(options,type))return null;
+  return completed&&['end_session','confirm_timeout'].includes(type)?'done':options[type];
 }
 
 function project(events,job) {
   let status = job.source ? 'unassigned' : 'ready';
-  let quantity = 0, runningSince = null;
+  let quantity = job.openingQuantity??0, runningSince = null;
   let startEvent = null, finishEvent = null, openSegment = null;
   let dispatch = null, handoff = null;
-  let rework = null;
+  let rework = null,timeout=null;
   let activeMs = 0, pausedMs = 0, closedMs = 0, invalidTimeline = false;
   let previousTime = -Infinity;
   const segments = [], delayedEvents = [], reworkCases = [];
   for (const event of events) {
     const time = Date.parse(event.occurredAt);
     const received = Date.parse(event.receivedAt);
-    const next = nextStatus(job,status,event.type);
+    const sessionEnd=['end_session','confirm_timeout'].includes(event.type);
+    const next = nextStatus(job,status,event.type,sessionEnd&&quantity+event.quantityDelta===job.quantity&&!rework);
     if (!next || event.workUnitId !== job.workUnitId || event.from !== status || event.to !== next ||
         !Number.isFinite(time) || !Number.isFinite(received) || time < previousTime) invalidTimeline = true;
     previousTime = time;
     if (['start','pause','resume','finish','short_close','reopen'].includes(event.type) &&
         (received - time > 300_000 || time - received > 60_000)) delayedEvents.push(event.eventId);
 
-    const closing = event.type==='finish'||event.type==='short_close';
+    const closing = event.type==='finish'||event.type==='short_close'||(sessionEnd&&next==='done');
+    if(event.type==='timeout'){
+      timeout={stoppedAt:event.cutoffAt||event.occurredAt,startedAt:openSegment?.event.occurredAt||null};
+      runningSince=null;
+    }
+    const endTime=event.type==='confirm_timeout'?Date.parse(event.actualEndAt):time;
     if (event.type === 'start') startEvent = event;
     if (event.type === 'dispatch') {
       if (job.source?.productionOrderId?job.source.productionOrderId!==event.productionOrderId:
@@ -53,18 +62,18 @@ function project(events,job) {
       dispatch = event;
     }
     if (event.type === 'handoff') {
-      if (finishEvent?.type!=='finish'||finishEvent.eventId!==event.finishEventId||
+      if (!finishEvent||finishEvent.type==='short_close'||finishEvent.eventId!==event.finishEventId||
           event.handoffQuantity!==quantity||event.destination!=='quality') invalidTimeline=true;
       handoff = event;
     }
-    if (closing) finishEvent = event;
-    if (event.type === 'pause' || event.type === 'resume' || closing) {
+    if (closing&&Number.isFinite(endTime)) finishEvent = {...event,occurredAt:new Date(endTime).toISOString()};
+    if (event.type === 'pause' || event.type === 'resume' || closing || sessionEnd) {
       const kind = event.type==='resume'||(closing&&status==='paused') ? 'pause' : 'work';
-      if (!openSegment || openSegment.kind !== kind || time < openSegment.time) {
+      if (!openSegment || openSegment.kind !== kind || !Number.isFinite(endTime)||endTime < openSegment.time) {
         invalidTimeline = true;
       } else {
-        const durationMs = time - openSegment.time;
-        segments.push({kind, durationMs, startAt:openSegment.event.occurredAt, endAt:event.occurredAt,
+        const durationMs = endTime - openSegment.time;
+        segments.push({kind, durationMs, startAt:openSegment.event.occurredAt, endAt:new Date(endTime).toISOString(),
           ...(kind==='pause'?{pauseReason:openSegment.reason}:{}),
           startEventId:openSegment.event.eventId, endEventId:event.eventId});
         if (kind === 'work') activeMs += durationMs;
@@ -72,6 +81,10 @@ function project(events,job) {
       }
       openSegment = null;
       runningSince = null;
+    }
+    if(sessionEnd){
+      timeout=null;
+      if(!closing&&Number.isFinite(endTime))openSegment={kind:'pause',time:endTime,event:{...event,occurredAt:new Date(endTime).toISOString()},reason:'session'};
     }
     if (event.type === 'start' || event.type === 'resume') {
       openSegment = {kind:'work',time,event};
@@ -143,7 +156,7 @@ function project(events,job) {
     return report;
   },{registered:0,completed:0,remaining:0,cases:reworkCases});
   const activeRework=rework?{eventId:rework.eventId,required:rework.required,remaining:rework.remaining,reason:rework.reason}:null;
-  return {job, status, version: events.length, quantity, activeMs:timing.activeMs, runningSince, timing, pause, shortClose,
+  return {job, status, version: events.length, quantity, activeMs:timing.activeMs, runningSince, timing, pause, shortClose,timeout,
     rework:activeRework,reworkReport,events,...(job.source?{dispatch,handoff,finishEventId:finishEvent?.eventId??null}:{})};
 }
 
@@ -155,7 +168,7 @@ export function openLedger(events, append, job) {
   function accept(command, now = Date.now(), actorRole, actorAccess=null, automaticDispatch=false) {
     if (!command || command.workUnitId !== job.workUnitId) reject(404, '找不到這筆組立工單。');
     const {requestId, expectedVersion, type, occurredAt, quantityDelta: inputDelta,
-      correctsEventId, correctedQuantity,reopensEventId,reworkQuantity,reworkEventId,finishEventId} = command;
+      correctsEventId, correctedQuantity,reopensEventId,reworkQuantity,reworkEventId,finishEventId,actualEndAt} = command;
     const reason = typeof command.reason === 'string' ? command.reason.trim() : '';
     const pauseReason = command.pauseReason ?? null;
     const pauseNote = typeof command.pauseNote === 'string' ? command.pauseNote.trim() : '';
@@ -164,7 +177,7 @@ export function openLedger(events, append, job) {
     const partialClose = type === 'short_close';
     const reopen = type === 'reopen';
     const openRework=type==='rework_open',finishRework=type==='rework_done';
-    if ((!workstationRoles.includes(actorRole)||actorRole==='production')&&
+    if (!(actorRole==='workstation-clock'&&type==='timeout')&&(!workstationRoles.includes(actorRole)||actorRole==='production')&&
       !((actorRole==='production'||(actorRole==='floor'&&actorAccess))&&
       (floorActions.includes(type)||(automaticDispatch&&type==='dispatch')))) {
       reject(403, '目前角色不得執行這項生產操作。');
@@ -181,7 +194,7 @@ export function openLedger(events, append, job) {
       const sameDetails = correction
         ? inputDelta === 0 && prior.correctsEventId === correctsEventId &&
           prior.correctedQuantity === correctedQuantity && prior.reason === reason
-        : prior.quantityDelta === inputDelta && (!(partialClose||reopen)||prior.reason===reason) &&
+        : prior.quantityDelta === inputDelta && (type!=='confirm_timeout'||prior.actualEndAt===actualEndAt) && (!(partialClose||reopen)||prior.reason===reason) &&
           (!reopen||prior.reopensEventId===reopensEventId) &&
           (type!=='handoff'||(prior.finishEventId===finishEventId&&prior.reason===reason)) &&
           (!openRework||(prior.reworkQuantity===reworkQuantity&&prior.reason===reason)) &&
@@ -197,7 +210,8 @@ export function openLedger(events, append, job) {
     const state = project(events,job);
     if (state.timing.state === 'invalid') reject(409, '工時紀錄順序異常，請先由主管核對原始事件。');
     if (expectedVersion !== state.version) reject(409, '工單已由另一個畫面更新。請核對最新狀態後再操作。');
-    const next = nextStatus(job,state.status,type);
+    const sessionEnd=['end_session','confirm_timeout'].includes(type);
+    const next = nextStatus(job,state.status,type,sessionEnd&&state.quantity+inputDelta===job.quantity&&!state.rework);
     if (!next) {
       reject(409, '目前狀態無法執行這個動作。');
     }
@@ -207,6 +221,23 @@ export function openLedger(events, append, job) {
       reject(400, '裝置時間早於前一筆操作或明顯超前。請核對裝置時間。');
     }
     let details = {};
+    if(type==='timeout'){
+      if(actorRole!=='workstation-clock')reject(403,'超時停表由伺服器處理。');
+      details={cutoffAt:new Date(state.runningSince+sessionLimitMs).toISOString()};
+    }
+    if(sessionEnd){
+      if(inputDelta<0||state.quantity+inputDelta>job.quantity||state.rework&&inputDelta>0){
+        reject(400,'請核對本次完成數量、剩餘件數及返工紀錄。');
+      }
+      if(type==='confirm_timeout'){
+        const end=Date.parse(actualEndAt);
+        const lastWorkEvent=events.at(-2);
+        if(!Number.isFinite(end)||end<Date.parse(state.timeout?.startedAt)||end<Date.parse(lastWorkEvent?.occurredAt)||end>now){
+          reject(400,'實際結束時間須在本次開始及最後回報之後，且不得晚於現在。');
+        }
+        details={actualEndAt};
+      }
+    }
     if (type === 'pause') {
       if ((pauseReason!==null&&(typeof pauseReason!=='string'||!Object.hasOwn(pauseReasons,pauseReason))) ||
           pauseNote.length>160 || (!pauseReason&&pauseNote) ||
@@ -234,7 +265,7 @@ export function openLedger(events, append, job) {
       if (quantityDelta <= 0 || quantityDelta > job.quantity - state.quantity) {
         reject(400, '回報數量須為正整數，且不可超過剩餘數量。');
       }
-    } else if (quantityDelta !== 0) reject(400, '請使用「回報數量」登記件數。');
+    } else if (!sessionEnd&&quantityDelta !== 0) reject(400, '請使用「回報數量」登記件數。');
     if (type === 'finish' && state.quantity !== job.quantity) {
       reject(400, '請先回報剩餘數量，再登記完工。');
     }
@@ -306,10 +337,71 @@ function readEvents(sql, id) {
     .map(row=>JSON.parse(row.body));
 }
 
+function productionClockTable(sql){
+  sql.exec('CREATE TABLE IF NOT EXISTS floor_clock_deadlines (batch_id TEXT PRIMARY KEY, deadline INTEGER NOT NULL)');
+}
+
+function syncProductionClock(sql,batch){
+  productionClockTable(sql);
+  if(batch.status==='running'&&Number.isFinite(batch.runningSince)){
+    sql.exec('INSERT INTO floor_clock_deadlines (batch_id,deadline) VALUES (?,?) ON CONFLICT(batch_id) DO UPDATE SET deadline=excluded.deadline',
+      batch.job.workUnitId,batch.runningSince+sessionLimitMs);
+  }else sql.exec('DELETE FROM floor_clock_deadlines WHERE batch_id=?',batch.job.workUnitId);
+}
+
+export async function runWorkstationClocks(storage,now=Date.now()){
+  const next=storage.transactionSync(()=>{
+    const {sql}=storage;
+    productionClockTable(sql);
+    const due=[...sql.exec('SELECT batch_id,deadline FROM floor_clock_deadlines WHERE deadline<=? ORDER BY deadline LIMIT 100',now)];
+    for(const {batch_id,deadline} of due){
+      const row=[...sql.exec('SELECT job FROM floor_batches WHERE id=?',batch_id)][0];
+      if(row){
+        const job=JSON.parse(row.job),events=readEvents(sql,batch_id);
+        const ledger=openLedger(events,event=>sql.exec('INSERT INTO floor_events (batch_id,sequence,body) VALUES (?,?,?)',
+          batch_id,event.expectedVersion+1,JSON.stringify(event)),job);
+        const state=ledger.state();
+        if(state.status==='running'&&state.runningSince+sessionLimitMs===deadline){
+          ledger.accept({type:'timeout',workUnitId:batch_id,requestId:crypto.randomUUID(),expectedVersion:state.version,
+            occurredAt:new Date(Math.max(deadline,Date.parse(events.at(-1).occurredAt))).toISOString(),quantityDelta:0},now,'workstation-clock');
+          const batches=[...sql.exec('SELECT id,job FROM floor_batches WHERE order_id=?',job.orderId)]
+            .map(item=>project(readEvents(sql,item.id),JSON.parse(item.job)));
+          sql.exec('INSERT INTO floor_totals (order_id,body) VALUES (?,?) ON CONFLICT(order_id) DO UPDATE SET body=excluded.body',
+            job.orderId,JSON.stringify(projectTotals(batches)));
+        }
+      }
+      sql.exec('DELETE FROM floor_clock_deadlines WHERE batch_id=?',batch_id);
+    }
+    return [...sql.exec('SELECT deadline FROM floor_clock_deadlines ORDER BY deadline LIMIT 1')][0]?.deadline;
+  });
+  if(next!==undefined&&storage.setAlarm)await storage.setAlarm(Math.max(now,next));
+}
+
+function registerExistingOrderClocks(storage,id){
+  if(!id)return;
+  storage.transactionSync(()=>{
+    const {sql}=storage;
+    if(![...sql.exec("SELECT name FROM sqlite_master WHERE type='table' AND name='floor_batches'")].length)return;
+    productionClockTable(sql);
+    const rows=sql.exec('SELECT b.id,b.job FROM floor_batches b LEFT JOIN floor_clock_deadlines d ON d.batch_id=b.id WHERE b.order_id=? AND d.batch_id IS NULL',id);
+    for(const row of [...rows]){
+      const batch=project(readEvents(sql,row.id),JSON.parse(row.job));
+      if(batch.status==='running')syncProductionClock(sql,batch);
+    }
+  });
+}
+
 function activityAt(events,job,cutoff){
-  const view=project(events.filter(event=>Date.parse(event.occurredAt)<=cutoff),job);
+  const included=events.filter((event,index)=>{
+    if(event.type==='confirm_timeout')return Date.parse(event.actualEndAt)<=cutoff;
+    if(event.type==='timeout'&&events[index+1]?.type==='confirm_timeout'){
+      return Date.parse(events[index+1].actualEndAt)<=cutoff;
+    }
+    return Date.parse(event.occurredAt)<=cutoff;
+  });
+  const view=project(included,job);
   const {activeMs,pausedMs}=view.timing;
-  return {status:view.status,quantity:view.quantity,activeMs:activeMs===null?null:activeMs+(view.runningSince!==null?cutoff-view.runningSince:0),
+  return {status:view.status,quantity:view.quantity,activeMs:activeMs===null?null:activeMs+(view.runningSince!==null?Math.min(sessionLimitMs,cutoff-view.runningSince):0),
     pausedMs:pausedMs===null?null:pausedMs+(view.pause?cutoff-Date.parse(view.pause.startedAt):0)};
 }
 
@@ -513,7 +605,8 @@ function projectTotals(batches) {
   const quantity=batches.reduce((total,b)=>total+b.quantity,0);
   const handedOff=batches.reduce((total,b)=>total+(b.status==='handedOff'?b.quantity:0),0);
   const started=batches.some(b=>!['ready','unassigned'].includes(b.status));
-  return {allocated,quantity,handedOff,started};
+  const timeReview=batches.filter(batch=>batch.status==='review').length;
+  return {allocated,quantity,handedOff,started,...(timeReview?{timeReview}:{})};
 }
 
 function accessTable(sql) {
@@ -796,14 +889,16 @@ function atomicWorkstation(sql,payload,now) {
       daily,total,checkpoints,shiftReports,...(payload.reportDay?{selectedReport}:{}),readAt:new Date(now).toISOString()};
   }
   const linkedAssembly=(payload.erpPlanning||payload.includeOrderWork)?planningLink(sql,orderId):null;
+  const openingQuantity=source.customerProduction&&!rows.length?orderWorkRow(sql,orderId)?.progress?.quantity??0:0;
   const canProduce=source.writable;
   const customerReady=()=>{
     const plan=[...sql.exec('SELECT body FROM floor_daily_plans WHERE order_id=? ORDER BY day DESC LIMIT 1',orderId)][0];
     const approved=plan?JSON.parse(plan.body):null;
-    return !!(canProduce&&!linkedAssembly&&approved?.materialsReady===true&&approved.productId===source.productId&&approved.orderQuantity===source.planned);
+    return !!(canProduce&&!linkedAssembly&&!source.linkedAssembly?.length&&openingQuantity<source.planned&&
+      (source.formalIssue||rows.length>0&&approved?.materialsReady===true&&approved.productId===source.productId&&approved.orderQuantity===source.planned));
   };
   if(source.customerProduction){
-    if(!payload.erpPlanning)reject(403,'請從 ERP 開啟此訂單的生產紀錄。');
+    if(!payload.erpPlanning&&!payload.includeOrderWork)reject(403,'請從 ERP 開啟此訂單的生產紀錄。');
     source.writable=customerReady();
   }
   const reportDays=(payload.erpPlanning||payload.includeOrderWork)&&!['已完成','取消'].includes(source.erpStatus)?checkpointReportDays(settings,now):null;
@@ -822,7 +917,7 @@ function atomicWorkstation(sql,payload,now) {
     return {pauseReasons,reportPeriod:period,qcTasks:qcTaskRows(sql,orderId),...history,
       ...((payload.erpPlanning||payload.includeOrderWork)?{nativeCustomerWork,daily:dailyProduction(sql,link?.id||orderId,period,now,linkedRows||rows),linkedAssembly:link,
         linkedQuantity:linkedRows?.reduce((sum,row)=>sum+activityAt(readEvents(sql,row.id),JSON.parse(row.job),now).quantity,0),
-        customerReady:source.customerProduction?customerReady():undefined}:{})};
+        customerReady:source.customerProduction?customerReady():undefined,openingQuantity}:{})};
   };
   if(kind==='read')return {batches:read(),...readExtras(),orderWork:publicOrderWork(orderWorkRow(sql,source.id))};
   if(kind==='order-work-event'){
@@ -857,7 +952,7 @@ function atomicWorkstation(sql,payload,now) {
     if(!duplicate&&saved.addedQuantity)sql.exec('INSERT INTO floor_totals (order_id,body) VALUES (?,?) ON CONFLICT(order_id) DO UPDATE SET body=excluded.body',source.id,JSON.stringify(totals));
     return {event:{requestId:saved.id,eventId:saved.id},duplicate,batches,totals,...readExtras()};
   }
-  const firstStart=(floorMode||payload.erpPlanning)&&command.type==='start'&&command.expectedVersion===0&&command.workUnitId===command.requestId;
+  const firstStart=(floorMode||payload.erpPlanning||payload.includeOrderWork)&&command.type==='start'&&command.expectedVersion===0&&command.workUnitId===command.requestId;
   const autoCreate=firstStart&&!rows.length;
   if(floorMode&&!floorActions.includes(command.type))reject(403,'此角色不可操作這項生產功能。');
   if(firstStart&&!row&&!autoCreate)reject(409,'這張工單已有批次，請重新讀取後選取該批次。');
@@ -885,6 +980,7 @@ function atomicWorkstation(sql,payload,now) {
     }
     const job={workUnitId:command.workUnitId,orderId:source.id,lineId:source.productId,productId:source.productId,
       organizationId:source.organizationId,stationId:'assembly',sku:source.sku,unit:'件',quantity,
+      ...(openingQuantity?{openingQuantity}:{}),
       orderQuantity:source.planned,batch:rows.length+1,window,source:source.customerProduction?
         {pickingId:null,productionOrderId:source.id}:{pickingId:source.pickingId,pickingStatus:'issued'}};
     row={id:job.workUnitId,job:JSON.stringify(job),created_at:now};
@@ -911,6 +1007,7 @@ function atomicWorkstation(sql,payload,now) {
   const acceptedCommand=firstStart&&existingEvents[0]?.automatic?{...command,expectedVersion:1}:command;
   const receipt=ledger.accept(acceptedCommand,now,actorRole,actorAccess);
   const saved=ledger.state();
+  syncProductionClock(sql,saved);
   if(!receipt.duplicate&&saved.handoff&&saved.timing.state==='complete'&&saved.timing.activeMs>0&&
     saved.quantity===job.quantity&&saved.reworkReport?.registered===0&&!saved.events.some(event=>event.type==='short_close')){
     sql.exec('INSERT INTO floor_samples (batch_id,product_id,station_id,ms_per_unit,submitted_at) VALUES (?,?,?,?,?)',
@@ -931,7 +1028,13 @@ export async function workstationStorage(request,storage) {
     const summary=['order-summary','order-overdue'].includes(payload.kind);
     if(summary&&!orderProgressRoles.includes(payload.actorRole))reject(403,'目前角色不可查看訂單報工。');
     if(!summary&&!activation&&!qcAccess&&!workstationRoles.includes(payload.actorRole)&&payload.actorRole!=='floor')reject(403,'目前角色不可使用生產回報。');
-    return Response.json(storage.transactionSync(()=>atomicWorkstation(storage.sql,payload,Date.now())));
+    if(['event','read'].includes(payload.kind)){
+      registerExistingOrderClocks(storage,payload.source?.id);
+      await runWorkstationClocks(storage);
+    }
+    const result=storage.transactionSync(()=>atomicWorkstation(storage.sql,payload,Date.now()));
+    if(payload.kind==='event')await runWorkstationClocks(storage);
+    return Response.json(result);
   } catch (error) {
     return Response.json({error:error.status?error.message:'生產回報服務暫未確認。請重新讀取或續接原操作。'},
       {status:error.status||500});

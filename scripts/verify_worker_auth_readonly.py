@@ -69,7 +69,7 @@ def main():
         with urlopen(Request(workstation + "orders?view=floor", headers=production_headers), timeout=60) as response:
             visible_orders = json.load(response).get("orders")
         if not isinstance(visible_orders, list) or any(
-            row.get("erpStatus") not in ("待排程", "生產中", "待檢驗", "待出貨")
+            row.get("erpStatus") not in ("待領料", "待排程", "生產中", "待檢驗", "待出貨")
             or row.get("kind") not in ("assembly", "domestic", "overseas", "other")
             for row in visible_orders
         ):

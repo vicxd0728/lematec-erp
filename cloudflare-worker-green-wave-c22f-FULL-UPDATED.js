@@ -1,4 +1,4 @@
-import {workstationStorage,workstationRoles,orderProgressRoles,workstationId,floorActions,orderWorkActions} from './erp-workstation-core.mjs';
+import {workstationStorage,workstationRoles,orderProgressRoles,workstationId,floorActions,orderWorkActions,runWorkstationClocks} from './erp-workstation-core.mjs';
 
 export default {
   async scheduled(_controller,env){
@@ -549,6 +549,10 @@ export class ProductionScheduleGuard {
     this.writing = false;
   }
 
+  async alarm(){
+    await runWorkstationClocks(this.storage);
+  }
+
   async fetch(request) {
     if(new URL(request.url).pathname==='/workstation')return workstationStorage(request,this.storage);
     if (this.writing) {
@@ -609,7 +613,7 @@ const BOARD_DB = {
 };
 
 const workstationFloorStatus=status=>['待排程','待生產','生產中'].includes(status);
-const workstationOpenStatuses=['待排程','生產中','待檢驗','待出貨'];
+const workstationOpenStatuses=['待領料','待排程','生產中','待檢驗','待出貨'];
 
 function workstationCandidate(page) {
   const p=page?.properties||{};
@@ -682,7 +686,7 @@ const workstationMaterialReady=(materials,productId)=> {
 
 async function workstationSource(env,organizationId,order) {
   const source={...order,organizationId,pickingId:null,pickingNumber:'',writable:false};
-  if(!workstationFloorStatus(order.erpStatus))return {...source,block:'原訂單已離開生產階段，僅供查閱。'};
+  if(order.erpStatus!=='待領料'&&!workstationFloorStatus(order.erpStatus))return {...source,block:'原訂單已離開生產階段，僅供查閱。'};
   if(!order.productId||!Number.isSafeInteger(order.planned)||order.planned<=0) {
     return {...source,block:'原訂單數量或單一料件關聯待核對。'};
   }
@@ -714,7 +718,8 @@ async function workstationSource(env,organizationId,order) {
   if(!workstationIssuedItems(items)) {
     return {...source,block:'領料明細尚未全數確認，請由倉管核對。'};
   }
-  return {...source,writable:true,block:''};
+  if(order.erpStatus==='待領料')return {...source,issueConfirmed:true,block:'領料已齊，請回原單同步待排程狀態。'};
+  return {...source,writable:true,issueConfirmed:true,block:''};
 }
 
 async function workstationPlanMaterials(env,context,source){
@@ -832,6 +837,17 @@ async function workstationLinkedOrders(token,id){
   return [...output.values()];
 }
 
+async function workstationAdvanceOrder(token,order,from,to){
+  const latest=workstationCandidate(await corderRecoveryNotion(token,order.id));
+  if(!latest||latest.id!==order.id||latest.productId!==order.productId||latest.planned!==order.planned){
+    throw Error('原訂單有異動，請核對操作回執');
+  }
+  if(latest.erpStatus!==from)return latest.erpStatus;
+  const saved=await corderRecoveryNotion(token,order.id,{'狀態':{select:{name:to}}});
+  if(workstationCandidate(saved)?.erpStatus!==to)throw Error('原訂單狀態寫入待確認');
+  return to;
+}
+
 async function erpWorkstation(request,env,cors,url) {
   const reply=(body,status=200)=>Response.json(body,{status,headers:{...cors,'Cache-Control':'no-store'}});
   const auth=request.headers.get('Authorization')||'';
@@ -876,10 +892,18 @@ async function erpWorkstation(request,env,cors,url) {
   const planningCommand=erpPlanning&&['daily-plan','link-assembly'].includes(command?.type);
   const independent=url.searchParams.get('view')==='floor'&&!operatorCode;
   const orderWork=write&&orderWorkActions.includes(command?.type);
+  const markStarted=write&&command?.type==='mark-production';
+  const markIssued=write&&command?.type==='mark-issued';
+  if(markStarted&&!['production','warehouse','purchase','manager','vic'].includes(actorRole)){
+    return reply({error:'目前角色不可調整生產狀態。'},403);
+  }
+  if(markIssued&&!['warehouse','purchase','manager','vic'].includes(actorRole)){
+    return reply({error:'目前角色不可確認發料。'},403);
+  }
   if(orderWork&&(!independent||!['production','manager','vic'].includes(actorRole))){
     return reply({error:'此操作只開放獨立工作站的生管與主管。'},403);
   }
-  if(write&&floorView&&!orderWork&&!planningCommand&&!floorActions.includes(command?.type))return reply({error:'此操作須由主管在 ERP 處理。'},403);
+  if(write&&floorView&&!orderWork&&!planningCommand&&!markStarted&&!markIssued&&!floorActions.includes(command?.type))return reply({error:'此操作須由主管在 ERP 處理。'},403);
   const id=cleanText(write?command?.orderId:url.searchParams.get('id')).toLowerCase();
   if((summary||read||write)&&!workstationId.test(id))return reply({error:'缺少有效的原訂單 ID。'},400);
   const reportDay=summary?url.searchParams.get('report_day'):null;
@@ -935,8 +959,7 @@ async function erpWorkstation(request,env,cors,url) {
       const {data,status}=await store({kind:'list',erpPlanning,includeOrderWork:independent,
         ids:orders.filter(order=>independent||erpPlanning||order.kind==='assembly').map(order=>order.id)});
       if(status!==200)return reply(data,status);
-      const planned=orders.filter(order=>workstationFloorStatus(order.erpStatus)&&
-        ((independent&&data.orderWork?.[order.id]?.plan)||(erpPlanning&&order.kind==='assembly')));
+      const planned=orders.filter(order=>(independent||erpPlanning)&&workstationFloorStatus(order.erpStatus));
       let issued;
       try{issued=await workstationIssuedOrders(env,organization.id,planned);}
       catch{issued=null;}
@@ -960,7 +983,7 @@ async function erpWorkstation(request,env,cors,url) {
       const {data,status}=await store({kind:'order-summary',source:{id:order.id,erpStatus:order.erpStatus},reportDay});
       return reply(data,status);
     }
-    const customerProduction=erpPlanning&&['domestic','overseas'].includes(order.kind);
+    const customerProduction=(erpPlanning||independent||markStarted||markIssued)&&['domestic','overseas'].includes(order.kind);
     if(read&&!workstationOpenStatuses.includes(order.erpStatus)&&!((customerProduction||order.kind==='assembly')&&url.searchParams.get('history')==='1')){
       return reply({error:'這張訂單已離開現場生產清單，請返回工單列表。'},404);
     }
@@ -975,12 +998,25 @@ async function erpWorkstation(request,env,cors,url) {
       catch(error){if(error.notionStatus!==404)throw error;}
       if(linkedOrder?.id!==command.assemblyId)return reply({error:'找不到相符的原組立單。'},404);
     }
-    const source=customerProduction?{...order,organizationId:organization.id,customerProduction:true,pickingId:null,
-      writable:workstationFloorStatus(order.erpStatus)&&!!order.productId&&Number.isSafeInteger(order.planned)&&order.planned>0}:
-      await workstationSource(env,organization.id,order);
+    const issue=await workstationSource(env,organization.id,order);
+    if(markIssued){
+      if(!issue.issueConfirmed)return reply({error:issue.block||'領料憑證待核對。'},409);
+      const erpStatus=await workstationAdvanceOrder(notionToken,order,'待領料','待排程');
+      if(!['待排程','生產中'].includes(erpStatus))return reply({error:'原單狀態已改變，請核對領料回執。'},409);
+      return reply({ok:true,erpStatus});
+    }
+    if(markStarted){
+      if(!issue.writable||!['待排程','生產中'].includes(order.erpStatus)){
+        return reply({error:issue.block||'須先確認正式領料才可開始生產。'},409);
+      }
+      if(await workstationAdvanceOrder(notionToken,order,'待排程','生產中')!=='生產中')return reply({error:'原單狀態已改變，請重新讀取。'},409);
+      return reply({ok:true,erpStatus:'生產中'});
+    }
+    const source=customerProduction?{...issue,customerProduction:true,pickingId:null,formalIssue:issue.writable,
+      writable:workstationFloorStatus(order.erpStatus)&&!!order.productId&&Number.isSafeInteger(order.planned)&&order.planned>0}:issue;
     if(customerProduction&&(!order.productId||!Number.isSafeInteger(order.planned)||order.planned<=0))source.block='請在 ERP 原訂單核對單一料件關聯及有效數量。';
-    if(independent&&workstationFloorStatus(order.erpStatus)&&(read||orderWork)){
-      if(order.kind!=='assembly'&&(read||command?.type==='record-order-progress')){
+    if((independent||erpPlanning)&&workstationFloorStatus(order.erpStatus)&&(read||orderWork||command?.type==='start')){
+      if(independent&&order.kind!=='assembly'){
         const links=await workstationLinkedOrders(notionToken,order.id);
         if(links.length){
           const linked=await store({kind:'list',ids:links.map(child=>child.id)});
@@ -993,7 +1029,7 @@ async function erpWorkstation(request,env,cors,url) {
         const index=await store({kind:'order-work-index'});
         if(index.status!==200)return reply(index.data,index.status);
         if(index.data.planned.length){
-          const active=await workstationOrderPages(notionToken,['待排程','生產中']);
+          const active=await workstationOrderPages(notionToken,['待領料','待排程','生產中']);
           const plans=new Map(index.data.planned);
           const claims=active.filter(item=>plans.has(item.id));
           const ready=await workstationIssuedOrders(env,organization.id,claims);
@@ -1009,6 +1045,9 @@ async function erpWorkstation(request,env,cors,url) {
     const {data,status}=await store({kind:orderWork?'order-work-event':read?'read':'event',source,command,floorView,erpPlanning,linkedOrder,includeOrderWork:independent});
     if(source.planning)delete source.planning.releasedClaims;
     if(status===200&&customerProduction)source.writable=data.customerReady===true;
+    if(status===200&&command?.type==='start'&&data.event?.requestId===command.requestId&&order.erpStatus==='待排程'){
+      source.erpStatus=await workstationAdvanceOrder(notionToken,order,'待排程','生產中');
+    }
     return reply(status===200?{...data,source}:data,status);
   }catch{
     if(list)return reply({error:'暫時無法讀取生產訂單。請按「重新讀取」。'},503);
@@ -1064,7 +1103,7 @@ async function erpBoardSummary(request, env, cors) {
     const today = taipeiDateString();
     const todayShip = orders.filter((o) => o.shipDate === today).length;
     const waitingShip = orders.filter((o) => o.status === '待出貨').length;
-    const waitingPick = orders.filter((o) => o.status === '待排程').length;
+    const waitingPick = orders.filter((o) => ['待領料','待排程'].includes(o.status)).length;
     const inProduction = orders.filter((o) => o.status === '生產中').length;
     const orderQcPending = orders.filter((o) => o.status === '待檢驗' || o.status === '品檢異常').length;
     const inboundQcPending = inbounds.filter((i) => i.qcStatus === '待品檢').length;
@@ -1160,7 +1199,7 @@ async function erpB2bOrderCreate(request, env, cors) {
       '訂單號': { title: [{ text: { content: orderNo } }] },
       '客戶名稱': { select: { name: customerName } },
       '訂購數量': { number: quantity },
-      '狀態': { select: { name: cleanText(order.status) || '待排程' } },
+      '狀態': { select: { name: cleanText(order.status) || '待領料' } },
       '訂單類型': { select: { name: cleanText(order.orderType || order.order_type) || '國外' } },
       '業務備註': { rich_text: [{ text: { content: cleanText(order.note || order.notes) } }] },
       '成品': { relation: [{ id: productPageId }] },

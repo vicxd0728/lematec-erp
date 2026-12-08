@@ -17,7 +17,7 @@ test('order status counts share search type date hide and deadline population wi
  filters.status='生產中';assert.deepEqual(Array.from(c._renderOrdersList('').rows),['A2']);
 });
 function source(a,b){return html.slice(html.indexOf(a),html.indexOf(b,html.indexOf(a)+a.length));}
-function setup(extra={}){const c=vm.createContext({isFresh:()=>true,resolveOrderPickPlan:()=>({items:[{code:'Y-1',stock:2,needed:5}]}),escapeHtml:esc,preflightBadge:(_level,label)=>label,...extra});vm.runInContext(source('function orderWorkDecision(','function _renderOrdersList('),c);vm.runInContext(source('function renderPreflightCenter(','async function saveAnnounce('),c);return c;}
+function setup(extra={}){const c=vm.createContext({isFresh:()=>true,resolveOrderPickPlan:()=>({items:[{code:'Y-1',stock:2,needed:5}]}),escapeHtml:esc,preflightBadge:(_level,label)=>label,...extra});vm.runInContext(html.slice(html.indexOf('function orderNeedsPicking('),html.indexOf('function floorWorkOrderLink(')),c);vm.runInContext(source('function orderWorkDecision(','function _renderOrdersList('),c);vm.runInContext(source('function renderPreflightCenter(','async function saveAnnounce('),c);return c;}
 test('row summary shows shortages and preserves full comparable quantities',()=>{
  const c=setup(),o={no:'TEST',status:'待排程'};assert.equal(c.orderWorkDecision(o).label,'缺料 1 項');
  const out=c.renderOrderWorkHint(o);for(const text of ['需求 5','現有 2','缺少 3','未預留庫存','<details'])assert.ok(out.includes(text));

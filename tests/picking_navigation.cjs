@@ -20,6 +20,7 @@ test('warehouse order links retain the original UUID and only open an eligible p
   });
   vm.runInContext(section('function warehouseOrderTarget(){','async function login(){'),ctx);
   vm.runInContext(section('async function openWarehouseOrderTarget','const _orderPickLocks'),ctx);
+  vm.runInContext(section('function orderNeedsPicking(','function floorWorkOrderLink('),ctx);
   const target=ctx.warehouseOrderTarget();
   assert.equal(target.id,id);
   assert.equal(target.action,'pick');

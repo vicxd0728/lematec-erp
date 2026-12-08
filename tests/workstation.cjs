@@ -36,8 +36,48 @@ async function fixture(){
     assert.equal(response.status,expected,JSON.stringify(data));
     return data;
   }
-  return {source,command,send,run,db,now};
+  return {source,command,send,run,db,now,storage};
 }
+
+test('server stops an unattended clock at 12 hours and confirms exact elapsed time and quantity once',async t=>{
+  let now=Date.parse('2026-12-08T08:00:00+08:00');
+  t.mock.method(Date,'now',()=>now);
+  const {source,command,send,storage,db}=await fixture();
+  const {runWorkstationClocks}=await import('../erp-workstation-core.mjs');
+  const unit=randomUUID();
+  const alarms=[];
+  storage.setAlarm=async deadline=>alarms.push(deadline);
+  const start=command('start',unit,0,0,0,{requestId:unit});
+  const input={source:{...source,kind:'assembly',erpStatus:'待排程'},actorRole:'production',floorView:true};
+  assert.equal((await send({...input,command:start})).batches[0].status,'running');
+  const due=Date.parse(start.occurredAt)+12*3600000;
+  assert.equal(alarms.at(-1),due);
+  now=due-1;
+  await runWorkstationClocks(storage,now);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM floor_events').get().n,2);
+  now=due+30*60000;
+  await runWorkstationClocks(storage,now);
+  await runWorkstationClocks(storage,now);
+  const stalled=await send({...input,kind:'read'});
+  assert.equal(stalled.batches[0].timeout.stoppedAt,new Date(due).toISOString());
+  assert.equal(stalled.batches[0].status,'review');
+  assert.equal(stalled.batches[0].quantity,0);
+  assert.equal(stalled.batches[0].activeMs,0);
+  await send({...input,command:command('end_session',unit,2,45000,4)},409);
+  const end=command('confirm_timeout',unit,3,45000,4,{actualEndAt:new Date(Date.parse(start.occurredAt)+3*3600000).toISOString()});
+  const approved=await send({...input,command:end});
+  assert.equal(approved.batches[0].status,'paused');
+  assert.equal(approved.totals.quantity,4);
+  assert.equal(approved.batches[0].activeMs,3*3600000);
+  assert.equal((await send({...input,command:end})).duplicate,true);
+  now+=180000;
+  await send({...input,command:command('resume',unit,4,45100)});
+  const done=await send({...input,command:command('end_session',unit,5,45150,6)});
+  assert.equal(done.batches[0].status,'done');
+  assert.equal(done.totals.quantity,10);
+  assert.equal(done.batches[0].timing.state,'complete');
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM floor_clock_deadlines').get().n,0);
+});
 
 test('protects exact source, atomically limits split quantities and replays original dispatch',async()=>{
   const {source,command,send}=await fixture();
@@ -99,7 +139,7 @@ test('calendar finish needs a confirmed window, enough history and a running bat
   assert.equal(pause.batches[0].estimate.finishAt,null);
 });
 
-test('ERP daily target enables direct customer reporting without a warehouse receipt',async()=>{
+test('ERP daily target and direct customer reporting use the formal issue gate',async()=>{
   const {source,command,send,db}=await fixture();
   const customer={...source,kind:'overseas',customerProduction:true,pickingId:null,erpStatus:'待排程'};
   const request={erpPlanning:true,actorRole:'production',source:customer};
@@ -110,10 +150,12 @@ test('ERP daily target enables direct customer reporting without a warehouse rec
   await send({...request,erpPlanning:false,command:plan},403);
   await send({...request,command:{...plan,materialsReady:false}},400);
   const stored=await send({...request,command:plan});
-  assert.equal(stored.customerReady,true);
+  assert.equal(stored.customerReady,false);
   assert.equal(stored.daily.target,6);
   assert.equal((await send({...request,command:plan})).duplicate,true);
   await send({...request,command:{...plan,requestId:randomUUID(),target:8}},409);
+  await send({...request,command:start},409);
+  customer.formalIssue=true;
   await send({...request,command:start});
   const report=command('report',id,2,20,4,{workNote:'開始組裝外銷品項'});
   const progress=await send({...request,command:report});
@@ -404,7 +446,10 @@ test('previous-day overdue reports remain date-addressable until the exact shift
   await send({command:command('dispatch',unit,0,0,0,{requestId:unit,batchQuantity:10})});
   await send({command:command('start',unit,1,10)});
   await send({command:command('report',unit,2,20,3)});
+  now=Date.parse('2026-12-07T17:00:00+08:00');
+  await send({command:command('pause',unit,3,28800,0,{pauseReason:'handoff'})});
   now=Date.parse('2026-12-08T08:00:00+08:00');
+  await send({command:command('resume',unit,4,82800)});
   const readHistory=()=>send({kind:'order-overdue',history:true,actorRole:'sales',ids:[source.id,randomUUID()]});
   const history=await readHistory();
   assert.equal(history.days.length,8);
@@ -418,7 +463,7 @@ test('previous-day overdue reports remain date-addressable until the exact shift
   const embedded=()=>send({kind:'read',erpPlanning:true,actorRole:'production'});
   const savedOptions=(await embedded()).batches[0].checkpointOptions;
   assert.deepEqual(savedOptions,[{day:'2026-12-08',slots:['am']},{day:'2026-12-07',slots:['am','pm']}]);
-  const fill=command('checkpoint',unit,3,30,0,{day:'2026-12-07',slot:'pm',reportStatus:'working'});
+  const fill=command('checkpoint',unit,5,82800,0,{day:'2026-12-07',slot:'pm',reportStatus:'working'});
   await send({command:{...fill,expectedVersion:2}},409);
   await send({command:{...fill,quantityDelta:1}},409);
   await send({command:fill});
@@ -432,7 +477,7 @@ test('previous-day overdue reports remain date-addressable until the exact shift
   assert.equal((await detail()).selectedReport.shifts.pm.state,'reported');
   assert.deepEqual((await readHistory()).orders,[{id:source.id,overdue:[{day:'2026-12-07',slot:'am'}]}]);
   assert.equal((await send({kind:'order-summary',reportDay:'2026-11-30',source:{id:source.id}})).selectedReport,null);
-  assert.equal(db.prepare('SELECT COUNT(*) n FROM floor_events').get().n,3);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM floor_events').get().n,5);
   assert.equal(db.prepare('SELECT COUNT(*) n FROM floor_checkpoints').get().n,1);
 });
 
@@ -549,7 +594,7 @@ test('worker denies anonymous and disallowed role requests and keeps exact order
         return Response.json({results:[linked,page],has_more:false});
       }
       const statuses=filters.map(item=>item.select.equals);
-      assert.deepEqual(statuses,['待排程','生產中','待檢驗','待出貨',...statuses.filter(status=>status==='待品檢')]);
+      assert.deepEqual(statuses,['待領料','待排程','生產中','待檢驗','待出貨',...statuses.filter(status=>status==='待品檢')]);
       const closed={...page,id:randomUUID(),properties:{...page.properties,'狀態':{select:{name:'已完成'}}}};
       const shopee={...page,id:randomUUID(),properties:{...page.properties,'訂單類型':{select:{name:'蝦皮'}}}};
       return Response.json({results:[page,closed,shopee],has_more:false});
@@ -713,7 +758,7 @@ test('worker denies anonymous and disallowed role requests and keeps exact order
     assert.equal(stored.source.pickingId,null);
     embeddedEvent.searchParams.set('view','floor');
     assert.equal((await sendPlan(embeddedEvent)).status,403);
-    assert.equal(materialReads,reads);
+    assert.equal(materialReads,reads+2);
   }
   page.properties['訂單類型'].select.name='蝦皮';
   assert.equal((await floorFetch()).status,404);

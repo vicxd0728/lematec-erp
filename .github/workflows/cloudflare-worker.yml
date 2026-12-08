@@ -119,6 +119,11 @@ jobs:
           SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
         run: python scripts/apply_purchase_ledger.py
 
+      - name: Ensure the order waiting-for-material status exists
+        env:
+          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+        run: python scripts/ensure_order_picking_status.py
+
       - name: Deploy green-wave-c22f Worker
         shell: bash
         env:

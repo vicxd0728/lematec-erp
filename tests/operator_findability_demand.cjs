@@ -12,7 +12,7 @@ function context(overrides={}){
  dashboardCanCreateInbound:()=>false,shortageSourceOrderLink:()=>'',isFresh:()=>true,
  isShopeeProductionOrder:o=>o.orderType==='shopee',isSfgProductionOrder:o=>o.orderType==='sfg',
  ...overrides});
- vm.runInContext(section('function analyticsIsCompleted(','function analyticsReturnReasonLabel('),ctx);
+ vm.runInContext(html.slice(html.indexOf('function orderNeedsPicking('),html.indexOf('function floorWorkOrderLink(')),ctx);vm.runInContext(section('function analyticsIsCompleted(','function analyticsReturnReasonLabel('),ctx);
  vm.runInContext(section('function analyticsShowMoreDemand(){','function analyticsOrderActionPanel('),ctx);
  vm.runInContext(section('function refreshOperationalListRegions(','function renderPicking(){'),ctx);
  require('./helpers/operational_read_context.cjs')(ctx,html);

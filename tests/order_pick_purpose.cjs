@@ -9,7 +9,7 @@ function setup(type='國外',stock=1446,options={}){
  _bomDataReady:true,_bomDataSource:'supabase',normalizeSku:s=>String(s||'').trim().toUpperCase(),ROLE:'warehouse',todayStr:()=> '2026-09-26',console:{error:()=>{}},
  explodeBOM:()=>[],document:{getElementById:()=>field},renderPreflightCenter:x=>{preview=x;return '';},escapeHtml:x=>String(x),
  openModal:()=>{},closeModal:()=>{},loadPickShortageFollowups:async()=>{},showToast:(...x)=>toast.push(x),canonicalPageId:x=>x,
- pickingWorkerRequest:async(path,req)=>{calls.push({path,body:req.body});return {existing:!!options.existing,row:{id:'pick',items:req.body.items.map(i=>({matId:i.material_notion_page_id,pickedQty:0,notionId:'n-'+i.material_notion_page_id}))}};},
+ pickingWorkerRequest:async(path,req)=>{calls.push({path,body:req.body});if(req.body.type==='mark-issued')return {erpStatus:'待排程'};return {existing:!!options.existing,row:{id:'pick',items:req.body.items.map(i=>({matId:i.material_notion_page_id,pickedQty:0,notionId:'n-'+i.material_notion_page_id}))}};},
  mapSupabasePick:r=>({...r,no:'P1',supabaseId:r.id,notionId:'pn'}),
  ensurePickingNotionMirror:async()=>{},updateWorkflowPageAfterInventory:async()=>({pending:false}),loadPicks:async()=>{},
  updateSupabasePickingStatus:async(...x)=>calls.push({status:x[1]}),
@@ -18,7 +18,7 @@ function setup(type='國外',stock=1446,options={}){
  vm.runInContext(html.slice(html.indexOf('function isShopeeProductionOrder'),html.indexOf('function canMoveOrderStatus')),ctx);
  vm.runInContext(html.slice(html.indexOf('function resolveCorderShipPlan('),html.indexOf('function corderReturnRefsForQty(')),ctx);
  vm.runInContext(html.slice(html.indexOf('function openPickModal('),html.indexOf('// ══ 品管檢驗單')),ctx);
- vm.runInContext(html.slice(html.indexOf('function openPickPreview('),html.indexOf('// ══ 品管直接在 Notion')),ctx);
+ vm.runInContext(html.slice(html.indexOf('async function confirmOrderIssueStatus('),html.indexOf('// ══ 品管直接在 Notion')),ctx);
  return {ctx,parent,children,order,calls,toast,field,get preview(){return preview;}};
 }
 for(const type of ['國外','國內','overseas','domestic','']){

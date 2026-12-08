@@ -28,7 +28,7 @@ function makeContext(role, tabs, loaded = []) {
 
 test('dashboard shows a real zero only after its data is loaded', () => {
   const ctx = makeContext('warehouse', ['picking', 'inbound']);
-  vm.runInContext(html.slice(start, end), ctx);
+  vm.runInContext(html.slice(html.indexOf('function orderNeedsPicking('),html.indexOf('function floorWorkOrderLink(')),ctx);vm.runInContext(html.slice(start, end), ctx);
   assert.deepEqual({ ...ctx.dashboardMetric('picking', 'picks', 0) }, { value: '—', state: '資料載入中' });
   ctx.window._picksLoaded = true;
   assert.deepEqual({ ...ctx.dashboardMetric('picking', 'picks', 0) }, { value: 0, state: '資料已載入' });
@@ -36,7 +36,7 @@ test('dashboard shows a real zero only after its data is loaded', () => {
 
 test('dashboard hides metrics for tabs unavailable to the active role', () => {
   const ctx = makeContext('qc', ['qc', 'inbound'], ['core', 'leaves']);
-  vm.runInContext(html.slice(start, end), ctx);
+  vm.runInContext(html.slice(html.indexOf('function orderNeedsPicking('),html.indexOf('function floorWorkOrderLink(')),ctx);vm.runInContext(html.slice(start, end), ctx);
   assert.deepEqual({ ...ctx.dashboardMetric('orders', 'core', 23) }, { value: '—', state: '此職務未開放' });
   assert.deepEqual({ ...ctx.dashboardMetric('leave', 'leaves', 2) }, { value: '—', state: '此職務未開放' });
 });
@@ -46,7 +46,7 @@ test('dashboard navigation refuses links outside the active role', () => {
   let navigated = '';
   ctx.switchTab = tab => { navigated = tab; };
   ctx.showToast = () => {};
-  vm.runInContext(html.slice(start, end), ctx);
+  vm.runInContext(html.slice(html.indexOf('function orderNeedsPicking('),html.indexOf('function floorWorkOrderLink(')),ctx);vm.runInContext(html.slice(start, end), ctx);
   assert.equal(ctx.dashboardGo('orders'), false);
   assert.equal(navigated, '');
   assert.equal(ctx.dashboardGo('qc'), true);
@@ -85,6 +85,7 @@ test('role todo list limits work to accessible modules and counts each wait-sche
   ctx.orders = [{ status: '待出貨' }, { status: '待排程', orderType: 'shopee' }, { status: '待排程' }];
   ctx.picks = [{ stage: 'shortage' }];
   ctx.mats = [{ stock: 0, safe: 2 }];
+  vm.runInContext(html.slice(html.indexOf('function orderNeedsPicking('),html.indexOf('function floorWorkOrderLink(')),ctx);
   vm.runInContext(html.slice(start, helperEnd), ctx);
   const todos = ctx.dashboardTodoItems();
   assert.equal(todos.find(item => item.key === 'ship').count, 1);
@@ -165,7 +166,7 @@ test('dashboard highlights overdue orders and routes directly to their filtered 
   ctx.setOrderSearchDraft = value => { ctx.searchDraft = value; };
   ctx.switchTab = tab => { navigated = tab; };
   ctx.showToast = () => {};
-  vm.runInContext(html.slice(start, end), ctx);
+  vm.runInContext(html.slice(html.indexOf('function orderNeedsPicking('),html.indexOf('function floorWorkOrderLink(')),ctx);vm.runInContext(html.slice(start, end), ctx);
   assert.equal(ctx.dashboardGo('orders', 'overdue'), true);
   assert.equal(navigated, 'orders');
   assert.equal(ctx.window._ORDER_FILTERS.deadline, 'overdue');
@@ -188,7 +189,7 @@ test('production count opens exactly the two stages it counts, clearing stale fi
   ctx.setOrderSearchDraft = value => { ctx.searchDraft = value; };
   ctx.switchTab = tab => { ctx.currentTab = tab; };
   ctx.showToast = () => {};
-  vm.runInContext(html.slice(start, end), ctx);
+  vm.runInContext(html.slice(html.indexOf('function orderNeedsPicking('),html.indexOf('function floorWorkOrderLink(')),ctx);vm.runInContext(html.slice(start, end), ctx);
   assert.equal(ctx.dashboardGo('orders', 'production-active'), true);
   assert.equal(ctx.currentTab, 'orders');
   assert.deepEqual({ ...ctx.window._ORDER_FILTERS }, { q: '', type: 'all', status: 'production-active', date: '0', hide: false, deadline: '' });
