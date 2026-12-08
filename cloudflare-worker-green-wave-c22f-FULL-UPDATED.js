@@ -124,6 +124,12 @@ export default {
     if (request.method === 'GET' && url.pathname === '/api/notes/shadow/list') {
       return erpNotesShadowList(request, env, cors);
     }
+    if (request.method === 'GET' && url.pathname === '/api/notes/history') {
+      return erpNoteHistoryRead(request, env, cors);
+    }
+    if (request.method === 'GET' && url.pathname === '/api/notes/quality-target') {
+      return erpQualityNoteTarget(request, env, cors);
+    }
     if (request.method === 'GET' && url.pathname === '/api/notes/shadow/summary') {
       return erpNotesShadowSummary(request, env, cors);
     }
@@ -304,7 +310,7 @@ export default {
 
     // ── Notion API 代理 ──
     try {
-      const { token, role, method, endpoint, body, scope, downloadUrl, notionVersion, cacheEpoch } = await request.json();
+      const { token, role, method, endpoint, body, scope, noteKey, downloadUrl, notionVersion, cacheEpoch } = await request.json();
       const notionVersionHeader = notionVersion || '2022-06-28';
 
       if (downloadUrl) {
@@ -332,6 +338,9 @@ export default {
         if (['viewer','production'].includes(cleanText(role).toLowerCase()) ||
             (cleanText(role).toLowerCase() === 'ai' && !(await aiNoteProxyMutationAllowed(normalizedMethod, endpoint, body, scope, token)))) {
           return new Response(JSON.stringify({error: '檢視角色僅供查看，Worker 已阻擋寫入'}), {status: 403, headers: jh(cors)});
+        }
+        if (!erpNoteHistoryProxyAllowed(env, normalizedMethod, endpoint, body, scope, noteKey)) {
+          return erpNoteHistoryConflict(cors);
         }
       }
       if(normalizedMethod==='PATCH'&&/^pages\/[0-9a-f-]{36}$/i.test(endpoint||'')&&(body?.archived===true||body?.properties?.['狀態']?.select?.name==='取消')){
@@ -3938,6 +3947,111 @@ function notesShadowBackfillKey(id) {
     : id;
 }
 
+function qualityNoteSourceKeys(body) {
+  return String(body || '').split(/\r?\n/).map(line =>
+    line.trim().match(/^來源識別[：:]\s*(bridge:factory:quality:\S+)$/)?.[1]
+  ).filter(Boolean);
+}
+
+function erpNoteHistoryPolicy(env) {
+  if (!env.ERP_NOTE_HISTORY_GROUPS) return [];
+  const groups = JSON.parse(env.ERP_NOTE_HISTORY_GROUPS);
+  if (!Array.isArray(groups)) throw new Error('Invalid ERP Note history policy');
+  const used = new Set();
+  return groups.map(({sourceKey, canonicalKey, mirrorPage, secondPage}) => {
+    const [canonical, mirror, secondary] = [canonicalKey, mirrorPage, secondPage].map(notesShadowBackfillKey);
+    for (const value of [sourceKey, canonical, mirror, secondary]) {
+      if (!value || used.has(value)) throw new Error('Invalid ERP Note history policy identity');
+      used.add(value);
+    }
+    if (!/^bridge:factory:quality:[^\s]+$/.test(sourceKey) ||
+        ![canonical, mirror, secondary].every(key => /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(key))) {
+      throw new Error('Invalid ERP Note history policy format');
+    }
+    return {sourceKey, canonical, mirror, secondary};
+  });
+}
+
+function historyNoteGroup(policy, id) {
+  const key = notesShadowBackfillKey(id);
+  return policy.find(g => g.mirror === key || g.secondary === key);
+}
+
+function erpNoteHistoryConflict(cors) {
+  return new Response(JSON.stringify({
+    ok: false, code: 'NOTE_HISTORY_READ_ONLY',
+    error: '歷史記事僅供查看，請回原記事操作。',
+    object: 'error', message: '歷史記事僅供查看，請回原記事操作。',
+  }), {status: 409, headers: jh(cors)});
+}
+
+function erpNoteHistoryProxyAllowed(env, method, endpoint, body, scope, noteKey) {
+  const policy = erpNoteHistoryPolicy(env);
+  if (!policy.length) return true;
+  if (historyNoteGroup(policy, noteKey)) return false;
+  const path = String(endpoint || '').split('?')[0];
+  const [, id] = path.match(/^(?:pages|blocks)\/([0-9a-f-]{32,36})(?:\/children|\/move)?$/i) || [];
+  const notionParent = body?.parent?.page_id || body?.parent?.block_id || body?.block_id || body?.page_id;
+  if (historyNoteGroup(policy, notionParent)) return false;
+  if (method === 'POST' && path === 'pages') {
+    const segments = body?.properties?.['內容']?.rich_text || [];
+    const sources = qualityNoteSourceKeys(segments.map(s => s.text?.content || s.plain_text || '').join(''));
+    return !policy.some(g => sources.includes(g.sourceKey));
+  }
+  const group = historyNoteGroup(policy, id);
+  if (!group) return true;
+  return notesShadowBackfillKey(id) === group.mirror && scope === 'notes' &&
+    notesShadowBackfillKey(noteKey) === group.canonical && method === 'PATCH' &&
+    (path.startsWith('pages/') ? !body?.archived && !body?.in_trash && Boolean(body?.properties)
+      : path.endsWith('/children') && Array.isArray(body?.children));
+}
+
+async function erpNoteHistoryRead(request, env, cors) {
+  try {
+    if (!(await erpClientAuthorized(request))) return unauthorizedErpClient(cors);
+    const key = notesShadowBackfillKey(new URL(request.url).searchParams.get('id'));
+    const group = historyNoteGroup(erpNoteHistoryPolicy(env), key);
+    if (!group) return resp400(cors, '找不到歷史記事');
+    const {organization} = await getSupabaseInventoryContext(env);
+    const org = encodeURIComponent(organization.id);
+    const row = await supabaseSingle(env,
+      `/rest/v1/erp_notes_shadow?organization_id=eq.${org}&notion_page_id=eq.${key}&archived_at=is.null&select=body`, true);
+    if (!row || !qualityNoteSourceKeys(row.body).includes(group.sourceKey)) return resp400(cors, '找不到歷史記事');
+    const [events, assignments] = await Promise.all([
+      supabaseAll(env, `/rest/v1/erp_note_replies?organization_id=eq.${org}&note_key=eq.${key}&select=id,actor_role,action,comment,created_at&order=created_at.asc,id.asc`),
+      supabaseAll(env, `/rest/v1/erp_note_assignments?organization_id=eq.${org}&note_key=eq.${key}&select=role_name,status,seen_at,acknowledged_at&order=role_name.asc`),
+    ]);
+    return respOK(cors, {ok: true, note_key: key, notion_page_id: key, events, assignments});
+  } catch (e) {
+    return resp500(cors, e.message);
+  }
+}
+
+async function erpQualityNoteTarget(request, env, cors) {
+  try {
+    if (!(await erpClientAuthorized(request))) return unauthorizedErpClient(cors);
+    const source = new URL(request.url).searchParams.get('source_key');
+    const group = erpNoteHistoryPolicy(env).find(g => g.sourceKey === source);
+    if (!group) return resp400(cors, '來源識別尚未核定');
+    const {organization} = await getSupabaseInventoryContext(env);
+    const query = new URLSearchParams({
+      organization_id: `eq.${organization.id}`, archived_at: 'is.null',
+      body: `like.*${source}*`, select: 'notion_page_id,actual_notion_page_id,body', order: 'id.asc',
+    });
+    const rows = (await supabaseAll(env, `/rest/v1/erp_notes_shadow?${query}`))
+      .filter(row => qualityNoteSourceKeys(row.body).includes(source));
+    const canonical = rows.find(row => row.notion_page_id === group.canonical);
+    if (rows.length !== 3 || !canonical || canonical.actual_notion_page_id !== group.mirror ||
+        ![group.mirror, group.secondary].every(key => rows.some(row => row.notion_page_id === key && !row.actual_notion_page_id)) ||
+        rows.some(row => qualityNoteSourceKeys(row.body).length !== 1)) {
+      return new Response(JSON.stringify({ok: false, code: 'NOTE_QUALITY_IDENTITY_CONFLICT', error: '來源識別與核定記事不符'}), {status: 409, headers: jh(cors)});
+    }
+    return respOK(cors, {ok: true, source_key: source, note_key: group.canonical, notion_page_id: group.mirror});
+  } catch (e) {
+    return resp500(cors, e.message);
+  }
+}
+
 async function erpNotesShadowSync(request, env, cors) {
   try {
     if (!(await erpClientAuthorized(request))) return unauthorizedErpClient(cors);
@@ -3946,10 +4060,13 @@ async function erpNotesShadowSync(request, env, cors) {
     if (!items.length) return resp400(cors, 'Missing notes shadow items');
     if (items.length > 500) return resp400(cors, 'Notes shadow batch exceeds 500 rows');
     const {organization} = await getSupabaseInventoryContext(env);
+    const policy = erpNoteHistoryPolicy(env);
     const candidates = new Map();
     for (const item of items) {
       const row = normalizeNotesShadowRow(item, organization.id);
       row.notion_page_id = notesShadowBackfillKey(row.notion_page_id);
+      if (policy.some(g => g.canonical === row.notion_page_id || historyNoteGroup([g], row.notion_page_id) ||
+          qualityNoteSourceKeys(row.body).includes(g.sourceKey))) continue;
       if (!candidates.has(row.notion_page_id)) candidates.set(row.notion_page_id, row);
     }
     // A Notion page can be the mirror of a different ERP key. Include archived
@@ -4023,10 +4140,12 @@ async function erpNotesShadowList(request, env, cors) {
     );
     const list = Array.isArray(rows) ? rows : [];
     const hasMore = list.length > limit;
+    const policy = erpNoteHistoryPolicy(env);
     return respOK(cors, {
       ok: true,
       source: 'supabase_shadow',
-      rows: list.slice(0, limit),
+      rows: list.slice(0, limit).map(row => historyNoteGroup(policy, row.notion_page_id)
+        ? {...row, history_read_only: true} : row),
       has_more: hasMore,
       next_offset: hasMore ? offset + limit : null,
     });
@@ -4041,6 +4160,9 @@ async function erpNotesShadowDelete(request, env, cors) {
     const body = await request.json();
     const notionPageId = cleanText(body?.notion_page_id || body?.notionPageId || '');
     if (!notionPageId) return resp400(cors, 'Missing note notion_page_id');
+    if (erpNoteHistoryPolicy(env).some(g => [g.canonical,g.mirror,g.secondary].includes(notesShadowBackfillKey(notionPageId)))) {
+      return erpNoteHistoryConflict(cors);
+    }
     const {organization} = await getSupabaseInventoryContext(env);
     await supabaseFetch(
       env,
@@ -4093,6 +4215,19 @@ async function erpNotesPrimaryWrite(request, env, cors) {
       body?.note_key || body?.noteKey || item?.notion_page_id || item?.notionPageId || item?.id || ''
     );
     if (!noteKey) return resp400(cors, 'Missing note key');
+    const policy = erpNoteHistoryPolicy(env);
+    const normalizedKey = notesShadowBackfillKey(noteKey);
+    const current = policy.find(g => g.canonical === normalizedKey);
+    const payloadKeys = [item.notion_page_id, item.notionPageId, item.id].filter(Boolean).map(notesShadowBackfillKey);
+    const mirror = notesShadowBackfillKey(item.actual_notion_page_id || item.actualNotionPageId);
+    const declared = qualityNoteSourceKeys(item.body);
+    if (historyNoteGroup(policy, noteKey) || payloadKeys.some(key => historyNoteGroup(policy, key) ||
+        ((current || policy.some(g => g.canonical === key)) && key !== normalizedKey)) ||
+        (current && (noteKey !== current.canonical || operation === 'archive' ||
+          mirror !== current.mirror || declared.length !== 1 || declared[0] !== current.sourceKey)) ||
+        policy.some(g => g !== current && (declared.includes(g.sourceKey) || mirror === g.mirror || mirror === g.secondary))) {
+      return erpNoteHistoryConflict(cors);
+    }
     const {organization} = await getSupabaseInventoryContext(env);
     const now = taipeiISOString();
 
@@ -4119,6 +4254,15 @@ async function erpNotesPrimaryWrite(request, env, cors) {
     row.notion_sync_error = null;
     row.archived_at = null;
     row.payload_hash = await sha256Short(JSON.stringify(row.source_payload));
+    const assignmentPath = `/rest/v1/erp_note_assignments?organization_id=eq.${encodeURIComponent(organization.id)}&note_key=eq.${encodeURIComponent(noteKey)}`;
+    const previousRoleState = current ? await supabaseSingle(env,
+      `/rest/v1/erp_notes_shadow?organization_id=eq.${encodeURIComponent(organization.id)}&notion_page_id=eq.${encodeURIComponent(noteKey)}&archived_at=is.null&select=target_roles,ack_roles,pending_roles`, true) : null;
+    if (current && !previousRoleState) return erpNoteHistoryConflict(cors);
+    const rolesUnchanged = !!previousRoleState && ['target_roles','ack_roles','pending_roles'].every(key =>
+      JSON.stringify([...(previousRoleState[key] || [])].sort()) === JSON.stringify([...row[key]].sort()));
+    const previousAssignments = current && !rolesUnchanged ? await supabaseAll(env,
+      `${assignmentPath}&select=role_name,status,seen_at,acknowledged_at&order=role_name.asc`) : [];
+    const previousAck = new Set(previousRoleState?.ack_roles || []);
     const savedRows = await supabaseFetch(
       env,
       '/rest/v1/erp_notes_shadow?on_conflict=organization_id,notion_page_id&select=*',
@@ -4147,27 +4291,32 @@ async function erpNotesPrimaryWrite(request, env, cors) {
       });
     }
 
-    await supabaseFetch(
-      env,
-      `/rest/v1/erp_note_assignments?organization_id=eq.${encodeURIComponent(organization.id)}&note_key=eq.${encodeURIComponent(noteKey)}`,
-      {method: 'DELETE', headers: {Prefer: 'return=minimal'}}
-    );
     const targetRoles = Array.isArray(saved.target_roles) ? saved.target_roles : [];
-    if (targetRoles.length) {
-      const ack = new Set(Array.isArray(saved.ack_roles) ? saved.ack_roles : []);
-      const pending = new Set(Array.isArray(saved.pending_roles) ? saved.pending_roles : []);
+    const ack = new Set(Array.isArray(saved.ack_roles) ? saved.ack_roles : []);
+    const pending = new Set(Array.isArray(saved.pending_roles) ? saved.pending_roles : []);
+    const priorByRole = new Map(previousAssignments.map(a => [a.role_name, a]));
+    const assignments = targetRoles.map(role => {
+      const prior = priorByRole.get(role);
+      return {
+        organization_id: organization.id, note_key: noteKey, role_name: role,
+        status: pending.has(role) ? 'pending' : ack.has(role) ? 'read' : 'assigned',
+        seen_at: ack.has(role) ? previousAck.has(role) ? prior?.seen_at ?? null : now : null,
+        acknowledged_at: ack.has(role) ? previousAck.has(role) ? prior?.acknowledged_at ?? null : now : null,
+        updated_at: now,
+      };
+    });
+    const unchanged = rolesUnchanged || (current && assignments.length === previousAssignments.length && assignments.every(a => {
+      const prior = priorByRole.get(a.role_name);
+      return prior?.status === a.status && prior.seen_at === a.seen_at && prior.acknowledged_at === a.acknowledged_at;
+    }));
+    if (!unchanged) {
+      await supabaseFetch(env, assignmentPath, {method: 'DELETE', headers: {Prefer: 'return=minimal'}});
+    }
+    if (!unchanged && assignments.length) {
       await supabaseFetch(env, '/rest/v1/erp_note_assignments', {
         method: 'POST',
         headers: {Prefer: 'return=minimal'},
-        body: JSON.stringify(targetRoles.map(role => ({
-          organization_id: organization.id,
-          note_key: noteKey,
-          role_name: role,
-          status: pending.has(role) ? 'pending' : ack.has(role) ? 'read' : 'assigned',
-          seen_at: ack.has(role) ? now : null,
-          acknowledged_at: ack.has(role) ? now : null,
-          updated_at: now,
-        }))),
+        body: JSON.stringify(assignments),
       });
     }
 
@@ -4492,6 +4641,13 @@ function normalizeMirrorJob(row) {
   };
 }
 
+function historicalNotesMirrorJob(env, dedupeKey, job = {}) {
+  if (!String(dedupeKey || '').startsWith('notes_notion:') && job.module !== 'notes_notion') return false;
+  const policy = erpNoteHistoryPolicy(env);
+  const ids = [String(dedupeKey || '').split(':')[1], job.entity_id, job.payload?.task?.noteKey, job.payload?.task?.note?.id];
+  return ids.some(id => historyNoteGroup(policy, id));
+}
+
 async function erpMirrorJobEnqueue(request, env, cors) {
   try {
     if (!(await erpClientAuthorized(request))) return unauthorizedErpClient(cors);
@@ -4502,6 +4658,7 @@ async function erpMirrorJobEnqueue(request, env, cors) {
     const action = cleanText(job.action);
     if (!dedupeKey || !module || !action) return resp400(cors, 'Missing mirror job identity');
     if (dedupeKey.length > 240) return resp400(cors, 'Mirror job dedupe_key is too long');
+    if (historicalNotesMirrorJob(env, dedupeKey, job)) return erpNoteHistoryConflict(cors);
     const context = await getSupabaseInventoryContext(env);
     const now = taipeiISOString();
     const data = await supabaseFetch(
@@ -4544,7 +4701,8 @@ async function erpMirrorJobList(request, env, cors) {
       env,
       `/rest/v1/erp_mirror_jobs?organization_id=eq.${encodeURIComponent(context.organization.id)}&status=in.(pending,retrying,failed)&select=id,dedupe_key,module,action,entity_id,payload,status,attempt_count,last_error,next_retry_at,created_at,updated_at&order=created_at.asc&limit=${limit}`
     );
-    return respOK(cors, {ok: true, jobs: (Array.isArray(rows) ? rows : []).map(normalizeMirrorJob)});
+    const jobs = (Array.isArray(rows) ? rows : []).filter(row => !historicalNotesMirrorJob(env, row.dedupe_key, row));
+    return respOK(cors, {ok: true, jobs: jobs.map(normalizeMirrorJob)});
   } catch (e) {
     return resp500(cors, e.message);
   }
@@ -4556,6 +4714,7 @@ async function erpMirrorJobComplete(request, env, cors) {
     const body = await request.json();
     const dedupeKey = cleanText(body?.dedupe_key);
     if (!dedupeKey) return resp400(cors, 'Missing mirror job dedupe_key');
+    if (historicalNotesMirrorJob(env, dedupeKey)) return erpNoteHistoryConflict(cors);
     const context = await getSupabaseInventoryContext(env);
     const now = taipeiISOString();
     const data = await supabaseFetch(
@@ -4587,6 +4746,7 @@ async function erpMirrorJobFail(request, env, cors) {
     const body = await request.json();
     const dedupeKey = cleanText(body?.dedupe_key);
     if (!dedupeKey) return resp400(cors, 'Missing mirror job dedupe_key');
+    if (historicalNotesMirrorJob(env, dedupeKey)) return erpNoteHistoryConflict(cors);
     const context = await getSupabaseInventoryContext(env);
     const current = await supabaseSingle(
       env,

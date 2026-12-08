@@ -7050,26 +7050,26 @@ function advancesNotionCacheEpoch(method,endpoint){
   const ep=String(endpoint||'');
   return m==='PATCH'||m==='DELETE'||(m==='POST'&&!/\/query(?:\?|$)/.test(ep)&&ep!=='search');
 }
-async function notionAPI(method,endpoint,body=null,scope=''){
+async function notionAPI(method,endpoint,body=null,scope='',noteKey=''){
   if(isViewOnly()&&!_allowViewOnlyAuditWrite&&isMutatingNotionCall(method,endpoint)&&!(ROLE==='ai'&&scope==='notes')){
     return {object:'error',status:403,code:'view_only',message:'檢視角色僅供查看，無操作權限'};
   }
-  const result=await notionProxyRequest({token:TOKEN,role:ROLE,method,endpoint,body,scope,cacheEpoch:_notionCacheEpoch},`${method} ${endpoint}`);
+  const result=await notionProxyRequest({token:TOKEN,role:ROLE,method,endpoint,body,scope,noteKey,cacheEpoch:_notionCacheEpoch},`${method} ${endpoint}`);
   if(advancesNotionCacheEpoch(method,endpoint)&&result?.object!=='error')_notionCacheEpoch++;
   return result;
 }
-async function notionAPI2026(method,endpoint,body=null,scope=''){
+async function notionAPI2026(method,endpoint,body=null,scope='',noteKey=''){
   if(isViewOnly()&&!_allowViewOnlyAuditWrite&&isMutatingNotionCall(method,endpoint)&&!(ROLE==='ai'&&scope==='notes')){
     return {object:'error',status:403,code:'view_only',message:'檢視角色僅供查看，無操作權限'};
   }
-  const result=await notionProxyRequest({token:TOKEN,role:ROLE,method,endpoint,body,scope,cacheEpoch:_notionCacheEpoch,notionVersion:'2026-03-11'},`${method} ${endpoint}`);
+  const result=await notionProxyRequest({token:TOKEN,role:ROLE,method,endpoint,body,scope,noteKey,cacheEpoch:_notionCacheEpoch,notionVersion:'2026-03-11'},`${method} ${endpoint}`);
   if(advancesNotionCacheEpoch(method,endpoint)&&result?.object!=='error')_notionCacheEpoch++;
   return result;
 }
-const noteNotionAPI=(method,endpoint,body=null)=>notionAPI(method,endpoint,body,'notes');
-const noteNotionAPI2026=(method,endpoint,body=null)=>notionAPI2026(method,endpoint,body,'notes');
-async function updateNotePage(id,props){
-  const result=await noteNotionAPI('PATCH',`pages/${id}`,{properties:props});
+const noteNotionAPI=(method,endpoint,body=null,noteKey='')=>notionAPI(method,endpoint,body,'notes',noteKey);
+const noteNotionAPI2026=(method,endpoint,body=null,noteKey='')=>notionAPI2026(method,endpoint,body,'notes',noteKey);
+async function updateNotePage(id,props,noteKey=''){
+  const result=await noteNotionAPI('PATCH',`pages/${id}`,{properties:props},noteKey);
   if(result?.object==='error')throw new Error(result.message||'記事 Notion 更新失敗');
   return result;
 }
@@ -15283,7 +15283,7 @@ async function uploadNoteAttachments(pageId,files=[],context={}){
   }
   if(blocks.length){
     try{
-      const result=await noteNotionAPI2026('PATCH',`blocks/${pageId}/children`,{children:blocks});
+      const result=await noteNotionAPI2026('PATCH',`blocks/${pageId}/children`,{children:blocks},context.noteKey);
       if(result?.object==='error')throw new Error(result.message||'附件寫入記事失敗');
     }catch(error){
       const message=error?.message||String(error);
@@ -15295,7 +15295,7 @@ async function uploadNoteAttachments(pageId,files=[],context={}){
       const attachmentCount=await countNoteAttachmentBlocks(pageId);
       const countPageId=context.countPageId||pageId;
       const totalCount=countPageId===pageId?attachmentCount:attachmentCount+await countNoteAttachmentBlocks(countPageId);
-      const countResult=await updateNotePage(countPageId,{'附件數':{number:totalCount}});
+      const countResult=await updateNotePage(countPageId,{'附件數':{number:totalCount}},context.noteKey);
       if(countResult?.object==='error')throw new Error(countResult.message||'附件數更新失敗');
     }catch(error){outcome.countWarning=error?.message||String(error);}
   }
@@ -15605,6 +15605,7 @@ function mapNotionNotePage(p){
 function mapNotesShadowRow(row){
   return {
     id:row.notion_page_id||'',
+    historyReadOnly:row.history_read_only===true,
     actualNotionPageId:row.actual_notion_page_id||'',
     url:row.backend_url||'',
     title:row.title||'未命名記事',
@@ -16161,15 +16162,18 @@ function noteDoneExpired(n){
   if(!Number.isFinite(t)) return false;
   return (Date.now()-t)>NOTE_DONE_HIDE_DAYS*24*60*60*1000;
 }
-function noteVisibleInUi(n){return !noteDoneExpired(n);}
+function noteVisibleInUi(n){return n.historyReadOnly||!noteDoneExpired(n);}
 function noteIsAuthor(n){
   const role=loginRoleLabel();
   return n.authorRole===role||n.author===role;
 }
 function noteIsVic(){return loginRoleLabel()==='Vic';}
-function noteCanManage(n){return canWriteNotes()&&(ROLE==='ai'||noteIsVic()||noteIsAuthor(n));}
+function noteCanManage(n){return noteCanReply(n)&&(ROLE==='ai'||noteIsVic()||noteIsAuthor(n));}
 function noteCanEdit(n){return noteCanManage(n);}
-function noteCanReply(n){return canWriteNotes();}
+function noteIsReadOnly(n){
+  return !!n?.historyReadOnly||(_notesReadSource==='Notion 備援'&&/^來源識別[：:]\s*bridge:factory:quality:/m.test(n?.body||''));
+}
+function noteCanReply(n){return canWriteNotes()&&!noteIsReadOnly(n);}
 function noteTargetedToCurrentRole(n){
   const role=loginRoleLabel();
   const targets=n.targetRoles||[];
@@ -16193,7 +16197,7 @@ function notePendingLabel(n){
   return n.lastReplyAt&&n.lastReplyBy&&n.lastReplyBy!==loginRoleLabel()?'有更新':'待確認';
 }
 function noteNeedsRoleAck(n){
-  if(noteIsDone(n)) return false;
+  if(noteIsReadOnly(n)||noteIsDone(n)) return false;
   const role=loginRoleLabel();
   const pending=notePendingRoles(n);
   if(pending.length) return pending.includes(role);
@@ -16205,7 +16209,7 @@ function noteNeedsRoleAck(n){
 function noteNeedsMyAction(n){return noteVisibleInUi(n)&&noteNeedsRoleAck(n);}
 function notePriorityRank(n){return n.priority==='緊急'?0:n.priority==='重要'?1:2;}
 function noteReminderDue(n){
-  if(!n.remindDate||noteIsDone(n)) return false;
+  if(noteIsReadOnly(n)||!n.remindDate||noteIsDone(n)) return false;
   return n.remindDate<=noteIsoDate();
 }
 function getNoteFilters(){
@@ -16397,6 +16401,7 @@ function renderNoteList(list,showDate=false){
     <div style="min-width:0">
       <div class="note-item-flow">
         <span class="note-state-pill ${state.key}">${escapeHtml(state.icon)} ${escapeHtml(state.label)}</span>
+        ${noteIsReadOnly(n)?'<span>唯讀</span>':''}
         <span>${escapeHtml(n.type||'一般')}</span>
         ${n.priority?`<span class="note-priority ${escapeHtml(n.priority)}">${escapeHtml(n.priority)}</span>`:''}
       </div>
@@ -16427,7 +16432,7 @@ function parseNoteReplyLine(line=''){
   return m?{stamp:m[1],role:m[2],action:m[3],body:m[4]||'',raw}:{stamp:'',role:'',action:'回覆',body:raw,raw};
 }
 function noteCanEditReplyLine(line='',n=null){
-  if(!canWriteNotes())return false;
+  if(!noteCanReply(n))return false;
   const parsed=parseNoteReplyLine(line);
   const role=loginRoleLabel();
   return isAdminRole()||noteCanManage(n||{})||(parsed.role&&parsed.role===role);
@@ -16686,6 +16691,7 @@ async function writeNotePrimary(n,{operation='upsert',event=null,notionSyncStatu
   return data?.row?mapNotesShadowRow(data.row):n;
 }
 function queueNoteNotionMirror(n,action='upsert',error=''){
+  if(n.historyReadOnly)return null;
   const task={
     noteKey:n.id,
     action,
@@ -16714,20 +16720,21 @@ async function flushNotesNotionMirrorQueue({quiet=true,volatileFiles=null}={}){
     for(const task of queue){
       const n=notes.find(row=>row.id===task.noteKey)||task.note;
       if(!n){await completeReliableMirrorJob('notes_notion',task);continue;}
+      if(n.historyReadOnly)continue;
       try{
         if(task.action==='archive'){
           const notionId=n.actualNotionPageId||task.note?.actualNotionPageId||'';
-          if(notionId)await noteNotionAPI('PATCH','pages/'+notionId,{archived:true});
+          if(notionId)assertNotionPage(await noteNotionAPI('PATCH','pages/'+notionId,{archived:true},task.noteKey),'封存記事鏡像');
         }else{
           let notionId=n.actualNotionPageId||task.note?.actualNotionPageId||'';
           if(notionId){
-            assertNotionPage(await updateNotePage(notionId,noteNotionProperties(n)),'更新記事鏡像');
+            assertNotionPage(await updateNotePage(notionId,noteNotionProperties(n),task.noteKey),'更新記事鏡像');
           }else{
             const dbId=await ensureNotesDB(true);
             const created=await noteNotionAPI('POST','pages',{
               parent:{database_id:dbId},
               properties:noteNotionProperties(n,{includeCreated:true})
-            });
+            },task.noteKey);
             assertNotionPage(created,'建立記事鏡像');
             notionId=created.id;
             n.actualNotionPageId=notionId;
@@ -16742,14 +16749,14 @@ async function flushNotesNotionMirrorQueue({quiet=true,volatileFiles=null}={}){
               backendUrl:syncInfo.backendUrl||n.backendUrl
             });
             if(syncInfo.backendUrl){
-              await updateNotePage(notionId,noteNotionProperties(n));
+              await updateNotePage(notionId,noteNotionProperties(n),task.noteKey);
             }
           }
           const files=(volatileFiles||_notesNotionPendingFiles)[task.noteKey]||[];
           if(files.length){
             const context=_notesNotionPendingAttachmentContexts[task.noteKey]||{};
             const targetPageId=n.eventPageId||notionId;
-            const result=await uploadNoteAttachments(targetPageId,files,{...context,countPageId:notionId});
+            const result=await uploadNoteAttachments(targetPageId,files,{...context,countPageId:notionId,noteKey:task.noteKey});
             n.attachmentCount=Number(n.attachmentCount||0)+result.uploaded.length;
             if(result.uploaded.length)_notesNotionPendingFiles[task.noteKey]=files.filter((_,index)=>result.failed.some(f=>f.index===index));
             if(result.failed.length)throw new Error(result.failed.map(x=>`${x.name}: ${x.error}`).join('；'));
@@ -16790,7 +16797,7 @@ async function loadLiveNoteConversation(id){
   };
 }
 async function markNoteReadPrimary(id){
-  const n=notes.find(x=>x.id===id);if(!n||!noteNeedsRoleAck(n))return false;
+  const n=notes.find(x=>x.id===id);if(!n||!noteCanReply(n)||!noteNeedsRoleAck(n))return false;
   const role=loginRoleLabel();
   const pending=noteSplitList(n.pendingRoles||'');
   if(pending.length&&!pending.includes(role))return false;
@@ -16850,12 +16857,21 @@ async function markNoteRead(id){
     return false;
   }
 }
+async function loadNoteHistory(id,box){
+  try{
+    const data=await notesShadowRequest(`/api/notes/history?id=${encodeURIComponent(id)}`);
+    const events=(data.events||[]).map(e=>`<li><time datetime="${escapeHtml(e.created_at)}">${escapeHtml(e.created_at)}</time> ${escapeHtml(e.actor_role)}｜${escapeHtml(e.action)} ${escapeHtml(e.comment)}</li>`).join('');
+    const roles=(data.assignments||[]).map(a=>`<li>${escapeHtml(a.role_name)}｜${escapeHtml(a.status)}${a.seen_at?`　已讀 ${escapeHtml(a.seen_at)}`:''}${a.acknowledged_at?`　確認 ${escapeHtml(a.acknowledged_at)}`:''}</li>`).join('');
+    box.innerHTML=`${events?`<b>原始事件</b><ul>${events}</ul>`:''}${roles?`<b>原始角色紀錄</b><ul>${roles}</ul>`:''}${!events&&!roles?'這筆歷史記事沒有獨立的 ERP 事件或角色紀錄。':''}`;
+  }catch(e){box.textContent='歷史事件讀取失敗，請重新開啟記事。';}
+}
 async function openNoteDetail(id){
   const n=notes.find(x=>x.id===id);if(!n)return;
   const wasPending=noteNeedsRoleAck(n);
   const mi=document.getElementById('modalInner');
   mi.innerHTML=`<h3>📝 ${escapeHtml(n.title)}</h3>
     <div class="info-box info-tip">
+      ${n.historyReadOnly?`<strong>歷史唯讀</strong> · <a href="${escapeHtml(noteNotionPageUrl(n.id))}" target="_blank" rel="noopener">開啟原 Notion 頁</a><br>`:''}
       <b>${escapeHtml(n.date||'未排日期')} ${escapeHtml(n.time||'')}</b>
       ${n.priority?`　<span class="note-priority ${escapeHtml(n.priority)}">${escapeHtml(n.priority)}</span>`:''}
       ${n.remindDate?`<br>提醒 / 到期日：${escapeHtml(n.remindDate)}`:''}
@@ -16870,16 +16886,19 @@ async function openNoteDetail(id){
     ${(n.tags||[]).length?`<div class="note-tags" style="margin-bottom:12px">${n.tags.map(t=>`<span class="note-tag">${escapeHtml(t)}</span>`).join('')}</div>`:''}
     ${n.body?`<div class="note-body" style="font-size:.95rem;margin-bottom:12px">${escapeHtml(n.body)}</div>`:'<div class="note-body" style="margin-bottom:12px;color:var(--text3)">沒有內容</div>'}
     <div id="note_attachment_list" class="note-body" style="margin-bottom:12px;color:var(--text3)">附件載入中...</div>
+    ${n.historyReadOnly?'<div id="note_history_records" class="info-box info-tip">讀取原始事件…</div>':''}
     ${n.replies?`<div class="note-thread" id="note_thread_box">${formatNoteThread(n.replies,{},n.id)}</div>`:''}
     <div class="form-actions">
       <button class="btn btn-ghost" onclick="closeModal()">關閉</button>
-       ${n.customerCode&&canWriteNotes()?`<button class="btn btn-cyan" onclick="resyncNoteCustomer('${n.id}')">同步客戶頁</button>`:''}
+       ${n.customerCode&&noteCanReply(n)?`<button class="btn btn-cyan" onclick="resyncNoteCustomer('${n.id}')">同步客戶頁</button>`:''}
       ${noteCanReply(n)?`<button class="btn btn-cyan" onclick="openNoteReply('${n.id}','')">回覆</button>`:''}
       ${noteCanManage(n)&&n.status!=='完成'?`<button class="btn btn-green" onclick="completeNote('${n.id}')">完成</button>`:''}
       ${noteCanEdit(n)?`<button class="btn btn-yellow" onclick="openEditNote('${n.id}')">編輯</button>`:''}
     </div>`;
   openSharedModal();
-  if(n.actualNotionPageId)loadNoteAttachments(n.actualNotionPageId,n.files||[],n);
+  const attachmentPage=n.actualNotionPageId||(n.historyReadOnly?n.id:'');
+  if(n.historyReadOnly)loadNoteHistory(n.id,document.getElementById('note_history_records'));
+  if(attachmentPage)loadNoteAttachments(attachmentPage,n.files||[],n);
   else{
     const attachmentBox=document.getElementById('note_attachment_list');
     if(attachmentBox)attachmentBox.textContent='Notion 鏡像建立中；附件會在背景同步完成後顯示。';
@@ -16890,7 +16909,7 @@ async function openNoteDetail(id){
   }
 }
 async function resyncNoteCustomer(id){
-  const n=notes.find(x=>x.id===id);if(!n)return;
+  const n=notes.find(x=>x.id===id);if(!n||!noteCanReply(n))return;
   if(!n.customerCode){showToast('此記事沒有客戶編號','warn');return;}
   try{
     n.notionSyncStatus='pending';
@@ -17112,7 +17131,7 @@ async function ackNote(id){
   return submitNoteReply(id,'知道了');
 }
 function openNoteReply(id,preset=''){
-  const n=notes.find(x=>x.id===id);if(!n)return;
+  const n=notes.find(x=>x.id===id);if(!n||!noteCanReply(n))return;
   const opts=noteReplyOptions();
   const mi=document.getElementById('modalInner');
   mi.innerHTML=`<h3>💬 回覆記事</h3>
@@ -17135,7 +17154,7 @@ function openNoteReply(id,preset=''){
   openSharedModal();
 }
 async function submitNoteReplyPrimary(id,quickAction=''){
-  const n=notes.find(x=>x.id===id);if(!n)return;
+  const n=notes.find(x=>x.id===id);if(!n||!noteCanReply(n))return;
   const role=loginRoleLabel();
   const action=(quickAction||document.getElementById('note_reply_custom')?.value.trim()||document.getElementById('note_reply_action')?.value||'知道了').trim();
   const comment=(document.getElementById('note_reply_text')?.value||'').trim();
