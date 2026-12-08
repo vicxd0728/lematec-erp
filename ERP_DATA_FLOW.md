@@ -131,7 +131,7 @@ This section overrides older Supabase inventory notes below if they conflict.
   `erp_note_assignments`.
 - Read path: ERP -> Worker -> Supabase. Notion is only an explicit fallback when
   the primary read is unavailable.
-- Write path: ERP -> `POST /api/notes/write` -> Supabase transaction contract.
+- Write path: ERP -> `POST /api/notes/write` -> Supabase structured tables.
 - Mirror path: accepted Supabase mutation -> background Notion mirror. Mirror
   retries are recorded in browser storage and Supabase `erp_mirror_jobs`.
 - Notion delays do not block Note creation, reply, read, completion, or archive.
@@ -334,12 +334,11 @@ This section overrides older Supabase inventory notes below if they conflict.
 ## 記事同步可靠性
 
 1. 記事清單、行事曆與待辦優先讀取 Supabase；讀取失敗才切換 Notion。
-2. 記事內容、回覆與附件仍先寫 Notion，成功後立即寫入 Supabase 影子表。
-3. Supabase 寫入或刪除暫時失敗時，前端依記事 ID 保存去重佇列，不回放
-   Notion 寫入，也不重複建立記事。
-4. 佇列於網路恢復、App 回到前景及退避時間到期後自動補送；刪除動作會
-   取代同一記事尚未送出的更新動作。
-5. 後續完整同步成功時會清除相同記事的舊佇列，避免舊內容覆蓋新內容。
+2. 記事內容、回覆與確認先寫 Supabase。背景佇列更新 Notion 鏡像，附件仍由 Notion 保存。
+3. Notion 備援回填只補尚未出現的記事。Worker 同時核對 ERP 記事 ID 和已綁定的 Notion 頁面 ID，
+   包含已封存資料。相同 ID 的並行回填由唯一鍵去重。既有正文、回覆、指派與確認不會被回填覆寫。
+4. 回填依實際新增和略過筆數回報。健康對帳優先以鏡像頁 ID 連回原記事，已存在的額外列仍會列為差異。
+5. 單純部署回填防重不會處置歷史重複列。歷史清理應核對原記事與鏡像後獨立處理。
 6. 健康檢查顯示目前讀取來源、Supabase 筆數、最後同步、Notion 備援次數、
    待補同步數與重試失敗數；達五次失敗列為錯誤。
 

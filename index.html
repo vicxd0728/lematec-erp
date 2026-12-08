@@ -15719,20 +15719,22 @@ async function retryNotesShadowQueue({force=false,quiet=true}={}){
     for(const item of queue){
       if(!force&&item.nextAttemptAt&&Date.parse(item.nextAttemptAt)>Date.now()){keep.push(item);continue;}
       try{
+        let saved=1;
         if(item.action==='delete'){
           await notesShadowRequest('/api/notes/shadow/delete',{
             method:'POST',headers:{'Content-Type':'application/json'},
             body:JSON.stringify({notionPageId:item.notionPageId})
           });
         }else{
-          await notesShadowRequest('/api/notes/shadow/sync',{
+          const result=await notesShadowRequest('/api/notes/shadow/sync',{
             method:'POST',headers:{'Content-Type':'application/json'},
             body:JSON.stringify({items:[item.payload]})
           });
+          saved=Number(result.saved??1);
         }
         processed+=1;
         updateNotesShadowHealth({
-          lastSyncAt:new Date().toISOString(),lastSyncSaved:1,lastError:'',
+          lastSyncAt:new Date().toISOString(),lastSyncSaved:saved,lastError:'',
           consecutiveFailures:0
         });
       }catch(e){
@@ -15810,14 +15812,21 @@ async function loadAllNotesShadowRows(){
   return all;
 }
 function compareNotesShadow(sourceNotes,shadowRows){
-  const source=new Map((sourceNotes||[]).map(n=>[String(n.id||'').replace(/-/g,''),noteShadowPayload(n)]));
-  const shadow=new Map((shadowRows||[]).map(n=>[String(n.notion_page_id||'').replace(/-/g,''),n]));
-  const missing=[...source.keys()].filter(id=>!shadow.has(id));
-  const extra=[...shadow.keys()].filter(id=>!source.has(id));
+  const normalizeId=id=>String(id||'').replace(/-/g,'').toLowerCase();
+  const source=new Map((sourceNotes||[]).map(n=>[normalizeId(n.id),noteShadowPayload(n)]));
+  const shadow=new Map((shadowRows||[]).map(n=>[normalizeId(n.notion_page_id),n]));
+  const mirrorKeys=new Map();
+  shadow.forEach((row,key)=>{
+    const mirrorId=normalizeId(row.actual_notion_page_id);
+    if(mirrorId&&mirrorId!==key&&!mirrorKeys.has(mirrorId))mirrorKeys.set(mirrorId,key);
+  });
+  const missing=[],matched=new Set();
   const mismatch=[];
   source.forEach((n,id)=>{
-    const s=shadow.get(id);
-    if(!s)return;
+    const key=mirrorKeys.get(id)||id;
+    const s=shadow.get(key);
+    if(!s){missing.push(id);return;}
+    matched.add(key);
     const checks=[
       ['title',n.title,s.title],['status',n.status,s.status],['date',n.noteDate,s.note_date],
       ['pending',n.pendingRoles.join('、'),[].concat(s.pending_roles||[]).join('、')],
@@ -15827,6 +15836,7 @@ function compareNotesShadow(sourceNotes,shadowRows){
     ];
     checks.forEach(([field,a,b])=>{if(String(a||'')!==String(b||''))mismatch.push({id,field,notion:a,supabase:b});});
   });
+  const extra=[...shadow.keys()].filter(id=>!matched.has(id));
   return {
     checkedAt:new Date().toISOString(), notionCount:source.size, supabaseCount:shadow.size,
     missingCount:missing.length, extraCount:extra.length, mismatchCount:mismatch.length,
@@ -15851,7 +15861,7 @@ async function syncNotesShadow(sourceNotes,{audit=true}={}){
       }
       updateNotesShadowHealth({
         lastSyncAt:syncResult.synced_at||new Date().toISOString(),
-        lastSyncSaved:Number(syncResult.saved||snapshot.length),
+        lastSyncSaved:Number(syncResult.saved??snapshot.length),
         lastError:'',consecutiveFailures:0
       });
       clearNotesShadowRetries(snapshot.map(item=>item.notionPageId),'upsert');

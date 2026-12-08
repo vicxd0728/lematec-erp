@@ -3931,6 +3931,13 @@ function normalizeNotesShadowRow(item, organizationId) {
   };
 }
 
+function notesShadowBackfillKey(id) {
+  const compact = canonicalNotionId(id);
+  return /^[a-f0-9]{32}$/.test(compact)
+    ? compact.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5')
+    : id;
+}
+
 async function erpNotesShadowSync(request, env, cors) {
   try {
     if (!(await erpClientAuthorized(request))) return unauthorizedErpClient(cors);
@@ -3939,27 +3946,46 @@ async function erpNotesShadowSync(request, env, cors) {
     if (!items.length) return resp400(cors, 'Missing notes shadow items');
     if (items.length > 500) return resp400(cors, 'Notes shadow batch exceeds 500 rows');
     const {organization} = await getSupabaseInventoryContext(env);
-    const rows = [];
+    const candidates = new Map();
     for (const item of items) {
       const row = normalizeNotesShadowRow(item, organization.id);
-      row.payload_hash = await sha256Short(JSON.stringify(row.source_payload));
-      rows.push(row);
+      row.notion_page_id = notesShadowBackfillKey(row.notion_page_id);
+      if (!candidates.has(row.notion_page_id)) candidates.set(row.notion_page_id, row);
+    }
+    // A Notion page can be the mirror of a different ERP key. Include archived
+    // rows so neither a retired mirror nor an archived ERP note can be revived.
+    for (const keys of chunkRows([...candidates.keys()], 25)) {
+      const ids = [...new Set(keys.flatMap(key => /^[a-f0-9-]{36}$/.test(key)
+        ? [key, canonicalNotionId(key)] : [key]))];
+      const values = ids.map(id => JSON.stringify(id)).join(',');
+      const query = new URLSearchParams({
+        organization_id: `eq.${organization.id}`,
+        or: `(notion_page_id.in.(${values}),actual_notion_page_id.in.(${values}))`,
+        select: 'notion_page_id,actual_notion_page_id',
+        order: 'id.asc',
+      });
+      const known = await supabaseAll(env, `/rest/v1/erp_notes_shadow?${query}`);
+      for (const row of known) {
+        candidates.delete(notesShadowBackfillKey(row.notion_page_id));
+        candidates.delete(notesShadowBackfillKey(row.actual_notion_page_id));
+      }
     }
     let savedCount = 0;
-    for (const chunk of chunkRows(rows, 100)) {
+    for (const chunk of chunkRows([...candidates.values()], 100)) {
+      for (const row of chunk) {
+        row.payload_hash = await sha256Short(JSON.stringify(row.source_payload));
+      }
       const saved = await supabaseFetch(
         env,
         '/rest/v1/erp_notes_shadow?on_conflict=organization_id,notion_page_id&select=id,notion_page_id',
         {
           method: 'POST',
-          headers: {Prefer: 'resolution=merge-duplicates,return=representation'},
+          headers: {Prefer: 'resolution=ignore-duplicates,return=representation'},
           body: JSON.stringify(chunk),
         }
       );
-      savedCount += Array.isArray(saved) ? saved.length : 0;
-    }
-    if (savedCount !== rows.length) {
-      throw new Error(`Notes shadow count mismatch: expected ${rows.length}, saved ${savedCount}`);
+      if (!Array.isArray(saved)) throw new Error('Notes shadow insert response format invalid');
+      savedCount += saved.length;
     }
     return respOK(cors, {
       ok: true,
@@ -3967,6 +3993,7 @@ async function erpNotesShadowSync(request, env, cors) {
       target: 'supabase_shadow',
       received: items.length,
       saved: savedCount,
+      skipped: items.length - savedCount,
       synced_at: taipeiISOString(),
     });
   } catch (e) {

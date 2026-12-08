@@ -34,6 +34,9 @@ jobs:
       - name: Verify authorization behavior offline
         run: node --test tests/worker_auth_boundary.cjs tests/production_schedule_guard.cjs tests/ai_role.cjs tests/supply_chain_v1.cjs tests/inventory_period_report.cjs tests/inbound_cancel.cjs tests/corder_recovery.cjs tests/purchase_ledger.cjs tests/workstation.cjs
 
+      - name: Verify Notion notes backfill preserves original ERP records
+        run: node --test tests/notes_shadow_backfill.cjs
+
       - name: Verify assembly completion and stock safety
         run: node --test tests/assembly_complete.cjs tests/order_stock_identity.cjs tests/picking_status_commit_order.cjs tests/s_order_sales.cjs
 
