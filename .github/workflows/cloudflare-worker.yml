@@ -35,7 +35,7 @@ jobs:
         run: node --test tests/worker_auth_boundary.cjs tests/production_schedule_guard.cjs tests/ai_role.cjs tests/supply_chain_v1.cjs tests/inventory_period_report.cjs tests/inbound_cancel.cjs tests/corder_recovery.cjs tests/purchase_ledger.cjs tests/workstation.cjs
 
       - name: Verify Notion notes backfill preserves original ERP records
-        run: node --test tests/notes_shadow_backfill.cjs
+        run: node --test tests/notes_shadow_backfill.cjs tests/notes_history.cjs
 
       - name: Verify assembly completion and stock safety
         run: node --test tests/assembly_complete.cjs tests/order_stock_identity.cjs tests/picking_status_commit_order.cjs tests/s_order_sales.cjs
@@ -76,6 +76,7 @@ jobs:
           python tests/run_corder_ship_identity_postgres.py
           python tests/run_order_stock_identity_postgres.py
           python tests/run_purchase_ledger_postgres.py
+          python tests/run_protected_notes_postgres.py
 
       - name: Dry-run and apply additive conflict RPC before Worker deployment
         env:
@@ -122,6 +123,18 @@ jobs:
           SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
         run: python scripts/apply_purchase_ledger.py
 
+      - name: Install additive protected Note receipt transactions
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          import psycopg
+          with psycopg.connect(os.environ['SUPABASE_DB_URL'], connect_timeout=20) as db:
+              db.execute(Path('supabase/migrations/20261208_051_protected_note_receipts.sql').read_text(encoding='utf-8'))
+          PY
+
       - name: Ensure the order waiting-for-material status exists
         env:
           NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
@@ -134,6 +147,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: e933d3daf916cba77469f0b8a4202a8a
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           ERP_WORKSTATION_SOURCE_TOKEN: ${{ secrets.NOTION_TOKEN }}
+          ERP_NOTE_HISTORY_GROUPS: ${{ secrets.ERP_NOTE_HISTORY_GROUPS }}
         run: |
           if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
             echo "::error::Missing GitHub secret CLOUDFLARE_API_TOKEN"
@@ -168,6 +182,9 @@ jobs:
             exit 1
           fi
           printf "%s" "$ERP_WORKSTATION_SOURCE_TOKEN" | npx wrangler@latest secret put WORKSTATION_NOTION_TOKEN --config wrangler.green-wave.jsonc
+          if [ -n "$ERP_NOTE_HISTORY_GROUPS" ]; then
+            printf "%s" "$ERP_NOTE_HISTORY_GROUPS" | npx wrangler@latest secret put ERP_NOTE_HISTORY_GROUPS --config wrangler.green-wave.jsonc
+          fi
           npx wrangler@latest deploy --config wrangler.green-wave.jsonc
 
       - name: Verify production Worker Supabase health

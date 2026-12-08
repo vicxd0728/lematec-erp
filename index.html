@@ -15606,6 +15606,8 @@ function mapNotesShadowRow(row){
   return {
     id:row.notion_page_id||'',
     historyReadOnly:row.history_read_only===true,
+    historyProtected:row.history_protected===true,
+    noteRevision:row.updated_at||'',
     actualNotionPageId:row.actual_notion_page_id||'',
     url:row.backend_url||'',
     title:row.title||'未命名記事',
@@ -15797,7 +15799,11 @@ async function notesShadowRequest(path,options={}){
   const headers=erpWorkerHeaders(options.headers||{});
   const res=await fetch(`${PROXY}${path}`,{...options,headers});
   const payload=await res.json().catch(()=>({}));
-  if(!res.ok||payload?.error)throw new Error(payload?.error||`記事影子資料 HTTP ${res.status}`);
+  if(!res.ok||payload?.error){
+    const error=new Error(payload?.error||`記事影子資料 HTTP ${res.status}`);
+    error.noteOperationDefinitive=payload?.definitive===true&&payload?.code!=='operation_conflict';
+    throw error;
+  }
   return payload;
 }
 async function loadAllNotesShadowRows(){
@@ -15828,6 +15834,11 @@ function compareNotesShadow(sourceNotes,shadowRows){
     const s=shadow.get(key);
     if(!s){missing.push(id);return;}
     matched.add(key);
+    // A reviewed history page is retained beside the active ERP record.
+    if(s.history_protected){
+      if(shadow.get(id)?.history_read_only)matched.add(id);
+      return;
+    }
     const checks=[
       ['title',n.title,s.title],['status',n.status,s.status],['date',n.noteDate,s.note_date],
       ['pending',n.pendingRoles.join('、'),[].concat(s.pending_roles||[]).join('、')],
@@ -16197,7 +16208,7 @@ function notePendingLabel(n){
   return n.lastReplyAt&&n.lastReplyBy&&n.lastReplyBy!==loginRoleLabel()?'有更新':'待確認';
 }
 function noteNeedsRoleAck(n){
-  if(noteIsReadOnly(n)||noteIsDone(n)) return false;
+  if(noteIsReadOnly(n)||noteIsDone(n)||(n.historyProtected&&pendingProtectedNoteKey(n.id))) return false;
   const role=loginRoleLabel();
   const pending=notePendingRoles(n);
   if(pending.length) return pending.includes(role);
@@ -16422,7 +16433,8 @@ function renderNoteList(list,showDate=false){
       ${noteNeedsRoleAck(n)?`<button class="btn btn-green btn-sm" onclick="submitNoteReply('${n.id}','知道了')">知道了</button><button class="btn btn-blue btn-sm" onclick="submitNoteReply('${n.id}','接受處理')">接受</button><button class="btn btn-red btn-sm" onclick="openNoteReply('${n.id}','拒絕/退回')">拒絕</button>`:''}
       ${noteCanReply(n)?`<button class="btn btn-cyan btn-sm" onclick="openNoteReply('${n.id}','')">回覆</button>`:''}
       ${noteCanManage(n)&&n.status!=='完成'?`<button class="btn btn-green btn-sm" onclick="completeNote('${n.id}')">完成</button>`:''}
-      ${noteCanEdit(n)?`<button class="btn btn-yellow btn-sm" onclick="openEditNote('${n.id}')">編輯</button><button class="btn btn-red btn-sm" onclick="deleteNote('${n.id}')">刪除</button>`:''}
+      ${noteCanEdit(n)?`<button class="btn btn-yellow btn-sm" onclick="openEditNote('${n.id}')">編輯</button>`:''}
+      ${noteCanEdit(n)&&!n.historyProtected?`<button class="btn btn-red btn-sm" onclick="deleteNote('${n.id}')">刪除</button>`:''}
     </div>
   </div>`;}).join('')}</div>`;
 }
@@ -16681,17 +16693,76 @@ function noteNotionProperties(n,{includeCreated=false}={}){
   }
   return props;
 }
+function protectedNoteStorageKey(id){
+  return `erp:protected-note-operation:${id}`;
+}
+function pendingProtectedNoteKey(id){
+  return localStorage.getItem(protectedNoteStorageKey(id))||'';
+}
+async function readProtectedNoteReceipt(n,operationKey){
+  const params=new URLSearchParams({note_key:n.id,operation_key:operationKey});
+  const result=await notesShadowRequest(`/api/notes/operation-receipt?${params}`);
+  if(result.status!=='recorded'||result.operation_key!==operationKey||!result.row)return null;
+  const saved=mapNotesShadowRow(result.row);
+  Object.assign(n,saved);
+  const existing=notes.find(note=>note.id===n.id);
+  if(existing&&existing!==n)Object.assign(existing,saved);
+  if(pendingProtectedNoteKey(n.id)===operationKey)localStorage.removeItem(protectedNoteStorageKey(n.id));
+  return saved;
+}
+async function checkProtectedNoteReceipt(id){
+  const note=notes.find(row=>row.id===id);
+  const key=note&&pendingProtectedNoteKey(id);
+  if(!key)return;
+  let saved;
+  try{saved=await readProtectedNoteReceipt(note,key);}
+  catch(_){showToast('回執暫時無法讀取，操作仍待核對。','warn');return;}
+  if(!saved){showToast('尚無正式回執，操作保留待核對。','warn');return;}
+  closeModal();
+  if(CURRENT_TAB==='notes')renderTab('notes');
+  showToast('上次操作已核對並儲存。','ok');
+}
+async function writeProtectedNote(n,request){
+  const pending=pendingProtectedNoteKey(n.id);
+  if(pending){
+    const found=await readProtectedNoteReceipt(n,pending).catch(()=>null);
+    throw new Error(found?'已查到上次送出成功。這次沒有另送，請核對原記事。':'上次操作仍待核對，請在記事詳情查詢回執。');
+  }
+  const operationKey=crypto.randomUUID();
+  localStorage.setItem(protectedNoteStorageKey(n.id),operationKey);
+  try{
+    const data=await notesShadowRequest('/api/notes/write',{
+      method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({...request,operation_key:operationKey,expected_revision:n.noteRevision})
+    });
+    if(data.status!=='recorded'||data.operation_key!==operationKey||!data.row)throw new Error('缺少正式回執');
+    const saved=mapNotesShadowRow(data.row);
+    Object.assign(n,saved);
+    if(pendingProtectedNoteKey(n.id)===operationKey)localStorage.removeItem(protectedNoteStorageKey(n.id));
+    return saved;
+  }catch(error){
+    if(error.noteOperationDefinitive){
+      if(pendingProtectedNoteKey(n.id)===operationKey)localStorage.removeItem(protectedNoteStorageKey(n.id));
+      throw error;
+    }
+    const found=await readProtectedNoteReceipt(n,operationKey).catch(()=>null);
+    if(found)return found;
+    throw new Error('操作結果待核對。系統保留本次識別，請在記事詳情查詢回執。');
+  }
+}
 async function writeNotePrimary(n,{operation='upsert',event=null,notionSyncStatus='pending'}={}){
   const payload=noteShadowPayload({...n,notionSyncStatus});
+  const request={operation,noteKey:n.id,item:payload,event,notion_sync_status:notionSyncStatus};
+  if(n.historyProtected)return writeProtectedNote(n,request);
   const data=await notesShadowRequest('/api/notes/write',{
     method:'POST',
     headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({operation,noteKey:n.id,item:payload,event,notion_sync_status:notionSyncStatus})
+    body:JSON.stringify(request)
   });
   return data?.row?mapNotesShadowRow(data.row):n;
 }
 function queueNoteNotionMirror(n,action='upsert',error=''){
-  if(n.historyReadOnly)return null;
+  if(n.historyReadOnly||n.historyProtected)return null;
   const task={
     noteKey:n.id,
     action,
@@ -16720,7 +16791,7 @@ async function flushNotesNotionMirrorQueue({quiet=true,volatileFiles=null}={}){
     for(const task of queue){
       const n=notes.find(row=>row.id===task.noteKey)||task.note;
       if(!n){await completeReliableMirrorJob('notes_notion',task);continue;}
-      if(n.historyReadOnly)continue;
+      if(n.historyReadOnly||n.historyProtected)continue;
       try{
         if(task.action==='archive'){
           const notionId=n.actualNotionPageId||task.note?.actualNotionPageId||'';
@@ -16818,7 +16889,7 @@ async function markNoteReadPrimary(id){
     return true;
   }catch(e){
     console.warn('mark note read primary failed:',e);
-    showToast('⚠ 已讀狀態未寫入，請稍後重試','warn');
+    showToast(n.historyProtected?e.message:'⚠ 已讀狀態未寫入，請稍後重試','warn');
     return false;
   }
 }
@@ -16872,6 +16943,7 @@ async function openNoteDetail(id){
   mi.innerHTML=`<h3>📝 ${escapeHtml(n.title)}</h3>
     <div class="info-box info-tip">
       ${n.historyReadOnly?`<strong>歷史唯讀</strong> · <a href="${escapeHtml(noteNotionPageUrl(n.id))}" target="_blank" rel="noopener">開啟原 Notion 頁</a><br>`:''}
+      ${n.historyProtected?`<strong>最新進度在 ERP</strong> · <a href="${escapeHtml(noteNotionPageUrl(n.actualNotionPageId))}" target="_blank" rel="noopener">開啟保留的 Notion 原頁</a><br>`:''}
       <b>${escapeHtml(n.date||'未排日期')} ${escapeHtml(n.time||'')}</b>
       ${n.priority?`　<span class="note-priority ${escapeHtml(n.priority)}">${escapeHtml(n.priority)}</span>`:''}
       ${n.remindDate?`<br>提醒 / 到期日：${escapeHtml(n.remindDate)}`:''}
@@ -16890,7 +16962,8 @@ async function openNoteDetail(id){
     ${n.replies?`<div class="note-thread" id="note_thread_box">${formatNoteThread(n.replies,{},n.id)}</div>`:''}
     <div class="form-actions">
       <button class="btn btn-ghost" onclick="closeModal()">關閉</button>
-       ${n.customerCode&&noteCanReply(n)?`<button class="btn btn-cyan" onclick="resyncNoteCustomer('${n.id}')">同步客戶頁</button>`:''}
+      ${n.historyProtected&&pendingProtectedNoteKey(n.id)?`<button class="btn btn-cyan" onclick="checkProtectedNoteReceipt('${n.id}')">查詢上次送出</button>`:''}
+       ${n.customerCode&&!n.historyProtected&&noteCanReply(n)?`<button class="btn btn-cyan" onclick="resyncNoteCustomer('${n.id}')">同步客戶頁</button>`:''}
       ${noteCanReply(n)?`<button class="btn btn-cyan" onclick="openNoteReply('${n.id}','')">回覆</button>`:''}
       ${noteCanManage(n)&&n.status!=='完成'?`<button class="btn btn-green" onclick="completeNote('${n.id}')">完成</button>`:''}
       ${noteCanEdit(n)?`<button class="btn btn-yellow" onclick="openEditNote('${n.id}')">編輯</button>`:''}
@@ -16909,7 +16982,7 @@ async function openNoteDetail(id){
   }
 }
 async function resyncNoteCustomer(id){
-  const n=notes.find(x=>x.id===id);if(!n||!noteCanReply(n))return;
+  const n=notes.find(x=>x.id===id);if(!n||n.historyProtected||!noteCanReply(n))return;
   if(!n.customerCode){showToast('此記事沒有客戶編號','warn');return;}
   try{
     n.notionSyncStatus='pending';
@@ -16953,6 +17026,9 @@ async function submitNotePrimary(id=''){
   const uploadableFiles=noteFiles.filter(file=>(file.size||0)>0&&(file.size||0)<=NOTE_MAX_ATTACHMENT_BYTES);
   const oversizedFiles=noteFiles.filter(file=>(file.size||0)>NOTE_MAX_ATTACHMENT_BYTES);
   const old=id?notes.find(row=>row.id===id):null;
+  if(old?.historyProtected&&noteFiles.length){
+    showToast('這張記事的 Notion 原頁已保留。請移除新附件後儲存 ERP 內容。','warn');return;
+  }
   const noteKey=id||crypto.randomUUID();
   const targetChanged=!!old&&JSON.stringify([...(old.targetRoles||[])].sort())!==JSON.stringify([...targetRoles].sort());
   let pendingRoles=old?.pendingRoles||'';
@@ -16996,13 +17072,13 @@ async function submitNotePrimary(id=''){
       }
       showToast(`✅ 記事與 ${uploadableFiles.length} 個附件已同步到 Notion`,'ok');
     }else{
-      showToast(`✅ 記事已${old?'更新':'建立'}；Notion 將於背景同步`,'ok');
+      showToast(n.historyProtected?'✅ ERP 原記事已更新':`✅ 記事已${old?'更新':'建立'}；Notion 將於背景同步`,'ok');
     }
     closeModal();
     renderTab('notes');
     if(oversizedFiles.length)showToast(`⚠ ${oversizedFiles.length} 個超過 20MB 的檔案請從 Notion 事件頁補上傳`,'warn',9000);
   }catch(e){
-    showToast(primarySaved?'⚠ 記事已寫入，附件或 Notion 同步尚未完成：'+e.message:'❌ Supabase 未寫入，記事未建立：'+e.message,primarySaved?'warn':'err',9000);
+    showToast(n.historyProtected?e.message:primarySaved?'⚠ 記事已寫入，附件或 Notion 同步尚未完成：'+e.message:'❌ Supabase 未寫入，記事未建立：'+e.message,primarySaved?'warn':'err',9000);
   }
 }
 async function retryPendingNoteAttachments(noteKey,expectedCount){
@@ -17159,6 +17235,9 @@ async function submitNoteReplyPrimary(id,quickAction=''){
   const action=(quickAction||document.getElementById('note_reply_custom')?.value.trim()||document.getElementById('note_reply_action')?.value||'知道了').trim();
   const comment=(document.getElementById('note_reply_text')?.value||'').trim();
   const replyFiles=quickAction?[]:[...(document.getElementById('note_reply_files')?.files||[])];
+  if(n.historyProtected&&replyFiles.length){
+    showToast('這張記事的 Notion 原頁已保留。請移除新附件後送出回覆。','warn');return;
+  }
   if(replyFiles.length>NOTE_MAX_ATTACHMENTS){showToast(`附件一次最多 ${NOTE_MAX_ATTACHMENTS} 個`,'warn');return;}
   const uploadableFiles=replyFiles.filter(file=>(file.size||0)>0&&(file.size||0)<=NOTE_MAX_ATTACHMENT_BYTES);
   const oversizedFiles=replyFiles.filter(file=>(file.size||0)>NOTE_MAX_ATTACHMENT_BYTES);
@@ -17190,7 +17269,7 @@ async function submitNoteReplyPrimary(id,quickAction=''){
     queueNoteNotionMirror(n,'upsert');
     closeModal();
     logUserAction('回覆記事',n.title,`${action}${comment?' / '+comment:''}`,ROLE);
-    showToast(uploadableFiles.length?'✅ 回覆已送出；附件將於背景同步':'✅ 回覆已送出；Notion 將於背景同步','ok');
+    showToast(n.historyProtected?'✅ ERP 回覆已儲存':uploadableFiles.length?'✅ 回覆已送出；附件將於背景同步':'✅ 回覆已送出；Notion 將於背景同步','ok');
     if(uploadableFiles.length){
       setTimeout(()=>flushNotesNotionMirrorQueue({quiet:true}).then(result=>{
         if(!result.pending)showToast(`✅ ${uploadableFiles.length} 個回覆附件已同步`,'ok');
@@ -17200,7 +17279,7 @@ async function submitNoteReplyPrimary(id,quickAction=''){
     if(emptyFiles.length)showToast(`⚠ ${emptyFiles.length} 個空檔案未上傳`,'warn',7000);
     if(CURRENT_TAB==='notes')renderTab('notes');
   }catch(e){
-    showToast('❌ Supabase 未寫入，回覆未送出：'+e.message,'err',9000);
+    showToast(n.historyProtected?e.message:'❌ Supabase 未寫入，回覆未送出：'+e.message,'err',9000);
   }
 }
 function openNoteReplyEdit(id,lineIndex){
@@ -17337,10 +17416,10 @@ async function completeNote(id){
     await writeNotePrimary(primaryNote,{event:{actorRole:primaryRole,action:'完成',comment:'已標記完成',createdAt:primaryNow}});
     queueNoteNotionMirror(primaryNote,'upsert');
     logUserAction('完成記事',primaryNote.title,'已完成',ROLE);
-    showToast('✅ 記事已完成；Notion 將於背景同步','ok');
+    showToast(primaryNote.historyProtected?'✅ ERP 記事已完成':'✅ 記事已完成；Notion 將於背景同步','ok');
     if(CURRENT_TAB==='notes')renderTab('notes');
   }catch(e){
-    showToast('❌ Supabase 未寫入，完成狀態未變更：'+e.message,'err',9000);
+    showToast(primaryNote.historyProtected?e.message:'❌ Supabase 未寫入，完成狀態未變更：'+e.message,'err',9000);
   }
   return;
   const n=notes.find(x=>x.id===id);if(!n)return;
