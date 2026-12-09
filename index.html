@@ -6884,30 +6884,22 @@ function openModal(type,data){
       <div style="flex:1"><label style="font-size:0.625rem;color:var(--text2);display:block;margin-bottom:4px">姓名</label><input class="inp" id="lv_name" placeholder="申請人姓名"></div>
       <div style="flex:1"><label style="font-size:0.625rem;color:var(--text2);display:block;margin-bottom:4px">職稱</label><input class="inp" id="lv_title" placeholder="職稱"></div>
     </div>
-    <div style="display:flex;gap:8px;margin-bottom:10px">
-      <div style="flex:1"><label style="font-size:0.625rem;color:var(--text2);display:block;margin-bottom:4px">假別</label>
+    <div style="margin-bottom:10px">
+      <div><label class="field-label" for="lv_type">假別</label>
         <select class="inp" id="lv_type">
           ${renderLeaveTypeOptions()}
         </select>
       </div>
-      <div style="flex:1"><label style="font-size:0.625rem;color:var(--text2);display:block;margin-bottom:4px">請假天數</label><input class="inp" type="number" id="lv_days" value="1" min="0.125" step="0.125" oninput="syncLeaveHoursFromDays('lv')"><div style="font-size:0.625rem;color:var(--text3);margin-top:4px">日期改變會自動估算，可手動調整</div></div>
-      <div style="flex:1"><label style="font-size:0.625rem;color:var(--text2);display:block;margin-bottom:4px">請假時數</label><input class="inp" type="number" id="lv_hours" value="8" min="0.5" step="0.5" oninput="syncLeaveDaysFromHours('lv')"><div style="font-size:0.625rem;color:var(--text3);margin-top:4px">例：2、4 小時；1天=8小時</div></div>
     </div>
-    <div style="display:flex;gap:8px;margin-bottom:10px">
-      <div style="flex:1"><label style="font-size:0.625rem;color:var(--text2);display:block;margin-bottom:4px">開始日期</label><input class="inp" type="date" id="lv_from" onchange="updateLeaveDays()"></div>
-      <div style="flex:1"><label style="font-size:0.625rem;color:var(--text2);display:block;margin-bottom:4px">結束日期</label><input class="inp" type="date" id="lv_to" onchange="updateLeaveDays()"></div>
-    </div>
+    ${renderLeavePeriodFields('lv',{dateFrom:todayStr(),days:1,hours:8})}
     <div style="margin-bottom:10px"><label style="font-size:0.625rem;color:var(--text2);display:block;margin-bottom:4px">職務代理人</label><input class="inp" id="lv_proxy" placeholder="代理人姓名"></div>
     <div style="margin-bottom:12px"><label style="font-size:0.625rem;color:var(--text2);display:block;margin-bottom:4px">請假原因</label><textarea class="inp" id="lv_reason" rows="2" placeholder="請假原因"></textarea></div>
     <div class="form-actions">
       <button class="btn btn-ghost" onclick="closeModal()">取消</button>
       <button class="btn btn-blue" onclick="submitLeave()">📨 送出申請</button>
     </div>`;
-    const today=todayStr();
     openModal();
-    document.getElementById('lv_from').value=today;
-    document.getElementById('lv_to').value=today;
-    updateLeaveDays();
+    syncLeavePeriodFields('lv');
     return;
   }
 
@@ -8738,8 +8730,7 @@ async function loadLeavesOnly(){
     id:p.id,
     name:getTitle(p.properties,'申請人姓名'),
     title:getRichText(p.properties,'職稱'),
-    dateFrom:p.properties?.['請假日期起']?.date?.start||'',
-    dateTo:p.properties?.['請假日期迄']?.date?.start||'',
+    ...mapLeavePeriodDates(p.properties),
     days:p.properties?.['請假天數']?.number||0,
     hours:p.properties?.['請假時數']?.number??((p.properties?.['請假天數']?.number||0)*8),
     type:p.properties?.['假別']?.select?.name||'',
@@ -21157,9 +21148,121 @@ function normalizeLeaveStatus(status){
 
 function leaveHoursFromDays(days){return Math.round((Number(days)||0)*8*100)/100;}
 function leaveDaysFromHours(hours){return Math.round(((Number(hours)||0)/8)*1000)/1000;}
+function leaveClockMinutes(value){
+  if(!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value||''))return null;
+  const [hour,minute]=value.split(':').map(Number);
+  return hour*60+minute;
+}
+function leaveClockRange(start,end){
+  const from=leaveClockMinutes(start),to=leaveClockMinutes(end);
+  if(from===null||to===null)return {error:'請選擇開始與結束時間。'};
+  if(to<=from)return {error:'結束時間須晚於開始時間。時段請假限同一天。'};
+  const lunch=Math.max(0,Math.min(to,13*60)-Math.max(from,12*60));
+  const minutes=to-from-lunch;
+  return minutes?{minutes,lunch}:{error:'選取的時間都在午休內，請調整請假時段。'};
+}
+function leaveMinuteLabel(minutes){
+  const hours=Math.floor(minutes/60),rest=minutes%60;
+  return [hours&&`${hours} 小時`,rest&&`${rest} 分鐘`].filter(Boolean).join(' ')||'0 分鐘';
+}
+function splitLeaveDate(value=''){
+  if(!/^\d{4}-\d{2}-\d{2}T/.test(value))return {date:value,time:''};
+  const taipei=/[zZ]$|[+-]\d{2}:?\d{2}$/.test(value)?value:value+'+08:00';
+  const stamp=Date.parse(taipei);
+  if(!Number.isFinite(stamp))return {date:value.slice(0,10),time:''};
+  const local=new Date(stamp+8*3600000).toISOString();
+  return {date:local.slice(0,10),time:local.slice(11,16)};
+}
+function mapLeavePeriodDates(properties){
+  const from=splitLeaveDate(properties?.['請假日期起']?.date?.start||'');
+  const to=splitLeaveDate(properties?.['請假日期迄']?.date?.start||'');
+  return {dateFrom:from.date,dateTo:to.date,timeFrom:from.time,timeTo:to.time};
+}
+function leaveHasSameDayTime(l){
+  return Boolean(l.dateFrom&&l.dateFrom===(l.dateTo||l.dateFrom)&&l.timeFrom&&l.timeTo);
+}
+function leavePeriodDateProperties(period){
+  const stamp=(date,time)=>time?`${date}T${time}:00+08:00`:date;
+  return {
+    '請假日期起':{date:{start:stamp(period.dateFrom,period.timeFrom)}},
+    '請假日期迄':{date:{start:stamp(period.dateTo,period.timeTo)}},
+    '請假天數':{number:period.days},
+    '請假時數':{number:period.hours},
+  };
+}
+function leavePeriodField(prefix,field){return document.getElementById(prefix+'_'+field);}
+function renderLeavePeriodFields(prefix,l){
+  const timed=leaveHasSameDayTime(l),mode=timed?'time':'date';
+  const from=l.dateFrom||'';
+  return `<section aria-label="請假期間" style="margin:10px 0">
+    <label class="field-label" for="${prefix}_mode">請假方式</label>
+    <select class="inp" id="${prefix}_mode" onchange="syncLeavePeriodFields('${prefix}',true)">
+      <option value="date" ${mode==='date'?'selected':''}>按日期／手填時數</option>
+      <option value="time" ${timed?'selected':''}>同日時段</option>
+    </select>
+    <div class="form-row" style="margin-top:10px">
+      <div><label class="field-label" for="${prefix}_from">開始日期</label><input class="inp" type="date" id="${prefix}_from" value="${escapeHtml(from)}" onchange="syncLeavePeriodFields('${prefix}',true)"></div>
+      <div id="${prefix}_date_end" ${timed?'hidden':''}><label class="field-label" for="${prefix}_to">結束日期</label><input class="inp" type="date" id="${prefix}_to" value="${escapeHtml(l.dateTo||from)}" onchange="syncLeavePeriodFields('${prefix}',true)"></div>
+    </div>
+    <div id="${prefix}_date_fields" ${timed?'hidden':''} style="margin-top:10px">
+      <div class="form-row">
+        <div><label class="field-label" for="${prefix}_days">請假天數</label><input class="inp" type="number" id="${prefix}_days" value="${Number(l.days)||1}" min="0.125" step="0.125" oninput="syncLeaveHoursFromDays('${prefix}')"></div>
+        <div><label class="field-label" for="${prefix}_hours">請假時數</label><input class="inp" type="number" id="${prefix}_hours" value="${Number(l.hours??leaveHoursFromDays(l.days||1))||8}" min="0.5" step="0.5" oninput="syncLeaveDaysFromHours('${prefix}')"></div>
+      </div>
+      <div class="hint" style="margin-top:5px">1 天 = 8 小時，可手動調整</div>
+    </div>
+    <div id="${prefix}_time_fields" ${timed?'':'hidden'} style="margin-top:10px">
+      <div class="form-row">
+        <div><label class="field-label" for="${prefix}_time_from">開始時間</label><input class="inp" type="time" id="${prefix}_time_from" value="${escapeHtml(timed?l.timeFrom:'')}" oninput="syncLeavePeriodFields('${prefix}')"></div>
+        <div><label class="field-label" for="${prefix}_time_to">結束時間</label><input class="inp" type="time" id="${prefix}_time_to" value="${escapeHtml(timed?l.timeTo:'')}" oninput="syncLeavePeriodFields('${prefix}')"></div>
+      </div>
+      <div class="hint" style="margin-top:5px">午休 12:00～13:00 不計入</div>
+      <div class="info-box info-tip" id="${prefix}_time_preview" role="status" style="margin:6px 0 0"></div>
+    </div>
+  </section>`;
+}
+function syncLeavePeriodFields(prefix,estimateDates=false){
+  const value=key=>leavePeriodField(prefix,key).value;
+  const timed=value('mode')==='time';
+  leavePeriodField(prefix,'date_end').hidden=timed;
+  leavePeriodField(prefix,'date_fields').hidden=timed;
+  leavePeriodField(prefix,'time_fields').hidden=!timed;
+  if(timed){
+    const range=leaveClockRange(value('time_from'),value('time_to'));
+    leavePeriodField(prefix,'time_preview').textContent=range.error||
+      `實際請假 ${leaveMinuteLabel(range.minutes)}${range.lunch?`，已扣除午休 ${leaveMinuteLabel(range.lunch)}`:''}`;
+  }else if(estimateDates){
+    leavePeriodField(prefix,'days').value=calcLeaveDays(value('from'),value('to'));
+    syncLeaveHoursFromDays(prefix);
+  }
+}
+function readLeavePeriod(prefix,old=null){
+  const value=key=>leavePeriodField(prefix,key).value;
+  const dateFrom=value('from'),timed=value('mode')==='time';
+  if(!dateFrom)return {error:'請選擇開始日期。'};
+  if(timed){
+    const timeFrom=value('time_from'),timeTo=value('time_to');
+    const range=leaveClockRange(timeFrom,timeTo);
+    if(range.error)return range;
+    return {dateFrom,dateTo:dateFrom,timeFrom,timeTo,days:range.minutes/480,hours:range.minutes/60};
+  }
+  const dateTo=value('to')||dateFrom;
+  const days=Number(value('days')),hours=Number(value('hours'));
+  if(dateTo<dateFrom)return {error:'結束日期不能早於開始日期。'};
+  if(!Number.isFinite(days)||days<=0||!Number.isFinite(hours)||hours<=0)return {error:'請假天數與時數都必須大於 0。'};
+  // Preserve explicit times on existing cross-day records when editing other fields.
+  const legacy=old&&!leaveHasSameDayTime(old);
+  return {dateFrom,dateTo,days,hours,
+    timeFrom:legacy&&old.dateFrom===dateFrom?old.timeFrom||'':'',
+    timeTo:legacy&&(old.dateTo||old.dateFrom)===dateTo?old.timeTo||'':''};
+}
+function leaveEndpointLabel(date,time){
+  return [date,time].filter(Boolean).join(' ');
+}
 function leaveDurationLabel(l){
   const days=Number(l?.days)||0;
   const hours=Number(l?.hours??leaveHoursFromDays(days))||0;
+  if(l?.timeFrom&&l?.timeTo&&hours>0)return leaveMinuteLabel(Math.round(hours*60));
   if(hours&&hours<8) return `${hours} 小時`;
   if(hours&&Math.abs(hours-leaveHoursFromDays(days))>.01) return `${days} 天 / ${hours} 小時`;
   return `${days} 天${hours?`（${hours} 小時）`:''}`;
@@ -21206,7 +21309,7 @@ function buildLeavePrintDocument(input,printedAt=new Date().toISOString()){
     <table aria-label="請假內容"><tbody>
     <tr><th>申請人</th><td>${text(l.name)}</td><th>職稱</th><td>${text(l.title)}</td></tr>
     <tr><th>假別</th><td>${text(l.type)}</td><th>代理人</th><td>${text(l.proxy)}</td></tr>
-    <tr><th>日期起</th><td>${text(l.dateFrom)}</td><th>日期迄</th><td>${text(l.dateTo||l.dateFrom)}</td></tr>
+    <tr><th>${l.timeFrom?'開始日期／時間':'日期起'}</th><td>${text(leaveEndpointLabel(l.dateFrom,l.timeFrom))}</td><th>${l.timeTo?'結束日期／時間':'日期迄'}</th><td>${text(leaveEndpointLabel(l.dateTo||l.dateFrom,l.timeTo))}</td></tr>
     <tr><th>天數／時數</th><td colspan="3">${text(leaveDurationLabel(l))}</td></tr>
     <tr><th>請假事由${i?'（續）':''}</th><td colspan="3"><div class="reason">${escapeHtml(reason||'—')}</div></td></tr>
     <tr><th>線上審核</th><td colspan="3">${text(status)}　審核人：${text(l.reviewer)}<br>審核時間：${text(leavePrintDateTime(l.reviewDate))}</td></tr>
@@ -21370,7 +21473,7 @@ function renderLeave(){
           <div style="font-size:11px;color:var(--text3);margin-top:4px">${leaveDurationLabel(l)}</div>
         </div>
         <div style="text-align:center;min-width:90px">
-          <div style="font-size:13px;font-weight:600;font-family:monospace;color:var(--text)">${l.dateFrom||'—'}</div>
+          <div style="font-size:13px;font-weight:600;font-family:monospace;color:var(--text)">${escapeHtml(leaveEndpointLabel(l.dateFrom,l.timeFrom)||'—')}${l.timeTo?` ～ ${escapeHtml(l.dateTo===l.dateFrom?l.timeTo:leaveEndpointLabel(l.dateTo,l.timeTo))}`:''}</div>
           <div style="font-size:10px;color:var(--text3)">起始日</div>
         </div>
         ${l.proxy?`<div style="text-align:center;min-width:80px">
@@ -21404,7 +21507,7 @@ function renderLeave(){
             <div style="font-size:10px;color:var(--text3)">${l.title||''}</div>
           </td>
           <td>${pill(l.type)}</td>
-          <td style="font-family:monospace;font-size:11px">${l.dateFrom||'—'}</td>
+          <td style="font-family:monospace;font-size:11px">${escapeHtml(leaveEndpointLabel(l.dateFrom,l.timeFrom)||'—')}${l.timeTo?`<br>～ ${escapeHtml(l.dateTo===l.dateFrom?l.timeTo:leaveEndpointLabel(l.dateTo,l.timeTo))}`:''}</td>
           <td style="font-family:monospace;font-weight:600">${leaveDurationLabel(l)}</td>
           <td style="font-family:monospace;font-size:11px;color:var(--text2)">${fmtDateTime(l.applyDate)}</td>
           <td style="font-family:monospace;font-size:11px;color:var(--text2)">${fmtDateTime(l.reviewDate)}</td>
@@ -23336,15 +23439,6 @@ function calcLeaveDays(from,to){
   return Math.max(0.5,Math.floor((end-start)/86400000)+1);
 }
 
-function updateLeaveDays(){
-  const from=document.getElementById('lv_from')?.value||'';
-  const to=document.getElementById('lv_to')?.value||from;
-  const days=calcLeaveDays(from,to);
-  const el=document.getElementById('lv_days');
-  if(el) el.value=days;
-  syncLeaveHoursFromDays('lv');
-}
-
 async function ensureLeaveEmployeeRecord(name,title='',proxy=''){
   const year=String(new Date().getFullYear());
   const exists=getLeaveEmployeeOptions().find(e=>String(e.name||'').trim()===name&&String(e.year||year)===year);
@@ -23395,15 +23489,6 @@ function getLeaveStatusOptions(cur='待審核'){
   return opts;
 }
 
-function updateEditLeaveDays(){
-  const from=document.getElementById('elv_from')?.value||'';
-  const to=document.getElementById('elv_to')?.value||from;
-  const days=calcLeaveDays(from,to);
-  const el=document.getElementById('elv_days');
-  if(el) el.value=days;
-  syncLeaveHoursFromDays('elv');
-}
-
 function selectEditLeaveEmployee(id){
   const emp=getLeaveEmployeeOptions().find(e=>e.id===id);
   if(!emp) return;
@@ -23445,14 +23530,7 @@ function openEditLeave(id){
       <div><label class="field-label">假別</label><select class="inp" id="elv_type">${renderLeaveTypeOptions(l.type)}</select></div>
       <div><label class="field-label">狀態</label><select class="inp" id="elv_status">${getLeaveStatusOptions(l.status).map(s=>`<option value="${s}" ${l.status===s?'selected':''}>${s}</option>`).join('')}</select></div>
     </div>
-    <div class="form-row" style="margin-top:10px">
-      <div><label class="field-label">請假日期起 *</label><input class="inp" type="date" id="elv_from" value="${escapeHtml(l.dateFrom||'')}" onchange="updateEditLeaveDays()"></div>
-      <div><label class="field-label">請假日期迄</label><input class="inp" type="date" id="elv_to" value="${escapeHtml(l.dateTo||l.dateFrom||'')}" onchange="updateEditLeaveDays()"></div>
-    </div>
-    <div class="form-row" style="margin-top:10px">
-      <div><label class="field-label">請假天數</label><input class="inp" type="number" step="0.125" min="0.125" id="elv_days" value="${Number(l.days)||1}" oninput="syncLeaveHoursFromDays('elv')"></div>
-      <div><label class="field-label">請假時數</label><input class="inp" type="number" step="0.5" min="0.5" id="elv_hours" value="${Number(l.hours??leaveHoursFromDays(l.days||1))||8}" oninput="syncLeaveDaysFromHours('elv')"></div>
-    </div>
+    ${renderLeavePeriodFields('elv',l)}
     <div class="field" style="margin-top:10px">
       <label class="field-label">職務代理人</label>
       <input class="inp" id="elv_proxy" value="${escapeHtml(l.proxy||'')}" placeholder="代理人">
@@ -23466,7 +23544,7 @@ function openEditLeave(id){
       <button class="btn btn-blue" onclick="saveEditLeave('${id}')">💾 儲存修改</button>
     </div>`;
   openSharedModal();
-  if(!l.hours) syncLeaveHoursFromDays('elv');
+  syncLeavePeriodFields('elv');
 }
 
 async function saveEditLeave(id){
@@ -23475,26 +23553,18 @@ async function saveEditLeave(id){
   const title=(document.getElementById('elv_title')?.value||'').trim();
   const type=document.getElementById('elv_type')?.value||'年假';
   const status=normalizeLeaveStatus(document.getElementById('elv_status')?.value||'待審核');
-  const days=Number(document.getElementById('elv_days')?.value);
-  const hours=Number(document.getElementById('elv_hours')?.value);
-  const from=document.getElementById('elv_from')?.value||'';
-  const to=document.getElementById('elv_to')?.value||from;
+  const period=readLeavePeriod('elv',old);
   const proxy=(document.getElementById('elv_proxy')?.value||'').trim();
   const reason=(document.getElementById('elv_reason')?.value||'').trim();
   if(!name){showToast('請填寫姓名','warn');return;}
-  if(!from){showToast('請選擇開始日期','warn');return;}
-  if(!Number.isFinite(days)||days<=0||!Number.isFinite(hours)||hours<=0){showToast('請假天數與時數都必須大於 0','warn');return;}
-  if(to&&new Date(to)<new Date(from)){showToast('結束日期不能早於開始日期','warn');return;}
+  if(period.error){showToast(period.error,'warn');return;}
   showToast('儲存請假修改中...','warn');
   try{
     const props={
       '申請人姓名':{title:[{text:{content:name}}]},
       '職稱':{rich_text:[{text:{content:title||''}}]},
       '假別':{select:{name:type}},
-      '請假天數':{number:days},
-      '請假時數':{number:hours},
-      '請假日期起':{date:{start:from}},
-      '請假日期迄':{date:{start:to||from}},
+      ...leavePeriodDateProperties(period),
       '職務代理人':{rich_text:[{text:{content:proxy||''}}]},
       '請假原因':{rich_text:[{text:{content:reason||''}}]},
       '審核狀態':{select:{name:status}},
@@ -23508,10 +23578,10 @@ async function saveEditLeave(id){
     await updatePage(id,props);
     closeModal();
     await ensureLeaveEmployeeRecord(name,title,proxy);
-    await syncLeaveStatsTransition(old,{name,title,type,days,hours,dateFrom:from,dateTo:to||from,proxy,status});
+    await syncLeaveStatsTransition(old,{name,title,type,...period,proxy,status});
     const l=leaves.find(x=>x.id===id);
-    if(l){Object.assign(l,{name,title,type,days,hours,dateFrom:from,dateTo:to||from,proxy,reason,status,reviewDate:reviewAt,reviewer:reviewAt?(ROLES[ROLE]?.label||ROLE||l.reviewer||''):l.reviewer});}
-    logUserAction('編輯請假',name,`${type} ${leaveDurationLabel({days,hours})} ${from}~${to||from}`,ROLE);
+    if(l){Object.assign(l,{name,title,type,...period,proxy,reason,status,reviewDate:reviewAt,reviewer:reviewAt?(ROLES[ROLE]?.label||ROLE||l.reviewer||''):l.reviewer});}
+    logUserAction('編輯請假',name,`${type} ${leaveDurationLabel(period)} ${leaveEndpointLabel(period.dateFrom,period.timeFrom)}～${leaveEndpointLabel(period.dateTo,period.timeTo)}`,ROLE);
     renderTab('leave');
     showToast('✅ 請假已更新','ok');
   }catch(e){showToast('❌ 更新失敗：'+e.message,'err');}
@@ -28163,16 +28233,11 @@ async function submitLeave(){
   const name=(document.getElementById('lv_name')?.value||'').trim();
   const title=(document.getElementById('lv_title')?.value||'').trim();
   const type=document.getElementById('lv_type')?.value||'年假';
-  const days=Number(document.getElementById('lv_days')?.value);
-  const hours=Number(document.getElementById('lv_hours')?.value);
-  const from=document.getElementById('lv_from')?.value||'';
-  const to=document.getElementById('lv_to')?.value||'';
+  const period=readLeavePeriod('lv');
   const proxy=(document.getElementById('lv_proxy')?.value||'').trim();
   const reason=(document.getElementById('lv_reason')?.value||'').trim();
   if(!name){showToast('請填寫姓名','warn');return;}
-  if(!from){showToast('請選擇開始日期','warn');return;}
-  if(!Number.isFinite(days)||days<=0||!Number.isFinite(hours)||hours<=0){showToast('請假天數與時數都必須大於 0','warn');return;}
-  if(to&&new Date(to)<new Date(from)){showToast('結束日期不能早於開始日期','warn');return;}
+  if(period.error){showToast(period.error,'warn');return;}
   showToast('送出請假申請...','warn');
   const applyAt=new Date().toISOString();
   try{
@@ -28180,10 +28245,7 @@ async function submitLeave(){
       '申請人姓名':    {title:[{text:{content:name}}]},
       '職稱':          {rich_text:[{text:{content:title||''}}]},
       '假別':          {select:{name:type}},
-      '請假天數':      {number:days},
-      '請假時數':      {number:hours},
-      '請假日期起':    {date:{start:from}},
-      '請假日期迄':    {date:{start:to||from}},
+      ...leavePeriodDateProperties(period),
       '申請日期':      {date:{start:applyAt}},
       '職務代理人':    {rich_text:[{text:{content:proxy||''}}]},
       '請假原因':      {rich_text:[{text:{content:reason||''}}]},
@@ -28191,7 +28253,7 @@ async function submitLeave(){
     }}),'建立請假申請');
     closeModal();
     const emp=await ensureLeaveEmployeeRecord(name,title,proxy);
-    logUserAction('送出請假',name,`${type} ${leaveDurationLabel({days,hours})}`,ROLE);
+    logUserAction('送出請假',name,`${type} ${leaveDurationLabel(period)}`,ROLE);
     try{
       await refreshAffectedData({tabs:['leave'],label:'請假資料已更新'});
       showToast(emp?'✅ 請假申請已送出，員工資料已確認':'✅ 請假申請已送出','ok');
