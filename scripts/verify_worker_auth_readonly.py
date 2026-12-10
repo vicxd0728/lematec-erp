@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -73,6 +74,13 @@ def main():
         if (not isinstance(board.get("serverNow"), int) or
                 any(not isinstance(board.get(key), list) for key in ("active", "returned"))):
             raise RuntimeError("Production staff outings read did not return the board contract")
+        month = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m")
+        with urlopen(Request(outings_url + "?" + urlencode({"month": month}), headers=board_headers), timeout=30) as response:
+            report = json.load(response)
+        if (report.get("month") != month or
+                any(not isinstance(report.get(key), list) for key in ("days", "employees"))):
+            raise RuntimeError("Production staff outings did not return the monthly report")
+        print("Staff outing calendar and monthly totals read: PASS", flush=True)
         try:
             urlopen(Request(outings_url, headers={"User-Agent": user_agent}), timeout=30).close()
         except HTTPError as error:

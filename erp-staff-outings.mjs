@@ -16,6 +16,14 @@ export function outingDayBounds(day) {
   return [start, start + 86400000];
 }
 
+export function outingMonthBounds(month) {
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return null;
+  const [start] = outingDayBounds(month + '-01');
+  const end = new Date(start + 8 * 3600000);
+  end.setUTCMonth(end.getUTCMonth() + 1);
+  return [start, end.getTime() - 8 * 3600000];
+}
+
 export async function staffOutingsStorage(request, storage) {
   const command = await request.json();
   const sql = storage.sql;
@@ -32,6 +40,16 @@ export async function staffOutingsStorage(request, storage) {
   sql.exec('CREATE INDEX IF NOT EXISTS staff_outings_returned ON staff_outings(returned_at)');
 
   const now = Date.now();
+  if (command.type === 'month') {
+    const [start, end] = outingMonthBounds(command.month);
+    const days = sql.exec(`SELECT strftime('%Y-%m-%d', returned_at / 1000.0, 'unixepoch', '+8 hours') AS day,
+        COUNT(*) AS count
+      FROM staff_outings WHERE returned_at >= ? AND returned_at < ? GROUP BY day ORDER BY day`, start, end).toArray();
+    const employees = sql.exec(`SELECT employee, COUNT(*) AS count, SUM(returned_at - started_at) AS duration_ms
+      FROM staff_outings WHERE returned_at >= ? AND returned_at < ?
+      GROUP BY employee ORDER BY count DESC, employee`, start, end).toArray();
+    return Response.json({month: command.month, days, employees});
+  }
   if (command.type === 'read') {
     const [start, end] = outingDayBounds(command.day);
     const active = sql.exec('SELECT id, employee, destination, started_at FROM staff_outings WHERE returned_at IS NULL ORDER BY started_at, id').toArray();

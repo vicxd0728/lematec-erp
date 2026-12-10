@@ -1,5 +1,5 @@
 import {workstationStorage,workstationRoles,orderProgressRoles,workstationId,floorActions,orderWorkActions,runWorkstationClocks} from './erp-workstation-core.mjs';
-import {outingWriters, outingReaders, outingEmployeeNames, outingDayBounds, staffOutingsStorage} from './erp-staff-outings.mjs';
+import {outingWriters, outingReaders, outingEmployeeNames, outingDayBounds, outingMonthBounds, staffOutingsStorage} from './erp-staff-outings.mjs';
 import {createManagerPilot} from './erp-manager-pilot.mjs';
 
 export default {
@@ -1246,7 +1246,11 @@ async function erpStaffOutings(request, env, cors, url) {
   try {
     if (roster) return reply({employees: await names()});
     let command;
-    if (reading) {
+    if (reading && url.searchParams.has('month')) {
+      const month = url.searchParams.get('month');
+      if (!outingMonthBounds(month) || url.searchParams.has('day')) return reply({error: '月份格式不符。'}, 400);
+      command = {type: 'month', month};
+    } else if (reading) {
       const day = url.searchParams.get('day') || new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
       if (!outingDayBounds(day)) return reply({error: '日期格式不符。'}, 400);
       command = {type: 'read', day};

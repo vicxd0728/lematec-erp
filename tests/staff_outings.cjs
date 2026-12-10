@@ -50,6 +50,9 @@ test('authenticated staff can use the leave roster and share one replay-safe out
 
   assert.equal((await call('', null, 'warehouse', '')).status, 401);
   assert.equal((await call('/roster', null, 'ai')).status, 403);
+  assert.equal((await call('?month=2026-12', null, 'ai')).status, 403);
+  assert.equal((await call('?month=2026-13')).status, 400);
+  assert.equal((await call('?month=2026-12&day=2026-12-01')).status, 400);
   const roster = await call('/roster');
   assert.equal(roster.headers.get('Cache-Control'), 'no-store');
   assert.deepEqual(new Set((await roster.json()).employees), new Set(['王同事', '李同事']));
@@ -86,4 +89,17 @@ test('authenticated staff can use the leave roster and share one replay-safe out
   assert.equal(next.returned_at, null);
   await call('', end);
   assert.equal((await read()).active[0].id, next.id);
+  assert.deepEqual(await read('?month=2026-12'), {
+    month: '2026-12',
+    days: [{day: '2026-12-11', count: 1}],
+    employees: [{employee: '王同事', count: 1, duration_ms: 6 * 60000}],
+  });
+  now = Date.parse('2027-01-01T00:00:00+08:00');
+  const january = (await (await call('', {type: 'return', id: next.id})).json()).record;
+  assert.deepEqual(await read('?month=2027-01'), {
+    month: '2027-01',
+    days: [{day: '2027-01-01', count: 1}],
+    employees: [{employee: '王同事', count: 1, duration_ms: january.returned_at - january.started_at}],
+  });
+  assert.equal((await read('?month=2026-12')).days.length, 1);
 });
