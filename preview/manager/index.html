@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>廠長工作站｜LEMATEC ERP</title>
+  <link rel="stylesheet" href="./style.css">
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <header class="site-head">
+    <div class="head-inner">
+      <a class="brand" href="/manager/">LEMATEC <small>ERP</small></a>
+      <nav aria-label="工作站入口">
+        <a href="/manager/" id="manager-view">廠長操作</a>
+        <a href="/manager/?role=vic" id="vic-view">Vic 查閱</a>
+      </nav>
+      <span class="pilot">試行 · 合成資料</span>
+    </div>
+  </header>
+  <main class="shell" id="main">
+    <div class="page-head">
+      <div><p class="day-label" id="day-label"></p><h1 id="title">廠長今日工作</h1></div>
+      <div class="view-tools">
+        <nav class="switch" aria-label="切換工作日">
+          <button type="button" id="today">今天</button>
+          <button type="button" id="tomorrow">明天</button>
+        </nav>
+        <button type="button" class="button" id="refresh">重新讀取</button>
+      </div>
+    </div>
+    <p id="feedback" class="feedback" role="status">正在讀取試行資料…</p>
+    <section aria-label="今日摘要" class="metrics" id="metrics"></section>
+    <nav class="section-nav" aria-label="跳至工作區塊">
+      <a href="#orders-title">工單</a><a href="#cases-title">異常交辦</a><a href="#handover-title">收班確認</a>
+    </nav>
+    <div class="work-grid" id="work-grid" hidden>
+      <section class="panel orders" aria-labelledby="orders-title">
+        <header class="panel-head"><div><h2 id="orders-title">工單進度</h2><p>計畫與實績沿用工單來源</p></div>
+          <button type="button" class="button subtle" id="clear-filter" hidden>顯示全部</button>
+        </header>
+        <div id="orders" class="rows"></div>
+      </section>
+      <div class="sidebar">
+        <section class="panel" aria-labelledby="cases-title">
+          <header class="panel-head"><div><h2 id="cases-title" tabindex="-1">異常交辦</h2><p id="case-count"></p></div></header>
+          <div id="cases" class="rows"></div>
+        </section>
+        <section class="panel" aria-labelledby="handover-title">
+          <header class="panel-head"><div><h2 id="handover-title">收班確認</h2><p>核對待續事項與明日首批</p></div></header>
+          <div id="handover"></div>
+        </section>
+      </div>
+    </div>
+  </main>
+  <dialog id="detail" aria-labelledby="dialog-title">
+    <div class="dialog-head"><h2 id="dialog-title"></h2><button type="button" class="button" id="close-dialog">關閉</button></div>
+    <div id="dialog-body"></div>
+  </dialog>
+  <template id="case-form">
+    <form class="form">
+      <label>工單<input name="orderNumber" readonly></label>
+      <label>異常原因<textarea name="issue" rows="2" required maxlength="240"></textarea></label>
+      <div class="pair">
+        <label>接手部門<select name="owner" required><option value="">請選擇</option><option>生管</option><option>組立</option><option>物料倉</option><option>包材倉</option><option>品管</option><option>廠長</option></select></label>
+        <label>預計處理日期<input type="date" name="due" required></label>
+      </div>
+      <label>下一步<textarea name="next" rows="2" required maxlength="240"></textarea></label>
+      <label>下一次檢視（台灣時間，選填）<input type="datetime-local" name="reviewAt"></label>
+      <label data-edit-only hidden>處理狀態<select name="status"><option>待接手</option><option>處理中</option><option>已結案</option></select></label>
+      <label data-evidence hidden>驗證或結案證據<textarea name="evidence" rows="2" maxlength="240" placeholder="例如已補領 12 件，領料單號"></textarea></label>
+      <p class="form-message" role="status"></p>
+      <div class="form-actions"><button type="submit" class="button primary">儲存交辦</button></div>
+    </form>
+  </template>
+</body>
+</html>
