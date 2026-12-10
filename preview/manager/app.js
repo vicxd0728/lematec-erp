@@ -1,17 +1,39 @@
 const get = id => document.getElementById(id);
 const route = new URL(location.href);
-const role = route.searchParams.get('role') === 'vic' ? 'vic' : 'manager';
+const hosted=document.documentElement.dataset.managerRuntime==='erp';
+const worker='https://green-wave-c22f.vic-e93.workers.dev';
+const endpoint=hosted?worker+'/api/manager-pilot/':'/api/manager/';
+let token='',role='';
+if(hosted){
+  try{
+    const chosen=localStorage.getItem('lr');
+    if(['manager','vic'].includes(chosen)&&sessionStorage.getItem('lematec_admin_pin_verified_'+chosen)==='1'){
+      token=localStorage.getItem('lt')||'';
+      if(token)role=chosen;
+    }
+  }catch{}
+  get('manager-view').hidden=true;
+  get('vic-view').hidden=true;
+  get('return-erp').hidden=false;
+}else role=route.searchParams.get('role')==='vic'?'vic':'manager';
 const reportTime = new Intl.DateTimeFormat('zh-TW', {
   timeZone:'Asia/Taipei', month:'numeric', day:'numeric', hour:'2-digit',minute:'2-digit',hourCycle:'h23',
 });
 const reading = reportTime.format.bind(reportTime);
-const pendingKey = 'lematec-manager-pilot-receipt';
+const pendingKey = 'lematec-manager-pilot-receipt:'+(hosted?'erp':'local')+':'+role;
 const dialog = get('detail');
 let current, filter='all', isLoading=false, pending=null, sending=false;
 if(role==='manager'){
   try{pending=JSON.parse(sessionStorage.getItem(pendingKey)||'null');}catch{}
 }
-get(role==='manager'?'manager-view':'vic-view').setAttribute('aria-current','page');
+if(!hosted)get(role==='manager'?'manager-view':'vic-view').setAttribute('aria-current','page');
+
+function signIn(message){
+  get('main').hidden=true;
+  get('sign-in-message').textContent=message;
+  get('sign-in').hidden=false;
+  if(dialog.open)dialog.close();
+}
 
 function node(tag,text='',className=''){
   const result=document.createElement(tag);
@@ -37,14 +59,18 @@ function say(text,error=false){
 }
 function unknown(error){return !error.status||error.status>=500;}
 async function request(path,body){
-  const options={cache:'no-store',headers:{'X-ERP-Pilot-Role':role}};
+  const headers=hosted?{'Authorization':'Bearer '+token,'X-ERP-Role':role}:{'X-ERP-Pilot-Role':role};
+  const options={cache:'no-store',headers,signal:AbortSignal.timeout(18000)};
   if(body){
     options.method='POST';
     options.headers['Content-Type']='application/json';
     options.body=JSON.stringify(body);
   }
-  const response=await fetch('/api/manager/'+path,options);
+  const response=await fetch(endpoint+path,options);
   const data=await response.json();
+  if(hosted&&(response.status===401||response.status===403)){
+    signIn('請以廠長或 Vic 角色重新登入 ERP。');
+  }
   if(!response.ok)throw Object.assign(new Error(data.error||'讀取未確認。'),{status:response.status});
   return data;
 }
@@ -305,6 +331,12 @@ get('today').addEventListener('click',()=>{if(current)load(current.dates[0]);});
 get('tomorrow').addEventListener('click',()=>{if(current)load(current.dates[1]);});
 get('clear-filter').addEventListener('click',()=>{filter='all';render();get('metrics').firstElementChild.focus();});
 setInterval(()=>{
-  if(document.visibilityState==='visible'&&!dialog.open&&!sending&&!pending&&!get('main').contains(document.activeElement))load();
+  if(!get('main').hidden&&document.visibilityState==='visible'&&!dialog.open&&!sending&&!pending&&!get('main').contains(document.activeElement))load();
 },60000);
-load();
+if(hosted){
+  window.addEventListener('storage',event=>{
+    if(event.storageArea===localStorage&&['lt','lr',null].includes(event.key))location.reload();
+  });
+  if(!token)signIn('請用現有 ERP 登入，並完成廠長或 Vic 角色的登入驗證。');
+  else load();
+}else load();

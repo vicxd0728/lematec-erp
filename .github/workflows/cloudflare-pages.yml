@@ -60,6 +60,8 @@ jobs:
           mkdir -p _publish/workstation
           cp erp-workstation-floor.html _publish/workstation/index.html
           cp erp-workstation-floor.js _publish/erp-workstation-floor.js
+          mkdir -p _publish/manager
+          cp preview/manager/{index.html,style.css,app.js} _publish/manager/
           cp erp-themes.css _publish/erp-themes.css
           python - <<'PY'
           import os
@@ -83,6 +85,14 @@ jobs:
           for asset in ('erp-workstation.js', 'erp-workstation-floor.js'):
               floor = floor.replace(f'src="/{asset}"', f'src="/{asset}?build={version}"')
           floor_path.write_text(floor, encoding='utf-8', newline='\n')
+          manager_path = Path('_publish/manager/index.html')
+          manager = manager_path.read_text(encoding='utf-8')
+          marker = 'data-manager-runtime="local" data-manager-build="local"'
+          if manager.count(marker) != 1:
+              raise SystemExit('Manager pilot runtime marker missing or duplicated')
+          manager = manager.replace(marker, f'data-manager-runtime="erp" data-manager-build="{version}"')
+          manager = manager.replace('./app.js"', f'./app.js?build={version}"').replace('./style.css"', f'./style.css?build={version}"')
+          manager_path.write_text(manager, encoding='utf-8', newline='\n')
           print(f'Standalone floor version: {floor_versions[0]}')
           print(f'ERP Pages version: {version}')
           PY
@@ -166,7 +176,7 @@ jobs:
           fi
           npx wrangler@latest pages deploy _publish --project-name=lematec-erp --branch=main
 
-      - name: Verify standalone floor entry and version
+      - name: Verify production workstation entries and versions
         env:
           ERP_PAGES_RUN_NUMBER: ${{ github.run_number }}
         run: |
@@ -179,6 +189,7 @@ jobs:
           base = 'https://lematec-erp.pages.dev'
           build_version = 'V.' + os.environ['ERP_PAGES_RUN_NUMBER']
           expected_floor = Path('_publish/workstation/index.html').read_text(encoding='utf-8')
+          expected_manager = Path('_publish/manager/index.html').read_text(encoding='utf-8')
           def get(path):
               with urlopen(Request(base + path, headers={'User-Agent': 'lematec-floor-release/1.0'}), timeout=15) as response:
                   return response.read().decode('utf-8')
@@ -189,17 +200,22 @@ jobs:
                   scripts = ['/erp-workstation-floor.js?build=', '/erp-workstation.js?build=']
                   floor_script = get(scripts[0] + build_version)
                   workstation_script = get(scripts[1] + build_version)
+                  manager = get('/manager/?verify=' + str(time.time_ns()))
+                  manager_script = get('/manager/app.js?build=' + build_version)
                   if (home == expected_floor and 'id="floor-login-link"' in home and 'id="floor-code"' not in home
                       and 'class="erp-home-link" href="/">返回 ERP</a>' in home
                       and all(path + build_version in home for path in scripts)
                       and '/api/workstation/access?view=floor' in floor_script
                       and '/api/workstation/' in workstation_script
-                      and 'renderCheckpoints' in workstation_script and 'renderQc' in workstation_script):
-                      print('Standalone floor entry and both scripts verified for ' + build_version)
+                      and 'renderCheckpoints' in workstation_script and 'renderQc' in workstation_script
+                      and manager == expected_manager and 'data-manager-runtime="erp"' in manager
+                      and 'id="return-erp"' in manager and '試行 · 合成資料' in manager
+                      and '/api/manager-pilot/' in manager_script and 'X-ERP-Role' in manager_script):
+                      print('Standalone floor and isolated manager pilot entries verified for ' + build_version)
                       break
               except (OSError, UnicodeError):
                   pass
               time.sleep(4)
           else:
-              raise SystemExit('Could not verify the standalone floor entry')
+              raise SystemExit('Could not verify the standalone floor and manager pilot entries')
           PY

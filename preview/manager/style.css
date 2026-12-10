@@ -33,6 +33,7 @@ h3 { font-size:1.02rem; }
 .view-tools,.switch,.row-actions,.form-actions,.pair,.dialog-head { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
 .switch { gap:0; }
 .switch button,.button { min-height:44px; background:#20353e; border:1px solid var(--line); color:var(--fg); border-radius:7px; padding:7px 13px; }
+a.button { display:inline-flex; align-items:center; text-decoration:none; }
 .switch button:first-child { border-radius:7px 0 0 7px; }
 .switch button:last-child { border-radius:0 7px 7px 0; }
 .switch button + button { border-left:0; }

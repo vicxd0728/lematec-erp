@@ -1,5 +1,6 @@
 import {workstationStorage,workstationRoles,orderProgressRoles,workstationId,floorActions,orderWorkActions,runWorkstationClocks} from './erp-workstation-core.mjs';
 import {outingWriters, outingReaders, outingEmployeeNames, outingDayBounds, staffOutingsStorage} from './erp-staff-outings.mjs';
+import {createManagerPilot} from './erp-manager-pilot.mjs';
 
 export default {
   async scheduled(_controller,env){
@@ -11,9 +12,10 @@ export default {
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
       'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-ERP-Role',
     };
+    const url = new URL(request.url);
+    if(url.pathname.startsWith('/api/manager-pilot/'))return erpManagerPilot(request,env,cors,url);
     if (request.method === 'OPTIONS') return new Response(null, { headers: cors });
 
-    const url = new URL(request.url);
     const roleDenied = await enforceErpRouteRole(request, env, cors, url.pathname, request.method);
     if (roleDenied) return roleDenied;
     if (url.pathname === '/api/staff-outings' || url.pathname === '/api/staff-outings/roster') {
@@ -570,8 +572,14 @@ export class ProductionScheduleGuard {
   }
 
   async fetch(request) {
-    if(new URL(request.url).pathname==='/workstation')return workstationStorage(request,this.storage);
-    if(new URL(request.url).pathname==='/staff-outings')return staffOutingsStorage(request,this.storage);
+    const url=new URL(request.url);
+    if(url.pathname==='/workstation')return workstationStorage(request,this.storage);
+    if(url.pathname==='/staff-outings')return staffOutingsStorage(request,this.storage);
+    if(url.pathname.startsWith('/manager-pilot/')){
+      this.managerPilot??=createManagerPilot({sql:this.storage.sql,transactionSync:callback=>this.storage.transactionSync(callback)});
+      const route=new URL(url.pathname.slice('/manager-pilot'.length)+url.search,'https://manager-pilot.internal');
+      return this.managerPilot.handle(new Request(route,request),request.headers.get('X-ERP-Role'));
+    }
     if (this.writing) {
       return scheduleWriteError(409, 'schedule_busy', '另一筆排程修改正在儲存。請等候後重新核對。');
     }
@@ -864,6 +872,42 @@ async function workstationAdvanceOrder(token,order,from,to){
   const saved=await corderRecoveryNotion(token,order.id,{'狀態':{select:{name:to}}});
   if(workstationCandidate(saved)?.erpStatus!==to)throw Error('原訂單狀態寫入待確認');
   return to;
+}
+
+async function erpManagerPilot(request,env,cors,url) {
+  const site='https://lematec-erp.pages.dev';
+  const origin=request.headers.get('Origin');
+  const headers={...cors,'Access-Control-Allow-Origin':site,'Cache-Control':'no-store'};
+  const reply=(body,status)=>Response.json(body,{status,headers});
+  if(origin&&origin!==site)return reply({error:'請從正式 ERP 站台開啟試行工作站。'},403);
+  if(request.method==='OPTIONS')return new Response(null,{status:204,headers});
+  const path=url.pathname.slice('/api/manager-pilot'.length);
+  const expectedMethod={'/session':'GET','/today':'GET','/order':'GET','/record':'POST'}[path];
+  if(!expectedMethod)return reply({error:'找不到試行功能。'},404);
+  if(request.method!==expectedMethod)return reply({error:'此操作不支援該方法。'},405);
+  if(!(await erpClientAuthorized(request)))return reply({error:'請登入 ERP 後再開啟廠長工作站。'},401);
+  const role=cleanText(request.headers.get('X-ERP-Role')).toLowerCase();
+  if(!['manager','vic'].includes(role)||(path==='/record'&&role!=='manager')){
+    return reply({error:'目前角色無法執行這項試行操作。'},403);
+  }
+  if(path==='/session')return reply({role,synthetic:true},200);
+  const options={method:request.method,headers:{'X-ERP-Role':role}};
+  if(path==='/record'){
+    const mime=request.headers.get('Content-Type')||'';
+    if(!/^application\/json(?:;|$)/i.test(mime))return reply({error:'請送出 JSON 操作。'},415);
+    if(Number(request.headers.get('Content-Length'))>8192)return reply({error:'輸入內容過長。'},413);
+    options.body=await request.text();
+    if(new TextEncoder().encode(options.body).length>8192)return reply({error:'輸入內容過長。'},413);
+    options.headers['Content-Type']=mime;
+  }
+  try{
+    const binding=env.PRODUCTION_SCHEDULE_GUARD;
+    const isolated=binding.get(binding.idFromName('erp-manager-pilot:v1'));
+    const result=await isolated.fetch('https://erp-internal/manager-pilot'+path+url.search,options);
+    return withProxyHeaders(result,headers,'BYPASS');
+  }catch{
+    return reply({error:'目前無法確認試行資料，請重新讀取或續接原送出。'},503);
+  }
 }
 
 async function erpWorkstation(request,env,cors,url) {

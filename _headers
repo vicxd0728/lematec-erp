@@ -11,3 +11,7 @@
 /sw.js
   Content-Type: application/javascript
   Cache-Control: no-cache
+
+/manager/*
+  X-Robots-Tag: noindex, nofollow
+  Content-Security-Policy: default-src 'self'; connect-src https://green-wave-c22f.vic-e93.workers.dev; frame-ancestors 'none'; base-uri 'none'; form-action 'self'

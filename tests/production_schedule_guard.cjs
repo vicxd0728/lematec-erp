@@ -9,6 +9,7 @@ const source = readFileSync(path.join(__dirname, '../cloudflare-worker-green-wav
   .replace(/^export default /m, 'globalThis.worker = ')
   .replace(/^import \{[^\n]+\} from '\.\/erp-workstation-core\.mjs';\r?\n/m, '')
   .replace(/^import \{[^\n]+\} from '\.\/erp-staff-outings\.mjs';\r?\n/m, '')
+  .replace(/^import \{[^\n]+\} from '\.\/erp-manager-pilot\.mjs';\r?\n/m, '')
   .replace(/^export class ProductionScheduleGuard/m, 'class ProductionScheduleGuard');
 
 const id = '55555555-5555-4555-8555-555555555555';
@@ -74,6 +75,56 @@ async function status(result,expectedStatus,expectedCode) {
   assert.equal(response.status,expectedStatus);
   assert.equal((await response.json()).code, expectedCode);
 }
+
+test('manager deployment gates roles and stores only synthetic order records in its own instance',async t=>{
+  const {DatabaseSync}=require('node:sqlite');
+  const {randomUUID}=require('node:crypto');
+  const {default:worker,ProductionScheduleGuard}=await import('../cloudflare-worker-green-wave-c22f-FULL-UPDATED.js');
+  const db=new DatabaseSync(':memory:');
+  t.after(()=>db.close());
+  const sql={exec(query,...args){
+    const statement=db.prepare(query);
+    return /^\s*SELECT\b/i.test(query)?statement.all(...args):statement.run(...args);
+  }};
+  const guard=new ProductionScheduleGuard({storage:{sql,transactionSync(callback){
+    db.exec('BEGIN');
+    try{const value=callback();db.exec('COMMIT');return value;}
+    catch(error){db.exec('ROLLBACK');throw error;}
+  }}});
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    assert.equal(url,'https://api.notion.com/v1/databases/43d801b4-a787-4101-bd12-d8b8199385c7');
+    assert.equal(options.headers.Authorization,'Bearer fixture-manager-pilot');
+    return Response.json({object:'database',id:url.split('/').at(-1)});
+  });
+  const bindingIds=[];
+  const env={PRODUCTION_SCHEDULE_GUARD:{idFromName(value){bindingIds.push(value);return value;},
+    get(value){assert.equal(value,'erp-manager-pilot:v1');return{fetch:(url,options)=>guard.fetch(new Request(url,options))};}}};
+  const endpoint='https://offline.invalid/api/manager-pilot/';
+  const call=(path,role,body,origin='https://lematec-erp.pages.dev')=>{
+    const headers={Origin:origin};
+    if(role){headers.Authorization='Bearer fixture-manager-pilot';headers['X-ERP-Role']=role;}
+    if(body)headers['Content-Type']='application/json';
+    return worker.fetch(new Request(endpoint+path,{headers,method:body?'POST':'GET',...(body?{body:JSON.stringify(body)}:{})}),env);
+  };
+  assert.equal((await call('today')).status,401);
+  assert.equal((await call('today','production')).status,403);
+  assert.equal((await call('today','manager',null,'https://other.invalid')).status,403);
+  assert.equal((await call('record','vic',{})).status,403);
+  assert.deepEqual(await (await call('session','vic')).json(),{role:'vic',synthetic:true});
+  assert.deepEqual(bindingIds,[]);
+  const today=await (await call('today','manager')).json();
+  assert.equal(today.synthetic,true);
+  assert.equal(today.orders[0].done,60);
+  assert.equal((await call('order?id='+randomUUID(),'manager')).status,404);
+  const original=today.orders[1];
+  const command={action:'case-create',day:today.day,expectedVersion:0,requestId:randomUUID(),orderId:original.id,
+    issue:'QA 缺料',owner:'物料倉',due:today.day,next:'QA 核對與補領'};
+  const saved=await (await call('record','manager',command)).json();
+  assert.equal(saved.record.orderId,original.id);
+  assert.equal((await (await call('record','manager',command)).json()).duplicate,true);
+  assert.equal((await (await call('today','vic')).json()).cases.length,1);
+  assert.ok(bindingIds.every(id=>id==='erp-manager-pilot:v1'));
+});
 
 test('simultaneous ERP saves are serialized and same-timestamp stale fields conflict',async()=>{
   const state = setup();

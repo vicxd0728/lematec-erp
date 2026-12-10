@@ -1,4 +1,4 @@
-const CACHE_NAME = 'lematec-erp-v140';
+const CACHE_NAME = 'lematec-erp-v141';
 const CORE_ASSETS = [
   './manifest.webmanifest',
   './erp-action-receipts.js',
@@ -37,6 +37,7 @@ self.addEventListener('fetch', (event) => {
 
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
+  if (url.origin === self.location.origin && (url.pathname === '/manager' || url.pathname.startsWith('/manager/'))) return;
 
   if (request.mode === 'navigate') {
     event.respondWith(

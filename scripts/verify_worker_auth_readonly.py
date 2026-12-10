@@ -37,6 +37,26 @@ def main():
         else:
             raise RuntimeError("Anonymous protected read was unexpectedly accepted")
         print("Anonymous protected Worker read denied: PASS")
+        manager_pilot = "https://green-wave-c22f.vic-e93.workers.dev/api/manager-pilot/"
+        for role, expected in ((None, 401), ("production", 403), ("viewer", 403), ("manager", 200), ("vic", 200)):
+            pilot_headers = {"User-Agent": user_agent, "Origin": "https://lematec-erp.pages.dev"}
+            if role:
+                pilot_headers.update({"Authorization": f"Bearer {token}", "X-ERP-Role": role})
+            try:
+                with urlopen(Request(manager_pilot + "session", headers=pilot_headers), timeout=30) as response:
+                    if response.status != expected or json.load(response) != {"role": role, "synthetic": True}:
+                        raise RuntimeError("Unexpected manager pilot session response")
+            except HTTPError as error:
+                if error.code != expected:
+                    raise RuntimeError(f"Manager pilot session expected HTTP {expected}, got {error.code}") from None
+        with urlopen(Request(manager_pilot + "today", headers=pilot_headers), timeout=30) as response:
+            pilot = json.load(response)
+        pilot_orders = pilot.get("orders")
+        if (pilot.get("synthetic") is not True or not isinstance(pilot_orders, list) or not pilot_orders or
+                any(not order.get("number", "").startswith("QA-ORDER-") for order in pilot_orders) or
+                not any(order.get("number") == "QA-ORDER-001" and order.get("done") == 60 for order in pilot_orders)):
+            raise RuntimeError("Manager pilot did not return the isolated synthetic report")
+        print("Manager pilot: manager and Vic gates, unauthorized denial, and synthetic-only order read PASS", flush=True)
         outings_url = "https://green-wave-c22f.vic-e93.workers.dev/api/staff-outings"
         roster_headers = {
             "Authorization": f"Bearer {token}", "User-Agent": user_agent, "X-ERP-Role": "production",
