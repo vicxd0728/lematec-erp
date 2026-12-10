@@ -9887,7 +9887,7 @@ function createStaffOutingsPanel(tab){
     <h3 data-outing-count>目前外出</h3>
     <div data-outing-active>載入外出狀態中…</div>
     <button class="btn btn-ghost" type="button" data-outing-refresh>更新外出狀態</button>
-    ${onBoard&&ROLES[ROLE].tabs.includes('leave')?'<button class="btn btn-ghost" type="button" onclick="openStaffOutings()">前往請假分頁</button>':''}
+    ${onBoard&&ROLES[ROLE].tabs.includes('leave')?`<button class="btn btn-ghost" type="button" onclick="openStaffOutings()">${ROLE==='viewer'?'查看外出紀錄':'前往外出登記'}</button>`:''}
     <details class="staff-outing-history" data-outing-presence hidden>
       <summary>未登記外出</summary>
       <p class="staff-outing-meta"></p>
@@ -21653,8 +21653,9 @@ function renderLeavePage(container){
 }
 
 function renderLeaveModuleTabs(active){
-  const options=[['record','📋 請假紀錄'],['calendar','📅 月曆'],['stats','📊 請假統計']];
+  const options=[['record','📋 請假紀錄']];
   if(canOpenStaffOutings())options.push(['outings','🚪 人員外出']);
+  options.push(['calendar','📅 月曆'],['stats','📊 請假統計']);
   return `<div class="module-tabs">
     ${options.map(([key,label])=>`
     <button class="module-tab${active===key?' active':''}" onclick="window._LEAVE_SUB='${key}';renderTab('leave')">${label}</button>`).join('')}
