@@ -37,6 +37,30 @@ def main():
         else:
             raise RuntimeError("Anonymous protected read was unexpectedly accepted")
         print("Anonymous protected Worker read denied: PASS")
+        outings_url = "https://green-wave-c22f.vic-e93.workers.dev/api/staff-outings"
+        roster_headers = {
+            "Authorization": f"Bearer {token}", "User-Agent": user_agent, "X-ERP-Role": "production",
+        }
+        with urlopen(Request(outings_url + "/roster", headers=roster_headers), timeout=30) as response:
+            employees = json.load(response).get("employees")
+        if (not isinstance(employees, list) or not employees or
+                any(not isinstance(name, str) or not name.strip() for name in employees) or
+                len(set(employees)) != len(employees)):
+            raise RuntimeError("Staff outings could not read the existing leave roster")
+        board_headers = {**roster_headers, "X-ERP-Role": "viewer"}
+        with urlopen(Request(outings_url, headers=board_headers), timeout=30) as response:
+            board = json.load(response)
+        if (not isinstance(board.get("serverNow"), int) or
+                any(not isinstance(board.get(key), list) for key in ("active", "returned"))):
+            raise RuntimeError("Production staff outings read did not return the board contract")
+        try:
+            urlopen(Request(outings_url, headers={"User-Agent": user_agent}), timeout=30).close()
+        except HTTPError as error:
+            if error.code != 401:
+                raise RuntimeError(f"Anonymous staff outings read returned HTTP {error.code}") from None
+        else:
+            raise RuntimeError("Anonymous staff outings read was unexpectedly accepted")
+        print(f"Staff outings: live roster {len(employees)} unique names, viewer read and anonymous denial PASS", flush=True)
         workstation = "https://green-wave-c22f.vic-e93.workers.dev/api/workstation/"
         for role, expected in ((None, 401), ("viewer", 403)):
             denied = {"User-Agent": user_agent}
