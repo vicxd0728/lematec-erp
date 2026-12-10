@@ -6,10 +6,11 @@ function section(start,end){const a=html.indexOf(start),b=html.indexOf(end,a+sta
 test('warehouse order links retain the original UUID and only open an eligible picking preview',async()=>{
   const id='42cff6f4-24bb-8113-bbf7-c315e7b3d2b8';
   const calls=[];
+  const roleField={};
   const order={id,status:'待排程'};
   const ctx=vm.createContext({
     URLSearchParams, location:{search:'?order='+id.toUpperCase()+'&action=pick'},
-    document:{getElementById:()=>({})},workstationLoginTarget:()=>'',canonicalPageId:String,
+    document:{getElementById:()=>roleField},workstationLoginTarget:()=>'',canonicalPageId:String,
     ROLES:{warehouse:{tabs:['orders']},production:{tabs:['orders']}},ROLE:'warehouse',
     CURRENT_TAB:'orders',orders:[order],isAdminRole:()=>false,isShopeeProductionOrder:()=>false,
     progressOpenNextStep:id=>calls.push(['source',id]),openOrderTimeline:id=>calls.push(['timeline',id]),
@@ -22,8 +23,12 @@ test('warehouse order links retain the original UUID and only open an eligible p
   vm.runInContext(section('async function openWarehouseOrderTarget','const _orderPickLocks'),ctx);
   vm.runInContext(section('function orderNeedsPicking(','function floorWorkOrderLink('),ctx);
   const target=ctx.warehouseOrderTarget();
+  assert.equal(roleField.value,'warehouse');
   assert.equal(target.id,id);
   assert.equal(target.action,'pick');
+  ctx.location.search+='&manager=1';
+  vm.runInContext(section('function warehouseOrderTarget(){','async function login(){'),ctx);
+  assert.equal(roleField.value,'manager');
   await ctx.openWarehouseOrderTarget(target);
   assert.deepEqual(calls.splice(0),[['source',id],['audit',id],['preview',id]]);
   await ctx.openWarehouseOrderTarget({id,action:'order'});

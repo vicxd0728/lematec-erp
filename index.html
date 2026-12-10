@@ -7868,9 +7868,7 @@ function workstationLoginTarget(){
   return /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)?
     '/workstation/?order='+id+(query.get('history')==='1'?'&history=1':''):'/workstation/';
 }
-function managerWorkstationLoginRequested(){return new URLSearchParams(location.search).get('manager')==='1';}
-if(managerWorkstationLoginRequested())document.getElementById('roleSelect').value='manager';
-else if(workstationLoginTarget())document.getElementById('roleSelect').value='production';
+if(workstationLoginTarget())document.getElementById('roleSelect').value='production';
 function warehouseOrderTarget(){
   const query=new URLSearchParams(location.search);
   const action=query.get('action');
@@ -7878,7 +7876,9 @@ function warehouseOrderTarget(){
   if(!['order','pick'].includes(action)||!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id))return null;
   return {id:id.toLowerCase(),action};
 }
-if(warehouseOrderTarget()&&!workstationLoginTarget()&&!managerWorkstationLoginRequested())document.getElementById('roleSelect').value='warehouse';
+if(warehouseOrderTarget()&&!workstationLoginTarget())document.getElementById('roleSelect').value='warehouse';
+function managerWorkstationLoginRequested(){return new URLSearchParams(location.search).get('manager')==='1';}
+if(managerWorkstationLoginRequested())document.getElementById('roleSelect').value='manager';
 async function login(){
   const t=document.getElementById('tokenInput').value.trim().replace(/\s+/g,'');
   const r=document.getElementById('roleSelect').value;
