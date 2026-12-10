@@ -3022,14 +3022,13 @@ const ROLES={
   qc:       {label:'品管',  color:'#f5b942', tabs:['dashboard','ops','qc','inbound','announce','notes','videos','leave','stocklog','schedule']},
   // 採購：兼生管，可查看訂單、領料、排程，並處理生產流程節點
   purchase: {label:'採購',  color:'#a78bfa', tabs:['dashboard','ops','orders','inventory','purchaseLedger','picking','inbound','analytics','announce','notes','videos','leave','stocklog','schedule']},
-  production:{label:'生管', color:'#2dd4bf', tabs:['schedule','orders','outings']},
+  production:{label:'生管', color:'#2dd4bf', tabs:['schedule','orders','leave']},
   // 檢視：只看主要流程，不具備建立、修改、刪除、審核等操作權限
   viewer:   {label:'檢視',  color:'#94a3b8', tabs:['dashboard','ops','announce','notes','videos','orders','corders','picking','inventory','inbound','qc','leave','schedule']},
   ai:       {label:'AI',    color:'#22d3ee', tabs:['dashboard','ops','announce','notes','videos','orders','corders','picking','inventory','purchaseLedger','inbound','qc','schedule','analytics','customers','leave','stocklog','health','permissions']},
 };
 const TAB_LABELS={dashboard:'📊 總覽',ops:'🖥️ 看板',health:'🩺 健康檢查',permissions:'🔐 權限設定',announce:'📢 公告',notes:'📝 記事',videos:'🎬 影音專區',orders:'📋 訂單',corders:'🛒 C端訂單',customers:'🏢 客戶',picking:'🗂️ 領料',inventory:'📦 庫存',inbound:'📥 入料',qc:'✅ 品管',analytics:'📈 營運分析',leave:'🗓️ 請假',stocklog:'📊 異動記錄',schedule:'🧭 進度中心'};
 TAB_LABELS.purchaseLedger='🧾 進銷存';
-TAB_LABELS.outings='🚪 外出';
 function isAdminRole(role=ROLE){return role==='vic'||role==='manager';}
 function isViewOnly(role=ROLE){return ['viewer','ai','production'].includes(role);}
 function canWriteNotes(role=ROLE){return !!role&&role!=='viewer'&&role!=='production';}
@@ -8791,7 +8790,7 @@ async function loadRoleComplements(){
 }
 async function loadTabData(tab,{force=false}={}){
   if(tab==='customers'&&(force||!isFresh('customers')))return loadCustomersOnly();
-  if(tab==='leave'&&(force||!isFresh('leaves')))return loadLeavesOnly();
+  if(tab==='leave'&&ROLE!=='production'&&(force||!isFresh('leaves')))return loadLeavesOnly();
   if(tab==='announce'&&(force||!isFresh('announces')))return loadAnnouncesOnly();
   if(tab==='notes'&&(force||!isFresh('notes')))return loadNotes();
   if(tab==='corders'&&(force||!isFresh('corders')))return loadCorders();
@@ -9810,7 +9809,7 @@ function switchTab(tab){
 }
 function showTab(tab){CURRENT_TAB=tab;buildNav();renderTab(tab);}
 function pill(t){const[bg,c]=Object.prototype.hasOwnProperty.call(PILL,t)?PILL[t]:['#1f2640','#6b7a9e'];return`<span class="pill" style="background:${bg};color:${c}">${escapeHtml(t||'—')}</span>`;}
-function renderTab(tab){const c=document.getElementById('mainContent');if(tab==='announce'){c.innerHTML=renderAnnounce();return;}if(tab==='notes'){c.innerHTML=renderNotes();return;}if(tab==='videos'){c.innerHTML=renderMediaHub();return;}if(tab==='leave'){c.innerHTML=renderLeave();return;}if(tab==='permissions'){c.innerHTML=renderPermissionSettings();return;}if(tab==='dashboard')c.innerHTML=renderDashboard();else if(tab==='ops'||tab==='outings')renderStaffOutingsPage(c,tab);else if(tab==='health')c.innerHTML=renderHealthCheck();else if(tab==='orders')c.innerHTML=renderOrders();else if(tab==='customers')c.innerHTML=renderCustomers();else if(tab==='inventory')c.innerHTML=renderInventory();else if(tab==='picking')c.innerHTML=renderPicking();else if(tab==='inbound')c.innerHTML=renderInbound();else if(tab==='qc')c.innerHTML=renderQCTab();else if(tab==='analytics'){if(window._analyticsLoadAttempted){c.innerHTML=renderAnalytics();}else{c.innerHTML='<div class="loading-row"><div class="spin"></div>載入營運分析...</div>';loadAnalyticsData().then(()=>{if(CURRENT_TAB==='analytics')c.innerHTML=renderAnalytics();});}}else if(tab==='stocklog'){if(isFresh('stocklog')){c.innerHTML=renderStockLog();}else{c.innerHTML='<div class="loading-row"><div class="spin"></div>載入異動記錄...</div>';loadStockLog().then(()=>{if(CURRENT_TAB==='stocklog')c.innerHTML=renderStockLog();});}}
+function renderTab(tab){const c=document.getElementById('mainContent');if(tab==='announce'){c.innerHTML=renderAnnounce();return;}if(tab==='notes'){c.innerHTML=renderNotes();return;}if(tab==='videos'){c.innerHTML=renderMediaHub();return;}if(tab==='leave'){renderLeavePage(c);return;}if(tab==='permissions'){c.innerHTML=renderPermissionSettings();return;}if(tab==='dashboard')c.innerHTML=renderDashboard();else if(tab==='ops')renderStaffOutingsPage(c,tab);else if(tab==='health')c.innerHTML=renderHealthCheck();else if(tab==='orders')c.innerHTML=renderOrders();else if(tab==='customers')c.innerHTML=renderCustomers();else if(tab==='inventory')c.innerHTML=renderInventory();else if(tab==='picking')c.innerHTML=renderPicking();else if(tab==='inbound')c.innerHTML=renderInbound();else if(tab==='qc')c.innerHTML=renderQCTab();else if(tab==='analytics'){if(window._analyticsLoadAttempted){c.innerHTML=renderAnalytics();}else{c.innerHTML='<div class="loading-row"><div class="spin"></div>載入營運分析...</div>';loadAnalyticsData().then(()=>{if(CURRENT_TAB==='analytics')c.innerHTML=renderAnalytics();});}}else if(tab==='stocklog'){if(isFresh('stocklog')){c.innerHTML=renderStockLog();}else{c.innerHTML='<div class="loading-row"><div class="spin"></div>載入異動記錄...</div>';loadStockLog().then(()=>{if(CURRENT_TAB==='stocklog')c.innerHTML=renderStockLog();});}}
   else if(tab==='purchaseLedger'){c.innerHTML=renderPurchaseLedger();loadPurchaseLedger();}
   else if(tab==='schedule'){c.innerHTML=renderProgressCenter();}
   else if(tab==='corders'){
@@ -9830,33 +9829,47 @@ function taipeiDateKey(value=new Date()){
 }
 function todayStr(){return taipeiDateKey(new Date());}
 
-let staffOutingsPanel=null;
+const staffOutingsPanels={};
 function resetStaffOutings(){
-  staffOutingsPanel?.remove();
-  staffOutingsPanel=null;
+  for(const tab of Object.keys(staffOutingsPanels)){
+    staffOutingsPanels[tab].remove();
+    delete staffOutingsPanels[tab];
+  }
+}
+
+function canOpenStaffOutings(){
+  return !!TOKEN&&!!ROLES[ROLE]&&ROLE!=='ai';
+}
+
+function openStaffOutings(){
+  if(!canOpenStaffOutings()||!ROLES[ROLE].tabs.includes('leave'))return;
+  window._LEAVE_SUB='outings';
+  switchTab('leave');
 }
 
 function renderStaffOutingsPage(container,tab){
-  const board=tab==='ops'?renderOpsBoard():'';
-  if(!TOKEN||!ROLES[ROLE]||ROLE==='ai'||(tab==='outings'&&ROLE!=='production')){
+  const onBoard=tab==='ops';
+  const board=onBoard?renderOpsBoard():'';
+  if(!canOpenStaffOutings()){
     container.innerHTML=board;
     return;
   }
-  if(container.firstElementChild!==staffOutingsPanel||!staffOutingsPanel){
-    container.innerHTML='';
-    if(!staffOutingsPanel)staffOutingsPanel=createStaffOutingsPanel();
-    container.append(staffOutingsPanel);
-    staffOutingsPanel.refresh(true);
+  const panel=staffOutingsPanels[tab]??=createStaffOutingsPanel(tab);
+  if(panel.parentElement!==container){
+    container.innerHTML=!onBoard&&ROLE!=='production'?renderLeaveModuleTabs('outings'):'';
+    container.append(panel);
+    panel.refresh(true);
   }
-  staffOutingsPanel.nextElementSibling?.remove();
+  panel.nextElementSibling?.remove();
   if(board)container.insertAdjacentHTML('beforeend',board);
 }
 
-function createStaffOutingsPanel(){
+function createStaffOutingsPanel(tab){
   const panel=document.createElement('section');
   panel.className='staff-outings';
   panel.setAttribute('aria-label','人員外出');
-  const canWrite=ROLE!=='viewer';
+  const onBoard=tab==='ops';
+  const canWrite=!onBoard&&ROLE!=='viewer';
   panel.innerHTML=`
     <h2>人員外出</h2>
     ${canWrite?`<form class="staff-outing-form">
@@ -9867,16 +9880,17 @@ function createStaffOutingsPanel(){
     <p class="staff-outing-meta" data-outing-status role="status"></p>
     <h3 data-outing-count>目前外出</h3>
     <div data-outing-active>載入外出狀態中…</div>
-    <button class="btn btn-ghost" type="button" data-outing-refresh>更新看板</button>
+    <button class="btn btn-ghost" type="button" data-outing-refresh>更新外出狀態</button>
+    ${onBoard&&ROLES[ROLE].tabs.includes('leave')?'<button class="btn btn-ghost" type="button" onclick="openStaffOutings()">前往請假分頁</button>':''}
     <details class="staff-outing-history" data-outing-presence hidden>
       <summary>未登記外出</summary>
       <p class="staff-outing-meta"></p>
     </details>
-    <details class="staff-outing-history">
+    ${onBoard?'':`<details class="staff-outing-history">
       <summary>每日外出紀錄</summary>
       <div class="staff-outing-tools"><label>返回日期<input class="inp" type="date" required></label></div>
       <div data-outing-history></div>
-    </details>`;
+    </details>`}`;
   const form=panel.querySelector('form');
   const employee=form?.querySelector('select');
   const destination=form?.querySelector('input');
@@ -9891,7 +9905,7 @@ function createStaffOutingsPanel(){
   let today=todayStr(),readVersion=0,rosterVersion=0,busy=false,pendingStart=null,clockOffset=0;
   let activeMarkup='',historyMarkup='';
   let employeeNames=null,activeRows=null;
-  date.value=today;
+  if(date)date.value=today;
 
   const duration=ms=>{
     const minutes=Math.max(0,Math.floor(ms/60000));
@@ -9899,7 +9913,7 @@ function createStaffOutingsPanel(){
   };
   const localTime=value=>clock.format(new Date(value));
   const details=row=>`<strong>${escapeHtml(row.employee)}</strong> · ${escapeHtml(row.destination)}`;
-  const live=()=>staffOutingsPanel===panel;
+  const live=()=>staffOutingsPanels[tab]===panel;
   const fetchOutings=async(path='',command)=>{
     const response=await fetch(PROXY+'/api/staff-outings'+path,{
       headers:erpWorkerHeaders(command?{'Content-Type':'application/json'}:{}),
@@ -9941,18 +9955,17 @@ function createStaffOutingsPanel(){
       employeeNames=null;
       renderPresence();
       if(!form)return;
-      employee.replaceChildren(new Option('名單讀取失敗，請更新看板',''));
+      employee.replaceChildren(new Option('名單讀取失敗，請更新外出狀態',''));
       employee.disabled=submit.disabled=true;
     }
   };
   const refresh=async()=>{
     const requestId=++readVersion;
     const newToday=todayStr();
-    if(date.value===today)date.value=newToday;
+    if(date&&(!date.value||date.value===today))date.value=newToday;
     today=newToday;
-    if(!date.value)date.value=today;
     try{
-      const data=await fetchOutings('?'+new URLSearchParams({day:date.value}));
+      const data=await fetchOutings('?'+new URLSearchParams({day:date?.value||today}));
       if(!live()||requestId!==readVersion)return;
       clockOffset=data.serverNow-Date.now();
       activeRows=data.active;
@@ -9963,10 +9976,12 @@ function createStaffOutingsPanel(){
         ${canWrite?`<button class="btn btn-ghost" type="button" data-outing-return="${escapeHtml(row.id)}" aria-label="${escapeHtml(row.employee)}已返回">已返回</button>`:''}</li>`).join('')}</ul>`:
         '<p class="staff-outing-empty">目前無人登記外出。</p>';
       if(activeMarkup!==nextActive){active.innerHTML=nextActive;activeMarkup=nextActive;}
-      const nextHistory=data.returned.length?`<p class="staff-outing-meta">已返回 ${data.returned.length} 筆</p><ul class="staff-outing-list">${data.returned.map(row=>`
-        <li><div>${details(row)}<div class="staff-outing-meta">${localTime(row.started_at)} 外出 → ${localTime(row.returned_at)} 返回 · ${duration(row.returned_at-row.started_at)}</div></div></li>`).join('')}</ul>`:
-        '<p class="staff-outing-empty">這天沒有已返回的紀錄。</p>';
-      if(historyMarkup!==nextHistory){history.innerHTML=nextHistory;historyMarkup=nextHistory;}
+      if(history){
+        const nextHistory=data.returned.length?`<p class="staff-outing-meta">已返回 ${data.returned.length} 筆</p><ul class="staff-outing-list">${data.returned.map(row=>`
+          <li><div>${details(row)}<div class="staff-outing-meta">${localTime(row.started_at)} 外出 → ${localTime(row.returned_at)} 返回 · ${duration(row.returned_at-row.started_at)}</div></div></li>`).join('')}</ul>`:
+          '<p class="staff-outing-empty">這天沒有已返回的紀錄。</p>';
+        if(historyMarkup!==nextHistory){history.innerHTML=nextHistory;historyMarkup=nextHistory;}
+      }
       active.querySelectorAll('button').forEach(button=>{button.disabled=busy;});
       tick();
     }catch(error){
@@ -9975,7 +9990,7 @@ function createStaffOutingsPanel(){
       renderPresence();
       count.textContent='目前外出狀態未確認';
       active.textContent=error.message;
-      history.textContent='暫時無法讀取每日紀錄。';
+      if(history)history.textContent='暫時無法讀取每日紀錄。';
       activeMarkup=historyMarkup='';
     }
   };
@@ -10021,7 +10036,7 @@ function createStaffOutingsPanel(){
     const button=event.target.closest('[data-outing-return]');
     if(button)send({type:'return',id:button.dataset.outingReturn});
   });
-  date.addEventListener('change',refresh);
+  date?.addEventListener('change',refresh);
   panel.refresh=(withRoster=false)=>{
     if(withRoster&&!busy)refreshRoster();
     return refresh();
@@ -21587,7 +21602,7 @@ function openLeavePrint(id){
   openLeavePrintPreview([l]);
 }
 function openLeavePrintPreview(rows){
-  if(!ROLES[ROLE]?.tabs.includes('leave')){showToast('目前角色無法檢視請假','warn');return;}
+  if(ROLE==='production'||!ROLES[ROLE]?.tabs.includes('leave')){showToast('目前角色無法檢視請假','warn');return;}
   document.getElementById('modalInner').innerHTML=`<h3>列印請假單</h3>
     <p style="color:var(--text2);font-size:12px">已選 ${rows.length} 筆，每張 B5 上下排兩份；奇數筆最後留白。請選 B5（JIS，182 × 257 mm）、直向、100%，關閉頁首與頁尾。長事由會拆為標示續頁的單據。</p>
     <p style="color:var(--text3);font-size:12px">內容依目前已載入紀錄；如剛在 Notion 修改，請先重新整理請假清單。</p>
@@ -21621,14 +21636,31 @@ async function printLeaveDocument(){
   }catch(e){showToast('無法開啟列印視窗，請使用電腦版瀏覽器重試','warn');}
 }
 
+function renderLeavePage(container){
+  if(canOpenStaffOutings()&&(ROLE==='production'||window._LEAVE_SUB==='outings')){
+    renderStaffOutingsPage(container,'leave');
+    return;
+  }
+  if(ROLE==='production'){container.innerHTML='';return;}
+  container.innerHTML=renderLeave();
+}
+
+function renderLeaveModuleTabs(active){
+  const options=[['record','📋 請假紀錄'],['calendar','📅 月曆'],['stats','📊 請假統計']];
+  if(canOpenStaffOutings())options.push(['outings','🚪 人員外出']);
+  return `<div class="module-tabs">
+    ${options.map(([key,label])=>`
+    <button class="module-tab${active===key?' active':''}" onclick="window._LEAVE_SUB='${key}';renderTab('leave')">${label}</button>`).join('')}
+  </div>`;
+}
+
 function renderLeave(){
-  if(!window._LEAVE_SUB) window._LEAVE_SUB='record';
   if(!window._LEAVE_DATE) window._LEAVE_DATE='0';
   if(!window._leaveStatsLoaded&&!window._leaveStatsLoading){
     window._leaveStatsLoading=true;
     loadLeaveStats().then(()=>{window._leaveStatsLoaded=true;window._leaveStatsLoading=false;if(CURRENT_TAB==='leave')renderTab('leave');}).catch(()=>{window._leaveStatsLoading=false;});
   }
-  const LSUB = window._LEAVE_SUB;
+  const LSUB = ['calendar','stats'].includes(window._LEAVE_SUB)?window._LEAVE_SUB:'record';
   const LDATE = window._LEAVE_DATE;
 
   const _notionBar=`<div class="notion-bar">
@@ -21657,10 +21689,7 @@ function renderLeave(){
   const history = _applyLeaveFilter(leaves.filter(l=>l.status!=='待審核'));
 
   // ── Tab 標籤 ──
-  const tabs=`<div class="module-tabs">
-    ${[['record','📋 請假紀錄'],['calendar','📅 月曆'],['stats','📊 請假統計']].map(([k,l])=>`
-    <button class="module-tab${LSUB===k?' active':''}" onclick="window._LEAVE_SUB='${k}';renderTab('leave')">${l}</button>`).join('')}
-  </div>`;
+  const tabs=renderLeaveModuleTabs(LSUB);
 
   // ═══════════════════════════
   // Tab 1：請假紀錄
@@ -30194,8 +30223,14 @@ window.onload=async ()=>{
 
 document.addEventListener('visibilitychange',refreshVisibleProduction);
 setInterval(refreshVisibleProduction,60000);
-setInterval(()=>{if(staffOutingsPanel?.isConnected&&!document.hidden)staffOutingsPanel.refresh();},30000);
-setInterval(()=>{if(staffOutingsPanel?.isConnected&&!document.hidden)staffOutingsPanel.tick();},10000);
+setInterval(()=>{
+  const panel=staffOutingsPanels[CURRENT_TAB];
+  if(panel?.isConnected&&!document.hidden)panel.refresh();
+},30000);
+setInterval(()=>{
+  const panel=staffOutingsPanels[CURRENT_TAB];
+  if(panel?.isConnected&&!document.hidden)panel.tick();
+},10000);
 
 // 初始化（頁面載入時）
 (function(){

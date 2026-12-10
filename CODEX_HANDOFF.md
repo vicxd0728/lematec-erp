@@ -2,7 +2,7 @@
 
 ## Staff outings
 
-- Staff use 看板 → 人員外出. The 生管 role reaches the same panel from 外出. The Worker reads only the names from the existing Notion employee leave statistics roster and groups identical names across years. The Notion roster has no separate person key or active employment field in this workflow.
+- Staff register departures and returns under 請假 → 人員外出. The 生管 role opens that panel directly from 請假. 看板 shows current outings and links to the leave tab. The Worker reads only the names from the existing Notion employee leave statistics roster and groups identical names across years. The Notion roster has no separate person key or active employment field in this workflow.
 - The Worker uses the existing ERP bearer and operational role boundary. Viewer reads only. AI has no access to this route. An isolated SQLite object under the existing Durable Object binding stores outing and return receipts. The selected employee is the subject, while the staff role is recorded as the operator context. The shared ERP credential does not prove individual identity.
 - The Worker supplies timestamps and allows one open record per employee name. A retry with the original operation ID returns the same record. Returning closes that exact record, including outings that cross midnight. Daily history groups records by return date in Asia/Taipei. The roster and leave records are never written by this feature.
 - If a release needs to be reverted, revert the Pages and Worker code without deleting the object. Outing data remains available to a compatible Worker. Exercise start, shared readback, and return in an isolated environment before enabling the production UI.
