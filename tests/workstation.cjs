@@ -39,6 +39,89 @@ async function fixture(){
   return {source,command,send,run,db,now,storage};
 }
 
+test('staffing uses exact working segments and permits later counts without starting the clock',async t=>{
+  let now=Date.parse('2026-12-08T08:00:00+08:00');
+  t.mock.method(Date,'now',()=>now);
+  const {source,send,db}=await fixture();
+  const original={...source,planned:60,kind:'assembly',erpStatus:'生產中'};
+  const workUnitId=randomUUID();
+  const change=(type,version,extra={},requestId=randomUUID())=>({
+    kind:'event',source:original,actorRole:'production',floorView:true,erpPlanning:true,
+    command:{type,requestId,expectedVersion:version,workUnitId,occurredAt:new Date(now).toISOString(),quantityDelta:0,...extra},
+  });
+  const start=change('start',0,{crewSize:3},workUnitId);
+  assert.equal((await send(start)).batches[0].staffing.current,3);
+  await send({...start,command:{...start.command,crewSize:4}},409);
+  now+=60*60000;
+  await send(change('crew_change',2,{crewSize:0}),400);
+  const crew=change('crew_change',2,{crewSize:5});
+  const updated=await send(crew);
+  assert.equal(updated.batches[0].staffing.current,5);
+  assert.equal(updated.batches[0].runningSince,Date.parse(start.command.occurredAt));
+  assert.equal((await send(crew)).duplicate,true);
+  now+=30*60000;
+  const stopped=await send(change('end_session',3,{quantityDeferred:true}));
+  assert.equal(stopped.batches[0].activeMs,90*60000);
+  assert.equal(stopped.batches[0].staffing.personMs,330*60000);
+  assert.equal(stopped.batches[0].quantity,0);
+  assert.equal(stopped.event.quantityDeferred,true);
+  now+=15*60000;
+  const filled=await send(change('report',4,{quantityDelta:60}));
+  assert.equal(filled.batches[0].status,'paused');
+  assert.equal(filled.batches[0].runningSince,null);
+  const finished=await send(change('finish',5));
+  assert.equal(finished.batches[0].timing.pausedMs,15*60000);
+  const handoff=change('handoff',6,{finishEventId:finished.batches[0].finishEventId});
+  handoff.actorRole='manager';handoff.floorView=false;
+  assert.equal((await send(handoff)).staffing.observed,5.5);
+  assert.equal((await send(handoff)).duplicate,true);
+  assert.equal(db.prepare('SELECT count(*) n FROM floor_labor_samples').get().n,1);
+  const reread=await send({kind:'read',source:original,actorRole:'production',erpPlanning:true});
+  assert.deepEqual(reread.batches[0].staffing,{current:null,last:5,personMs:330*60000,untrackedMs:0});
+  assert.equal(reread.staffing.remaining,0);
+});
+
+test('staffing quotes use the exact order, planned windows, existing progress and an audited baseline',async t=>{
+  const now=Date.parse('2026-12-09T07:00:00+08:00');
+  t.mock.method(Date,'now',()=>now);
+  const {source,send,db}=await fixture();
+  const original={...source,kind:'assembly',planned:1000,erpStatus:'待領料',due:'2026-12-11',writable:false};
+  const request=(actorRole,command)=>({kind:'staffing',source:original,actorRole,command});
+  const command={type:'staffing-forecast',crewSize:5,scenarioRate:null,postMinutes:60,windows:[
+    {from:'2026-12-09T08:00+08:00',to:'2026-12-09T16:00+08:00'},
+    {from:'2026-12-10T08:00+08:00',to:'2026-12-10T16:00+08:00'},
+    {from:'2026-12-11T08:00+08:00',to:'2026-12-11T16:00+08:00'},
+  ]};
+  assert.equal((await send(request('production',command))).forecast.rate,null);
+  await send(request('warehouse',command),403);
+  const baseline={type:'staffing-baseline',requestId:randomUUID(),expectedVersion:0,personMinutes:6,reason:'QA 工時'};
+  await send(request('production',baseline),403);
+  assert.equal((await send(request('manager',baseline))).staffing.baseline.version,1);
+  assert.equal((await send(request('manager',baseline))).duplicate,true);
+  await send(request('manager',{...baseline,personMinutes:7}),409);
+  await send(request('vic',{...baseline,requestId:randomUUID()}),409);
+  const expected=await send(request('production',command));
+  assert.equal(expected.forecast.workMinutes,1200);
+  assert.equal(expected.forecast.deliveryAt,'2026-12-11T05:00:00.000Z');
+  assert.equal(expected.forecast.late,false);
+  const noSlots=await send(request('vic',{...command,windows:[]}));
+  assert.equal(noSlots.forecast.finishAt,null);
+  const less=await send(request('vic',{...command,crewSize:4}));
+  assert.equal(less.forecast.missingMinutes,60);
+  assert.equal(less.forecast.insufficientByDue,true);
+  const late=await send({...request('manager',command),source:{...original,due:'2026-12-11T12:00:00+08:00'}});
+  assert.equal(late.forecast.late,true);
+  await send(request('production',{...command,windows:[command.windows[0],command.windows[0]]}),400);
+  const noQtyChange=db.prepare('SELECT count(*) n FROM floor_events').get().n;
+  assert.equal(noQtyChange,0);
+  db.prepare('INSERT INTO floor_totals (order_id,body) VALUES (?,?)').run(source.id,JSON.stringify({quantity:100}));
+  const afterProgress=await send(request('production',{...command,scenarioRate:5}));
+  assert.equal(afterProgress.forecast.remaining,900);
+  assert.equal(afterProgress.forecast.workMinutes,900);
+  assert.equal(afterProgress.forecast.rateSource,'scenario');
+  assert.equal(db.prepare('SELECT count(*) n FROM floor_staffing_baseline_events').get().n,1);
+});
+
 test('server stops an unattended clock at 12 hours and confirms exact elapsed time and quantity once',async t=>{
   let now=Date.parse('2026-12-08T08:00:00+08:00');
   t.mock.method(Date,'now',()=>now);
@@ -634,6 +717,19 @@ test('worker denies anonymous and disallowed role requests and keeps exact order
   assert.equal((await read('warehouse',false)).status,401);
   assert.equal((await read('viewer')).status,403);
   assert.equal(stored,undefined);
+  const staffRoute=new URL('https://offline.invalid/api/workstation/events?planning=1');
+  const callStaffing=(role,type,id=orderId)=>context.erpWorkstation(new Request(staffRoute,{method:'POST',headers:{
+    Authorization:'Bearer fake','X-ERP-Role':role,'Content-Type':'application/json',
+  },body:JSON.stringify({type,orderId:id})}),env,{},staffRoute);
+  assert.equal((await callStaffing('warehouse','staffing-forecast')).status,403);
+  assert.equal((await callStaffing('production','staffing-baseline')).status,403);
+  assert.equal((await callStaffing('production','staffing-forecast',randomUUID())).status,404);
+  assert.equal((await callStaffing('production','staffing-forecast')).status,200);
+  assert.equal(stored.kind,'staffing');
+  assert.equal(stored.source.id,orderId);
+  assert.equal(materialReads,0);
+  sourceReads=0;
+  stored=undefined;
   const readSummary=(role,id=orderId,method='GET',authorization='Bearer fake')=>{
     const route=new URL('https://offline.invalid/api/workstation/order-summary?id='+id);
     return context.erpWorkstation(new Request(route,{method,headers:{'X-ERP-Role':role,...(authorization?{Authorization:authorization}:{})}}),env,{},route);

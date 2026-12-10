@@ -2296,9 +2296,9 @@ function floorProductionHistoryLink(o){
   if(!isSfgProductionOrder(o)&&!['domestic','overseas','國內','國外'].includes(o.orderType))return '';
   return `<a class="btn btn-ghost btn-xs" href="/workstation/?order=${o.id}&amp;history=1" data-production-order="${o.id}" onclick="if(openErpProductionOrder(this.dataset.productionOrder,true))return false" target="_blank" rel="noopener">生產紀錄</a>`;
 }
-function openErpProductionOrder(id,history=false,reportFocus=null){
+function openErpProductionOrder(id,history=false,reportFocus=null,staffing=false){
   if(!ROLES[ROLE]?.tabs.includes('schedule')||!window.erpWorkstation?.allowed())return false;
-  window.erpWorkstation.openEmbedded(id,history,reportFocus);
+  window.erpWorkstation.openEmbedded(id,history,reportFocus,staffing);
   progressCenterView='workstation';
   switchTab('schedule');
   return true;
@@ -14055,6 +14055,7 @@ function renderProductionQueue(){
     ${row.status==='可派工'?'<p><strong>可派工</strong></p>':''}
     <p>${escapeHtml(row.next)}</p>
     ${row.status==='可派工'?`<button type="button" class="btn btn-blue btn-sm" data-order-id="${escapeHtml(row.id)}" onclick="openErpProductionOrder(this.dataset.orderId)">到生管派工</button>`:''}
+    ${['vic','manager','production'].includes(ROLE)?`<button type="button" class="btn btn-ghost btn-sm" data-order-id="${escapeHtml(row.id)}" onclick="openErpProductionOrder(this.dataset.orderId,false,null,true)">人力與交期試算</button>`:''}
     ${canViewPicking&&row.pickRows.some(pick=>pick.id)?`<details class="order-work-hint" data-queue-pick-details="${escapeHtml(row.id)}">
       <summary>查看領料明細（${row.pickRows.length} 筆）</summary>
       ${row.pickRows.length===1&&row.pickRows[0].items?.length?`<ul>${row.pickRows[0].items.map(item=>
@@ -14076,6 +14077,12 @@ function renderProductionQueue(){
     ${!cards?'<p role="status">目前沒有待排程或仍可派工的組立單。</p>':''}`;
 }
 
+function productionStaffingLink(order){
+  if(!['vic','manager','production'].includes(ROLE)||!erpOrderInProductionScope(order)||
+    !['待領料','待排程','生產中'].includes(order.status))return '';
+  const id=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(order.id||'');
+  return id?`<button type="button" class="btn btn-ghost btn-sm" data-order-id="${escapeHtml(order.id)}" onclick="openErpProductionOrder(this.dataset.orderId,false,null,true)">人力與交期試算</button>`:'';
+}
 function renderProgressOrders(){
   if(!window._coreLoaded&&!orders.length)return '<div class="info-warn" role="status">訂單資料尚未載入，暫不顯示進度數字；請等待主資料載入或使用右上角同步。</div>';
   const today=todayStr();
@@ -14117,7 +14124,7 @@ function renderProgressOrders(){
       ${filtered.length?`<div style="display:grid;gap:8px">${filtered.slice(0,progressOrderVisibleLimit).map(o=>{
         const late=progressDueBucket(o.deadline,today,soonDay)==='overdue';
         const next=progressOrderActionTarget(o);
-        return `<div style="border:1px solid ${late||o.status==='品檢異常'?'rgba(245,101,101,.32)':'var(--border)'};background:var(--bg2);border-radius:10px;padding:12px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap"><div style="min-width:190px;flex:1"><div style="font-weight:750">${escapeHtml(o.no||'未編號')} ${pill(o.status)} <span style="font-size:.7rem;color:var(--text3)">${escapeHtml(progressOrderKind(o))}</span></div><div style="font-size:.75rem;color:var(--text2);margin-top:4px">${escapeHtml(o.customer||o.cust||'—')} · ${escapeHtml(orderProductName(o)||o.matCode||'—')} × ${Number(o.qty)||0}</div><div style="font-size:.72rem;color:${late||o.status==='品檢異常'?'var(--red)':'var(--text3)'};margin-top:5px">交期 ${escapeHtml(o.deadline||'未填')} · ${escapeHtml(progressDueLabel(o.deadline,today))}</div><div style="font-size:.72rem;color:var(--text2);margin-top:3px">狀態提示：${escapeHtml(progressOrderNextAction(o))}；實際領料／品檢請查紀錄。</div></div><div style="display:flex;gap:6px;flex-wrap:wrap">${next?`<button type="button" class="btn btn-blue btn-sm" onclick="progressOpenNextStep('${o.id}')">${escapeHtml(next.label)}</button>`:''}<button class="btn btn-ghost btn-sm" onclick="openOrderTimeline('${o.id}')">查驗進度</button><button class="btn btn-ghost btn-sm" onclick="progressOpenSupplyForOrder('${o.id}')">查外包工作</button></div></div>`;
+        return `<div style="border:1px solid ${late||o.status==='品檢異常'?'rgba(245,101,101,.32)':'var(--border)'};background:var(--bg2);border-radius:10px;padding:12px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap"><div style="min-width:190px;flex:1"><div style="font-weight:750">${escapeHtml(o.no||'未編號')} ${pill(o.status)} <span style="font-size:.7rem;color:var(--text3)">${escapeHtml(progressOrderKind(o))}</span></div><div style="font-size:.75rem;color:var(--text2);margin-top:4px">${escapeHtml(o.customer||o.cust||'—')} · ${escapeHtml(orderProductName(o)||o.matCode||'—')} × ${Number(o.qty)||0}</div><div style="font-size:.72rem;color:${late||o.status==='品檢異常'?'var(--red)':'var(--text3)'};margin-top:5px">交期 ${escapeHtml(o.deadline||'未填')} · ${escapeHtml(progressDueLabel(o.deadline,today))}</div><div style="font-size:.72rem;color:var(--text2);margin-top:3px">狀態提示：${escapeHtml(progressOrderNextAction(o))}；實際領料／品檢請查紀錄。</div></div><div style="display:flex;gap:6px;flex-wrap:wrap">${next?`<button type="button" class="btn btn-blue btn-sm" onclick="progressOpenNextStep('${o.id}')">${escapeHtml(next.label)}</button>`:''}${productionStaffingLink(o)}<button class="btn btn-ghost btn-sm" onclick="openOrderTimeline('${o.id}')">查驗進度</button><button class="btn btn-ghost btn-sm" onclick="progressOpenSupplyForOrder('${o.id}')">查外包工作</button></div></div>`;
       }).join('')}</div>${filtered.length>progressOrderVisibleLimit?`<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px"><span style="color:var(--text3);font-size:.75rem">已顯示 ${Math.min(progressOrderVisibleLimit,filtered.length)}／${filtered.length} 筆</span><button type="button" class="btn btn-ghost btn-sm" onclick="progressShowMoreOrders()">顯示更多訂單（下一批 40 筆）</button></div>`:''}`:`<div style="padding:24px;text-align:center;color:var(--text3)">目前沒有符合條件的未結案訂單${progressCenterSearch||progressCenterFilter!=='all'?'<div style="margin-top:10px"><button type="button" class="btn btn-ghost btn-sm" onclick="progressResetFilters()">清除搜尋與篩選</button></div>':''}</div>`}
     </div>`;
 }

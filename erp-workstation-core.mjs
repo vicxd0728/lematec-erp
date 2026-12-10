@@ -8,15 +8,19 @@ export const pauseReasons = {
 export const workstationRoles = ['vic','manager','purchase','warehouse','production'];
 export const orderProgressRoles = [...workstationRoles,'sales','viewer','ai'];
 export const workstationId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-export const floorActions=['start','pause','resume','report','finish','end_session','confirm_timeout','rework_done','checkpoint'];
+export const floorActions=['start','pause','resume','crew_change','report','finish','end_session','confirm_timeout','rework_done','checkpoint'];
 export const orderWorkActions=['plan-order','clear-order-plan','record-order-progress'];
+const staffingRoles=['vic','manager','production'];
+const staffingActions=['staffing-forecast','staffing-baseline'];
 const sessionLimitMs=12*60*60*1000;
+const minuteMs=60_000;
+const validCrew=value=>Number.isSafeInteger(value)&&value>=1&&value<=999;
 
 const transitions = {
   unassigned: {dispatch:'ready'},
   ready: {start: 'running'},
-  running: {pause: 'paused', report: 'running', finish: 'done',timeout:'review',end_session:'paused',correct:'running',short_close:'shortClosed',rework_open:'running',rework_done:'running'},
-  paused: {resume: 'running',correct:'paused',short_close:'shortClosed',rework_open:'paused'},
+  running: {pause: 'paused', crew_change:'running', report: 'running', finish: 'done',timeout:'review',end_session:'paused',correct:'running',short_close:'shortClosed',rework_open:'running',rework_done:'running'},
+  paused: {resume: 'running',report:'paused',finish:'done',correct:'paused',short_close:'shortClosed',rework_open:'paused'},
   done: {},
   review: {confirm_timeout:'paused'},
   shortClosed: {reopen:'paused'},
@@ -36,6 +40,12 @@ function project(events,job) {
   let dispatch = null, handoff = null;
   let rework = null,timeout=null;
   let activeMs = 0, pausedMs = 0, closedMs = 0, invalidTimeline = false;
+  let crewSize=null,lastCrewSize=null,crewFrom=null,personMs=0,untrackedMs=0;
+  const closeCrew=time=>{
+    const duration=time-crewFrom;
+    if(crewSize===null)untrackedMs+=duration;
+    else personMs+=duration*crewSize;
+  };
   let previousTime = -Infinity;
   const segments = [], delayedEvents = [], reworkCases = [];
   for (const event of events) {
@@ -46,7 +56,7 @@ function project(events,job) {
     if (!next || event.workUnitId !== job.workUnitId || event.from !== status || event.to !== next ||
         !Number.isFinite(time) || !Number.isFinite(received) || time < previousTime) invalidTimeline = true;
     previousTime = time;
-    if (['start','pause','resume','finish','short_close','reopen'].includes(event.type) &&
+    if (['start','pause','resume','crew_change','finish','short_close','reopen'].includes(event.type) &&
         (received - time > 300_000 || time - received > 60_000)) delayedEvents.push(event.eventId);
 
     const closing = event.type==='finish'||event.type==='short_close'||(sessionEnd&&next==='done');
@@ -76,7 +86,12 @@ function project(events,job) {
         segments.push({kind, durationMs, startAt:openSegment.event.occurredAt, endAt:new Date(endTime).toISOString(),
           ...(kind==='pause'?{pauseReason:openSegment.reason}:{}),
           startEventId:openSegment.event.eventId, endEventId:event.eventId});
-        if (kind === 'work') activeMs += durationMs;
+        if (kind === 'work') {
+          activeMs += durationMs;
+          closeCrew(endTime);
+          crewFrom=null;
+          crewSize=null;
+        }
         else pausedMs += durationMs;
       }
       openSegment = null;
@@ -89,6 +104,14 @@ function project(events,job) {
     if (event.type === 'start' || event.type === 'resume') {
       openSegment = {kind:'work',time,event};
       runningSince = time;
+      crewFrom=time;
+      crewSize=validCrew(event.crewSize)?event.crewSize:null;
+      if(crewSize!==null)lastCrewSize=crewSize;
+    } else if(event.type==='crew_change') {
+      closeCrew(time);
+      crewFrom=time;
+      crewSize=event.crewSize;
+      lastCrewSize=crewSize;
     } else if (event.type === 'pause') {
       openSegment = {kind:'pause',time,event,reason:event.pauseReason??null,note:event.pauseNote??''};
     } else if (event.type === 'reopen') {
@@ -156,7 +179,9 @@ function project(events,job) {
     return report;
   },{registered:0,completed:0,remaining:0,cases:reworkCases});
   const activeRework=rework?{eventId:rework.eventId,required:rework.required,remaining:rework.remaining,reason:rework.reason}:null;
-  return {job, status, version: events.length, quantity, activeMs:timing.activeMs, runningSince, timing, pause, shortClose,timeout,
+  const staffing={current:status==='running'?crewSize:null,last:lastCrewSize,
+    personMs:invalidTimeline?null:personMs,untrackedMs:invalidTimeline?null:untrackedMs};
+  return {job, status, version: events.length, quantity, activeMs:timing.activeMs, runningSince, timing, staffing, pause, shortClose,timeout,
     rework:activeRework,reworkReport,events,...(job.source?{dispatch,handoff,finishEventId:finishEvent?.eventId??null}:{})};
 }
 
@@ -168,7 +193,7 @@ export function openLedger(events, append, job) {
   function accept(command, now = Date.now(), actorRole, actorAccess=null, automaticDispatch=false) {
     if (!command || command.workUnitId !== job.workUnitId) reject(404, '找不到這筆組立工單。');
     const {requestId, expectedVersion, type, occurredAt, quantityDelta: inputDelta,
-      correctsEventId, correctedQuantity,reopensEventId,reworkQuantity,reworkEventId,finishEventId,actualEndAt} = command;
+      correctsEventId, correctedQuantity,reopensEventId,reworkQuantity,reworkEventId,finishEventId,actualEndAt,crewSize,quantityDeferred} = command;
     const reason = typeof command.reason === 'string' ? command.reason.trim() : '';
     const pauseReason = command.pauseReason ?? null;
     const pauseNote = typeof command.pauseNote === 'string' ? command.pauseNote.trim() : '';
@@ -189,6 +214,14 @@ export function openLedger(events, append, job) {
       reject(400, '操作資料不完整。請重新讀取工單後再操作。');
     }
     if(workNote.length>240||(workNote&&!['start','report'].includes(type)))reject(400,'生產內容最多 240 字，可填於開工或回報。');
+    const countsCrew=['start','resume','crew_change'].includes(type);
+    const sessionEnd=['end_session','confirm_timeout'].includes(type);
+    if((crewSize!==undefined&&(!countsCrew||!validCrew(crewSize)))||(type==='crew_change'&&!validCrew(crewSize))){
+      reject(400,'請填 1 至 999 人的整數。');
+    }
+    if(quantityDeferred!==undefined&&(!sessionEnd||quantityDeferred!==true||inputDelta!==0)){
+      reject(400,'件數待補登時請將本次完成件數留空。');
+    }
     const prior = events.find(event => event.requestId === requestId);
     if (prior) {
       const sameDetails = correction
@@ -202,7 +235,8 @@ export function openLedger(events, append, job) {
           ((prior.pauseReason??null)===pauseReason&&(prior.pauseNote??'')===pauseNote));
       if (prior.expectedVersion !== expectedVersion || prior.type !== type ||
           prior.actor !== actorRole || (prior.actorAccess?.id??null)!==(actorAccess?.id??null) ||
-          prior.occurredAt !== occurredAt || (prior.workNote||'')!==workNote || !sameDetails) {
+          prior.occurredAt !== occurredAt || (prior.workNote||'')!==workNote ||
+          prior.crewSize!==crewSize||prior.quantityDeferred!==quantityDeferred||!sameDetails) {
         reject(409, '送出編號已用於另一筆內容。請重新讀取工單。');
       }
       return {event: prior, duplicate: true};
@@ -210,7 +244,6 @@ export function openLedger(events, append, job) {
     const state = project(events,job);
     if (state.timing.state === 'invalid') reject(409, '工時紀錄順序異常，請先由主管核對原始事件。');
     if (expectedVersion !== state.version) reject(409, '工單已由另一個畫面更新。請核對最新狀態後再操作。');
-    const sessionEnd=['end_session','confirm_timeout'].includes(type);
     const next = nextStatus(job,state.status,type,sessionEnd&&state.quantity+inputDelta===job.quantity&&!state.rework);
     if (!next) {
       reject(409, '目前狀態無法執行這個動作。');
@@ -323,7 +356,8 @@ export function openLedger(events, append, job) {
       sourceRef: job.orderId + '/' + job.lineId, type, occurredAt,
       receivedAt: new Date(now).toISOString(), quantityDelta,
       from: state.status, to: next,
-      ...details,...(workNote?{workNote}:{}),
+      ...details,...(workNote?{workNote}:{}),...(crewSize===undefined?{}:{crewSize}),
+      ...(quantityDeferred?{quantityDeferred:true}:{}),
     };
     append(event);
     events.push(event);
@@ -600,6 +634,92 @@ function batchState(sql,row,source,now) {
   return {...state,sourceMatches:current,estimate:{sampleCount:rates.length,remaining,workMs,finishAt}};
 }
 
+function staffingProfile(sql,productId,now) {
+  const rates=[...sql.exec('SELECT person_ms_per_unit FROM floor_labor_samples WHERE product_id=? AND station_id=? AND submitted_at>=? ORDER BY submitted_at DESC LIMIT 100',
+    productId,'assembly',now-180*86400000)].map(row=>row.person_ms_per_unit).sort((a,b)=>a-b);
+  const index=Math.floor(rates.length/2);
+  const observed=rates.length
+    ? (rates.length%2?rates[index]:(rates[index-1]+rates[index])/2)/minuteMs
+    : null;
+  const saved=[...sql.exec('SELECT body FROM floor_staffing_baselines WHERE product_id=?',productId)][0];
+  return {observed,sampleCount:rates.length,baseline:saved?JSON.parse(saved.body):null};
+}
+
+function staffingOrder(sql,source,now) {
+  if(!workstationId.test(source.productId||'')||!Number.isSafeInteger(source.planned)||source.planned<1||
+    !['待領料','待排程','生產中'].includes(source.erpStatus))return null;
+  const link=planningLink(sql,source.id);
+  const orderId=link?.id||source.id;
+  const totals=[...sql.exec('SELECT body FROM floor_totals WHERE order_id=?',orderId)][0];
+  const finished=totals?JSON.parse(totals.body).quantity:(orderWorkRow(sql,orderId)?.progress?.quantity??0);
+  const remaining=Math.max(0,source.planned-finished);
+  return {remaining,linked:!!link,...staffingProfile(sql,source.productId,now)};
+}
+
+function staffingForecast(profile,source,command,now) {
+  const {crewSize,windows,postMinutes,scenarioRate}=command;
+  if(!validCrew(crewSize)||!Array.isArray(windows)||windows.length>14||
+    !Number.isSafeInteger(postMinutes)||postMinutes<0||postMinutes>10080||
+    (scenarioRate!==null&&(!Number.isFinite(scenarioRate)||scenarioRate<=0||scenarioRate>10080))){
+    reject(400,'請核對預計人數、每件人分鐘、可用時段及品檢／包裝時間。');
+  }
+  const slots=windows.map(window=>({from:Date.parse(window?.from),to:Date.parse(window?.to)})).sort((a,b)=>a.from-b.from);
+  if(slots.some((slot,index)=>!Number.isFinite(slot.from)||!Number.isFinite(slot.to)||
+    slot.to<=slot.from||slot.to-slot.from>16*60*minuteMs||(index>0&&slot.from<slots[index-1].to))){
+    reject(400,'組裝時段須互不重疊，結束晚於開始，每段最多 16 小時。');
+  }
+  const rate=scenarioRate??profile.baseline?.personMinutes??profile.observed;
+  const rateSource=scenarioRate!==null?'scenario':profile.baseline?'baseline':'observed';
+  if(rate===null||profile.remaining===0)return {remaining:profile.remaining,rate:null};
+  const workMinutes=Math.ceil(profile.remaining*rate/crewSize);
+  if(!Number.isSafeInteger(workMinutes*minuteMs))reject(400,'訂單數量或試算基準超出可計算範圍。');
+  let needed=workMinutes*minuteMs, finish=null;
+  const due=source.due||null;
+  const dueDateOnly=/^\d{4}-\d{2}-\d{2}$/.test(due||'');
+  const dueAt=Date.parse(dueDateOnly?due+'T23:59:59.999+08:00':due);
+  for(const slot of slots){
+    const from=Math.max(slot.from,now), available=Math.max(0,slot.to-from);
+    if(available>=needed){finish=from+needed;needed=0;break;}
+    needed-=available;
+  }
+  const delivery=finish===null?null:finish+postMinutes*minuteMs;
+  const availableByDue=Number.isFinite(dueAt)
+    ? slots.reduce((total,slot)=>total+Math.max(0,Math.min(slot.to,dueAt-postMinutes*minuteMs)-Math.max(now,slot.from)),0)
+    : null;
+  return {remaining:profile.remaining,rate,rateSource,workMinutes,missingMinutes:Math.ceil(needed/minuteMs),due,dueDateOnly,
+    insufficientByDue:availableByDue===null?null:availableByDue<workMinutes*minuteMs,
+    finishAt:finish===null?null:new Date(finish).toISOString(),
+    deliveryAt:delivery===null?null:new Date(delivery).toISOString(),
+    late:delivery===null||!Number.isFinite(dueAt)?null:delivery>dueAt};
+}
+
+function staffingRequest(sql,source,command,actorRole,now) {
+  if(!staffingRoles.includes(actorRole))reject(403,'只有 Vic、廠長與生管可以使用交期試算。');
+  const profile=staffingOrder(sql,source,now);
+  if(!profile)reject(409,'請核對原訂單的生產狀態、單一料號與數量。');
+  if(command.type==='staffing-forecast')return {forecast:staffingForecast(profile,source,command,now)};
+  if(!['vic','manager'].includes(actorRole))reject(403,'工時基準由 Vic 或廠長儲存。');
+  if(profile.linked)reject(409,'請在實際生產的組立單調整工時基準。');
+  const {requestId,expectedVersion,personMinutes}=command;
+  const reason=typeof command.reason==='string'?command.reason.trim():'';
+  if(!workstationId.test(requestId||'')||!Number.isSafeInteger(expectedVersion)||expectedVersion<0||
+    !Number.isFinite(personMinutes)||personMinutes<=0||personMinutes>10080||!reason||reason.length>160){
+    reject(400,'請填有效的每件人分鐘及調整原因（最多 160 字）。');
+  }
+  const signature=JSON.stringify({orderId:source.id,productId:source.productId,actorRole,expectedVersion,personMinutes,reason});
+  const prior=[...sql.exec('SELECT signature FROM floor_staffing_baseline_events WHERE request_id=?',requestId)][0];
+  if(prior){
+    if(prior.signature!==signature)reject(409,'此送出編號已用於其他基準調整。');
+    return {event:{requestId,eventId:requestId},staffing:profile,duplicate:true};
+  }
+  if((profile.baseline?.version??0)!==expectedVersion)reject(409,'工時基準已更新，請重新讀取後再調整。');
+  const baseline={personMinutes,reason,version:expectedVersion+1,actorRole,updatedAt:new Date(now).toISOString()};
+  sql.exec('INSERT INTO floor_staffing_baseline_events (request_id,signature,body) VALUES (?,?,?)',requestId,signature,JSON.stringify(baseline));
+  sql.exec('INSERT INTO floor_staffing_baselines (product_id,body) VALUES (?,?) ON CONFLICT(product_id) DO UPDATE SET body=excluded.body',
+    source.productId,JSON.stringify(baseline));
+  return {event:{requestId,eventId:requestId},staffing:{...profile,baseline},duplicate:false};
+}
+
 function projectTotals(batches) {
   const allocated=batches.reduce((total,b)=>total+b.job.quantity,0);
   const quantity=batches.reduce((total,b)=>total+b.quantity,0);
@@ -750,12 +870,21 @@ function atomicWorkstation(sql,payload,now) {
   sql.exec('CREATE TABLE IF NOT EXISTS floor_events (batch_id TEXT NOT NULL, sequence INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(batch_id,sequence))');
   sql.exec('CREATE TABLE IF NOT EXISTS floor_samples (batch_id TEXT PRIMARY KEY, product_id TEXT NOT NULL, station_id TEXT NOT NULL, ms_per_unit REAL NOT NULL, submitted_at INTEGER NOT NULL)');
   sql.exec('CREATE INDEX IF NOT EXISTS floor_samples_history ON floor_samples(product_id,station_id,submitted_at)');
+  sql.exec('CREATE TABLE IF NOT EXISTS floor_labor_samples (batch_id TEXT PRIMARY KEY, product_id TEXT NOT NULL, station_id TEXT NOT NULL, person_ms_per_unit REAL NOT NULL, submitted_at INTEGER NOT NULL)');
+  sql.exec('CREATE INDEX IF NOT EXISTS floor_labor_samples_history ON floor_labor_samples(product_id,station_id,submitted_at)');
+  sql.exec('CREATE TABLE IF NOT EXISTS floor_staffing_baselines (product_id TEXT PRIMARY KEY, body TEXT NOT NULL)');
+  sql.exec('CREATE TABLE IF NOT EXISTS floor_staffing_baseline_events (request_id TEXT PRIMARY KEY, signature TEXT NOT NULL, body TEXT NOT NULL)');
   sql.exec('CREATE TABLE IF NOT EXISTS floor_totals (order_id TEXT PRIMARY KEY, body TEXT NOT NULL)');
   productionTables(sql);
   if(payload.erpPlanning||payload.includeOrderWork||['order-work-event','order-summary','order-overdue'].includes(payload.kind))planningTables(sql);
   sql.exec('CREATE TABLE IF NOT EXISTS floor_order_work (order_id TEXT PRIMARY KEY, body TEXT NOT NULL)');
   sql.exec('CREATE TABLE IF NOT EXISTS floor_order_work_events (request_id TEXT PRIMARY KEY,order_id TEXT NOT NULL,actor TEXT NOT NULL,body TEXT NOT NULL,at INTEGER NOT NULL)');
   const {kind,actorRole,source,command}=payload;
+  if(kind==='staffing'){
+    if(!staffingActions.includes(command?.type)||!workstationId.test(source?.id||''))reject(400,'缺少有效的原訂單或試算操作。');
+    planningTables(sql);
+    return staffingRequest(sql,source,command,actorRole,now);
+  }
   if(kind==='order-work-index'){
     return {planned:[...sql.exec('SELECT order_id,body FROM floor_order_work')].flatMap(row=>{
       const work=JSON.parse(row.body);
@@ -914,7 +1043,8 @@ function atomicWorkstation(sql,payload,now) {
     const nativeCustomerWork=(payload.erpPlanning||payload.includeOrderWork)&&customer&&hasNativeCustomerWork(sql,orderId,rows);
     const history=payload.includeOrderWork&&(!source.linkedAssembly?.length||link)?
       {productionDays:recentProduction(sql,link?.id||orderId,linkedRows||rows,now,customer&&!nativeCustomerWork&&!link)}:{};
-    return {pauseReasons,reportPeriod:period,qcTasks:qcTaskRows(sql,orderId),...history,
+    const staffing=(payload.erpPlanning||payload.includeOrderWork)&&staffingRoles.includes(actorRole)?staffingOrder(sql,source,now):null;
+    return {pauseReasons,reportPeriod:period,qcTasks:qcTaskRows(sql,orderId),...history,...(staffing?{staffing}:{}),
       ...((payload.erpPlanning||payload.includeOrderWork)?{nativeCustomerWork,daily:dailyProduction(sql,link?.id||orderId,period,now,linkedRows||rows),linkedAssembly:link,
         linkedQuantity:linkedRows?.reduce((sum,row)=>sum+activityAt(readEvents(sql,row.id),JSON.parse(row.job),now).quantity,0),
         customerReady:source.customerProduction?customerReady():undefined,openingQuantity}:{})};
@@ -1008,10 +1138,14 @@ function atomicWorkstation(sql,payload,now) {
   const receipt=ledger.accept(acceptedCommand,now,actorRole,actorAccess);
   const saved=ledger.state();
   syncProductionClock(sql,saved);
-  if(!receipt.duplicate&&saved.handoff&&saved.timing.state==='complete'&&saved.timing.activeMs>0&&
+  if(!receipt.duplicate&&command.type==='handoff'&&saved.handoff&&saved.timing.state==='complete'&&saved.timing.activeMs>0&&
     saved.quantity===job.quantity&&saved.reworkReport?.registered===0&&!saved.events.some(event=>event.type==='short_close')){
     sql.exec('INSERT INTO floor_samples (batch_id,product_id,station_id,ms_per_unit,submitted_at) VALUES (?,?,?,?,?)',
       row.id,job.productId,job.stationId,saved.timing.activeMs/job.quantity,now);
+    if(saved.staffing.untrackedMs===0&&saved.staffing.personMs>0&&!job.openingQuantity){
+      sql.exec('INSERT INTO floor_labor_samples (batch_id,product_id,station_id,person_ms_per_unit,submitted_at) VALUES (?,?,?,?,?)',
+        row.id,job.productId,job.stationId,saved.staffing.personMs/saved.quantity,now);
+    }
   }
   const batches=read();
   const totals=projectTotals(batches);

@@ -904,6 +904,7 @@ async function erpWorkstation(request,env,cors,url) {
   const planningCommand=erpPlanning&&['daily-plan','link-assembly'].includes(command?.type);
   const independent=url.searchParams.get('view')==='floor'&&!operatorCode;
   const orderWork=write&&orderWorkActions.includes(command?.type);
+  const staffing=write&&['staffing-forecast','staffing-baseline'].includes(command?.type);
   const markStarted=write&&command?.type==='mark-production';
   const markIssued=write&&command?.type==='mark-issued';
   if(markStarted&&!['production','warehouse','purchase','manager','vic'].includes(actorRole)){
@@ -915,7 +916,11 @@ async function erpWorkstation(request,env,cors,url) {
   if(orderWork&&(!independent||!['production','manager','vic'].includes(actorRole))){
     return reply({error:'此操作只開放獨立工作站的生管與主管。'},403);
   }
-  if(write&&floorView&&!orderWork&&!planningCommand&&!markStarted&&!markIssued&&!floorActions.includes(command?.type))return reply({error:'此操作須由主管在 ERP 處理。'},403);
+  if(staffing&&(!['production','manager','vic'].includes(actorRole)||
+    (command.type==='staffing-baseline'&&actorRole==='production'))){
+    return reply({error:'目前角色不可執行這項工時操作。'},403);
+  }
+  if(write&&floorView&&!orderWork&&!staffing&&!planningCommand&&!markStarted&&!markIssued&&!floorActions.includes(command?.type))return reply({error:'此操作須由主管在 ERP 處理。'},403);
   const id=cleanText(write?command?.orderId:url.searchParams.get('id')).toLowerCase();
   if((summary||read||write)&&!workstationId.test(id))return reply({error:'缺少有效的原訂單 ID。'},400);
   const reportDay=summary?url.searchParams.get('report_day'):null;
@@ -991,6 +996,11 @@ async function erpWorkstation(request,env,cors,url) {
     }
     const order=workstationCandidate(page);
     if(!order||order.id!==id)return reply({error:'找不到相符的 ERP 訂單。'},404);
+    if(staffing){
+      if(order.kind==='other')return reply({error:'此訂單類型尚無生產工期試算。'},409);
+      const {data,status}=await store({kind:'staffing',source:order,command});
+      return reply(data,status);
+    }
     if(summary){
       const {data,status}=await store({kind:'order-summary',source:{id:order.id,erpStatus:order.erpStatus},reportDay});
       return reply(data,status);
