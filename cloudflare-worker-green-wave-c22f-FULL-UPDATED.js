@@ -863,9 +863,13 @@ async function workstationLinkedOrders(token,id){
   return [...output.values()];
 }
 
-async function workstationAdvanceOrder(token,order,from,to){
-  const latest=workstationCandidate(await corderRecoveryNotion(token,order.id));
+async function workstationAdvanceOrder(token,order,from,to,{trackStart=false}={}){
+  let page;
+  try{page=await corderRecoveryNotion(token,order.id);}
+  catch(error){if(trackStart&&error.notionStatus===404)return null;throw error;}
+  const latest=workstationCandidate(page);
   if(!latest||latest.id!==order.id||latest.productId!==order.productId||latest.planned!==order.planned){
+    if(trackStart)return null;
     throw Error('原訂單有異動，請核對操作回執');
   }
   if(latest.erpStatus!==from)return latest.erpStatus;
@@ -1119,8 +1123,15 @@ async function erpWorkstation(request,env,cors,url) {
     const {data,status}=await store({kind:orderWork?'order-work-event':read?'read':'event',source,command,floorView,erpPlanning,linkedOrder,includeOrderWork:independent});
     if(source.planning)delete source.planning.releasedClaims;
     if(status===200&&customerProduction)source.writable=data.customerReady===true;
-    if(status===200&&command?.type==='start'&&data.event?.requestId===command.requestId&&order.erpStatus==='待排程'){
-      source.erpStatus=await workstationAdvanceOrder(notionToken,order,'待排程','生產中');
+    if(status===200&&command?.type==='start'&&data.event?.requestId===command.requestId){
+      const from=order.erpStatus==='待排程'?'待排程':null;
+      source.erpStatus=await workstationAdvanceOrder(notionToken,order,from,'生產中',{trackStart:true});
+      if(source.erpStatus!=='生產中'){
+        const settled=await store({kind:'start-source-conflict',source,command});
+        if(settled.status!==200||!settled.data.receipt)throw Error('開工衝突回執未確認');
+        return reply({error:'原訂單已變更（'+(source.erpStatus||'來源待核對')+'），本次開工未完成。請由生管核對原單與回執 '+settled.data.receipt+'。',
+          startConflict:settled.data},409);
+      }
     }
     return reply(status===200?{...data,source}:data,status);
   }catch{

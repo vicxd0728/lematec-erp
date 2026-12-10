@@ -39,6 +39,29 @@ async function fixture(){
   return {source,command,send,run,db,now,storage};
 }
 
+test('an accepted start with a changed original order is paused once and retains the original receipt',async t=>{
+  const {source,command,send,db}=await fixture();
+  t.after(()=>db.close());
+  const batch=randomUUID();
+  await send({command:command('dispatch',batch,0,0,0,{requestId:batch,batchQuantity:10})});
+  const start=command('start',batch,1,10,0,{crewSize:2});
+  const accepted=await send({command:start});
+  const conflict={kind:'start-source-conflict',source:{...source,erpStatus:'取消',writable:false},command:start};
+  const stop=await send(conflict);
+  assert.deepEqual(stop,{receipt:accepted.event.eventId,status:'paused'});
+  assert.deepEqual(await send(conflict),stop);
+  assert.equal(db.prepare('SELECT count(*) n FROM floor_clock_deadlines').get().n,0);
+  const events=db.prepare('SELECT body FROM floor_events ORDER BY sequence').all().map(row=>JSON.parse(row.body));
+  assert.deepEqual(events.map(event=>event.type),['dispatch','start','pause']);
+  assert.equal(events.at(-1).occurredAt,start.occurredAt);
+  assert.equal(events.at(-1).actor,'workstation-source');
+  assert.equal((await send({kind:'read'})).batches[0].activeMs,0);
+  const retried=await send({command:start,source:conflict.source});
+  assert.equal(retried.duplicate,true);
+  assert.equal(retried.batches[0].status,'paused');
+  await send({...conflict,actorRole:'manager'},409);
+});
+
 test('staffing uses exact working segments and permits later counts without starting the clock',async t=>{
   let now=Date.parse('2026-12-08T08:00:00+08:00');
   t.mock.method(Date,'now',()=>now);
@@ -656,16 +679,20 @@ test('worker denies anonymous and disallowed role requests and keeps exact order
     '訂單號':{title:[{plain_text:'SFG-ISOLATED'}]},'訂單類型':{select:{name:'半成品'}},
     '狀態':{select:{name:'生產中'}},'訂購數量':{number:10},'成品':{relation:[{id:productId}]},
   }};
-  let picked=6,pickQuantity=10,includeArchived=false,stored,allowFloor=false,sourceReads=0,materialReads=0;
+  let picked=6,pickQuantity=10,includeArchived=false,stored,allowFloor=false,sourceReads=0,materialReads=0,startStatusRace=false;
   const context=vm.createContext({
     Response, URL, AbortSignal, workstationId,workstationRoles,orderProgressRoles,floorActions,orderWorkActions,crypto,TextEncoder,Uint8Array,
     BOARD_DB:{orders:db},canonicalNotionId:v=>String(v||'').replace(/-/g,'').toLowerCase(),
     propSelect:(p,key)=>p[key]?.select?.name||'',propDate:()=>'',cleanText:v=>String(v||'').trim(),
     erpClientAuthorized:async req=>req.headers.has('Authorization'),
     unauthorizedErpClient:()=>Response.json({error:'auth'},{status:401}),erpBearerToken:()=>'<test>',
-    corderRecoveryNotion:async (_token,id)=>{
+    corderRecoveryNotion:async (_token,id,patch)=>{
       sourceReads++;
       if(id!==orderId)throw Object.assign(Error(),{notionStatus:404});
+      if(startStatusRace)assert.equal(patch,undefined);
+      if(startStatusRace&&stored?.kind==='event'){
+        return {...page,properties:{...page.properties,'狀態':{select:{name:'取消'}}}};
+      }
       return page;
     },
     fetch:async (_url,opts)=>{
@@ -708,6 +735,8 @@ test('worker denies anonymous and disallowed role requests and keeps exact order
     stored=JSON.parse(options.body);
     if(stored.kind==='access-check'&&!allowFloor)return Response.json({error:'device not authorized'},{status:401});
     if(stored.kind==='list')return Response.json({totals:{}});
+    if(startStatusRace&&stored.kind==='event')return Response.json({event:{requestId:stored.command.requestId,eventId:'QA-RACE-START'},batches:[]});
+    if(startStatusRace&&stored.kind==='start-source-conflict')return Response.json({receipt:'QA-RACE-START',status:'paused'});
     return Response.json({batches:[]});
   }})}};
   const url=new URL('https://offline.invalid/api/workstation/order?id='+orderId);
@@ -795,6 +824,17 @@ test('worker denies anonymous and disallowed role requests and keeps exact order
   assert.equal(stored.actorRole,'floor');
   assert.match(stored.digest,/^[0-9a-f]{64}$/);
   allowFloor=true;
+  startStatusRace=true;
+  picked=10;
+  page.properties['狀態'].select.name='待排程';
+  const raceUrl=new URL('https://offline.invalid/api/workstation/events?view=floor');
+  const race=await context.erpWorkstation(new Request(raceUrl,{method:'POST',headers:{
+    Authorization:'Bearer fixture','X-ERP-Role':'production','Content-Type':'application/json',
+  },body:JSON.stringify({orderId,requestId:randomUUID(),type:'start'})}),env,{},raceUrl);
+  assert.equal(race.status,409);
+  assert.deepEqual((await race.json()).startConflict,{receipt:'QA-RACE-START',status:'paused'});
+  assert.equal(stored.kind,'start-source-conflict');
+  startStatusRace=false;
   const floorOrders=new URL('https://offline.invalid/api/workstation/orders');
   page.properties['狀態'].select.name='待排程';
   const newWork=await (await floorFetch(floorOrders)).json();

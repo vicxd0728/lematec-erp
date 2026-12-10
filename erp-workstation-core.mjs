@@ -202,7 +202,8 @@ export function openLedger(events, append, job) {
     const partialClose = type === 'short_close';
     const reopen = type === 'reopen';
     const openRework=type==='rework_open',finishRework=type==='rework_done';
-    if (!(actorRole==='workstation-clock'&&type==='timeout')&&(!workstationRoles.includes(actorRole)||actorRole==='production')&&
+    const serverTransition=(actorRole==='workstation-clock'&&type==='timeout')||(actorRole==='workstation-source'&&type==='pause');
+    if (!serverTransition&&(!workstationRoles.includes(actorRole)||actorRole==='production')&&
       !((actorRole==='production'||(actorRole==='floor'&&actorAccess))&&
       (floorActions.includes(type)||(automaticDispatch&&type==='dispatch')))) {
       reject(403, '目前角色不得執行這項生產操作。');
@@ -991,6 +992,28 @@ function atomicWorkstation(sql,payload,now) {
   }
   const orderId=source.id;
   const rows=[...sql.exec('SELECT * FROM floor_batches WHERE order_id=? ORDER BY created_at,id',orderId)];
+  if(kind==='start-source-conflict'){
+    const row=rows.find(item=>item.id===command?.workUnitId);
+    if(!row)reject(404,'找不到原開工批次。');
+    const job=JSON.parse(row.job),events=readEvents(sql,row.id);
+    const start=events.find(event=>event.type==='start'&&event.requestId===command.requestId);
+    if(!start||start.actor!==actorRole||(start.actorAccess?.id??null)!==(actorAccess?.id??null)){
+      reject(409,'找不到相符的開工回執。');
+    }
+    const ledger=openLedger(events,event=>sql.exec('INSERT INTO floor_events (batch_id,sequence,body) VALUES (?,?,?)',
+      row.id,event.expectedVersion+1,JSON.stringify(event)),job);
+    const current=ledger.state();
+    if(current.status==='running'&&current.runningSince===Date.parse(start.occurredAt)){
+      ledger.accept({type:'pause',workUnitId:row.id,requestId:crypto.randomUUID(),expectedVersion:current.version,
+        occurredAt:events.at(-1).occurredAt,quantityDelta:0,pauseReason:'other',pauseNote:'開工回查時 ERP 原訂單狀態或來源已變更。'},
+      now,'workstation-source');
+      syncProductionClock(sql,ledger.state());
+      const totals=projectTotals(rows.map(item=>batchState(sql,item,source,now)));
+      sql.exec('INSERT INTO floor_totals (order_id,body) VALUES (?,?) ON CONFLICT(order_id) DO UPDATE SET body=excluded.body',
+        orderId,JSON.stringify(totals));
+    }
+    return {receipt:start.eventId,status:ledger.state().status};
+  }
   const settings=reportSettings(sql);
   const period=reportPeriods(settings,now);
   if(kind==='order-summary'){

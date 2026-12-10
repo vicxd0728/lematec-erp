@@ -94,10 +94,10 @@ function editingAllowed(){return role==='manager'&&current?.day===current?.dates
 const openCases=()=>current.cases.filter(item=>item.status!=='已結案');
 const timestamp=value=>reading(new Date(value));
 
-async function load(day=current?.day,notice=''){
+async function load(day=current?.day){
   if(isLoading)return;
   isLoading=true;get('refresh').disabled=true;
-  if(!notice)say('正在讀取試行資料…');
+  say('正在讀取試行資料…');
   try{
     const previous=current?.day;
     const selected=day&&day!==current?.dates?.[0]?'?date='+encodeURIComponent(day):'';
@@ -105,9 +105,9 @@ async function load(day=current?.day,notice=''){
     if(previous!==current.day)filter='all';
     if(taskMode)renderTasks();
     else render();
-    say(notice||(pending?'有一筆送出尚待確認，請續接原紀錄。':(role==='vic'?'Vic 查閱 · ':'')+'資料更新 '+timestamp(current.updatedAt)));
+    say(pending?'有一筆送出尚待確認，請續接原紀錄。':(role==='vic'?'Vic 查閱 · ':'')+'資料更新 '+timestamp(current.updatedAt));
   }catch(error){
-    say((current?'保留上次資料 · ':'')+error.message,true);
+    say((current?'清單未更新，保留上次資料。':'清單未能讀取。')+(error.status?error.message:'請重新讀取。'),true);
   }finally{isLoading=false;get('refresh').disabled=false;}
 }
 
@@ -452,7 +452,10 @@ async function send(payload,form){
     if(dialog.open)dialog.close();
     const message=taskMode?(payload.action==='task-accept'?'已接手':'已回覆廠長'):
       result.record.type==='handover'?'收班已確認':'異常已儲存';
-    await load(current?.day,message+' · 回執 '+result.requestId.slice(0,8)+' · '+timestamp(result.record.updatedAt));
+    const receipt=get('last-receipt');
+    receipt.textContent='最近回執 · '+message+' · '+result.requestId.slice(0,8)+' · '+timestamp(result.record.updatedAt);
+    receipt.hidden=false;
+    await load();
   }catch(error){
     if(!unknown(error)){sessionStorage.removeItem(pendingKey);pending=null;}
     if(feedback){feedback.classList.add('error');feedback.textContent=error.message;}
