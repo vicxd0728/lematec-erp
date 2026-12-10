@@ -74,6 +74,12 @@ a.button { display:inline-flex; align-items:center; text-decoration:none; }
 .details-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
 .details-grid dt { color:var(--muted); font-size:.8rem; }
 .details-grid dd { overflow-wrap:anywhere; }
+.task-work { max-width:880px; }
+#task-roles { display:flex; gap:10px; align-items:center; }
+#task-roles a { display:inline-grid; min-height:44px; place-items:center; }
+.case-log { margin-top:.6rem; padding-left:1.15rem; overflow-wrap:anywhere; color:var(--muted); font-size:.85rem; }
+.case-log li+li { margin-top:5px; }
+.source-section { border-top:1px solid var(--line); margin-top:14px; padding-top:12px; }
 dialog { max-width:min(calc(100% - 22px),620px); width:100%; max-height:calc(100dvh - 30px); overflow:auto; border:1px solid #57717d;
   border-radius:var(--r); padding:clamp(13px,3vw,24px); background:var(--panel); color:var(--fg); }
 dialog::backdrop { background:#070d12cb; }

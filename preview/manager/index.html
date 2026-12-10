@@ -15,6 +15,7 @@
       <nav aria-label="工作站入口">
         <a href="/manager/" id="manager-view">廠長操作</a>
         <a href="/manager/?role=vic" id="vic-view">Vic 查閱</a>
+        <a href="/manager/?view=tasks&amp;role=warehouse" id="tasks-view">ERP 接手</a>
         <a href="/" id="return-erp" hidden>返回 ERP</a>
       </nav>
       <span class="pilot">試行 · 合成資料</span>
@@ -24,14 +25,14 @@
     <div class="panel">
       <h1 id="sign-in-title">廠長工作站</h1>
       <p id="sign-in-message" class="feedback" role="status"></p>
-      <a class="button primary" href="/?manager=1">前往 ERP 登入</a>
+      <a class="button primary" id="sign-in-link" href="/?manager=1">前往 ERP 登入</a>
     </div>
   </section>
   <main class="shell" id="main">
     <div class="page-head">
       <div><p class="day-label" id="day-label"></p><h1 id="title">廠長今日工作</h1></div>
       <div class="view-tools">
-        <nav class="switch" aria-label="切換工作日">
+        <nav class="switch" id="day-switch" aria-label="切換工作日">
           <button type="button" id="today">今天</button>
           <button type="button" id="tomorrow">明天</button>
         </nav>
@@ -40,6 +41,16 @@
     </div>
     <p id="feedback" class="feedback" role="status">正在讀取試行資料…</p>
     <section aria-label="今日摘要" class="metrics" id="metrics"></section>
+    <section class="panel task-work" id="task-work" aria-labelledby="task-title" hidden>
+      <header class="panel-head"><div><h2 id="task-title">部門收到的交辦</h2><p id="task-count"></p></div>
+        <nav id="task-roles" aria-label="本機演練角色">
+          <a href="/manager/?view=tasks&amp;role=warehouse">倉管</a>
+          <a href="/manager/?view=tasks&amp;role=production">生管</a>
+          <a href="/manager/?view=tasks&amp;role=qc">品管</a>
+        </nav>
+      </header>
+      <div id="tasks" class="rows"></div>
+    </section>
     <nav class="section-nav" aria-label="跳至工作區塊">
       <a href="#orders-title">工單</a><a href="#cases-title">異常交辦</a><a href="#handover-title">收班確認</a>
     </nav>
@@ -76,7 +87,7 @@
       </div>
       <label>下一步<textarea name="next" rows="2" required maxlength="240"></textarea></label>
       <label>下一次檢視（台灣時間，選填）<input type="datetime-local" name="reviewAt"></label>
-      <label data-edit-only hidden>處理狀態<select name="status"><option>待接手</option><option>處理中</option><option>已結案</option></select></label>
+      <label data-edit-only hidden>處理狀態<select name="status"><option>待接手</option><option>處理中</option><option>待驗證</option><option>已結案</option></select></label>
       <label data-evidence hidden>驗證或結案證據<textarea name="evidence" rows="2" maxlength="240" placeholder="例如已補領 12 件，領料單號"></textarea></label>
       <p class="form-message" role="status"></p>
       <div class="form-actions"><button type="submit" class="button primary">儲存交辦</button></div>

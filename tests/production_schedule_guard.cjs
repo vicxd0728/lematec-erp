@@ -122,7 +122,27 @@ test('manager deployment gates roles and stores only synthetic order records in 
   const saved=await (await call('record','manager',command)).json();
   assert.equal(saved.record.orderId,original.id);
   assert.equal((await (await call('record','manager',command)).json()).duplicate,true);
-  assert.equal((await (await call('today','vic')).json()).cases.length,1);
+  const assigned=await (await call('tasks','warehouse')).json();
+  assert.equal(assigned.cases[0].id,saved.record.id);
+  assert.deepEqual((await (await call('tasks','qc')).json()).cases,[]);
+  assert.equal((await call('task-order?id='+saved.record.id,'qc')).status,404);
+  assert.equal((await (await call('task-order?id='+saved.record.id,'warehouse')).json()).safety.materials[0].remaining,12);
+  const accept={action:'task-accept',day:today.day,id:saved.record.id,requestId:randomUUID(),expectedVersion:1};
+  assert.equal((await call('task-reply','qc',accept)).status,404);
+  const accepted=await (await call('task-reply','warehouse',accept)).json();
+  assert.equal(accepted.record.status,'處理中');
+  const reply={...accept,action:'task-reply',requestId:randomUUID(),expectedVersion:2,text:'QA 補領實物 12 件',evidence:'QA-RETURN-001'};
+  assert.equal((await (await call('task-reply','warehouse',reply)).json()).record.status,'待驗證');
+  assert.equal((await (await call('task-reply','warehouse',reply)).json()).duplicate,true);
+  const managerView=await (await call('today','vic')).json();
+  assert.equal(managerView.cases.length,1);
+  assert.deepEqual(managerView.cases[0].activity.map(event=>event.type),['交辦','接手','回覆結果']);
+  assert.equal(managerView.orders[1].erpStatus,'待領料');
+  const close={...command,action:'case-update',id:saved.record.id,requestId:randomUUID(),expectedVersion:3,
+    status:'已結案',evidence:'QA 回查確認'};
+  assert.equal((await (await call('record','manager',close)).json()).record.status,'已結案');
+  assert.equal((await call('task-reply','warehouse',{...reply,requestId:randomUUID(),expectedVersion:4})).status,409);
+  assert.equal((await (await call('tasks','warehouse')).json()).cases[0].status,'已結案');
   assert.ok(bindingIds.every(id=>id==='erp-manager-pilot:v1'));
 });
 

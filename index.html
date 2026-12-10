@@ -7882,7 +7882,9 @@ function warehouseOrderTarget(){
 }
 if(warehouseOrderTarget()&&!workstationLoginTarget())document.getElementById('roleSelect').value='warehouse';
 function managerWorkstationLoginRequested(){return new URLSearchParams(location.search).get('manager')==='1';}
+function managerTaskLoginRequested(){return new URLSearchParams(location.search).get('manager-tasks')==='1';}
 if(managerWorkstationLoginRequested())document.getElementById('roleSelect').value='manager';
+else if(managerTaskLoginRequested())document.getElementById('roleSelect').value='warehouse';
 async function login(){
   const t=document.getElementById('tokenInput').value.trim().replace(/\s+/g,'');
   const r=document.getElementById('roleSelect').value;
@@ -7890,11 +7892,15 @@ async function login(){
   if(!t){showLoginErr('請填入 Token');return;}
   if(!t.startsWith('ntn_')){showLoginErr('Token 需 <b>ntn_</b> 開頭');return;}
   const managerEntry=managerWorkstationLoginRequested();
-  const target=managerEntry?'/manager/':workstationLoginTarget();
+  const taskEntry=!managerEntry&&managerTaskLoginRequested();
+  const target=managerEntry?'/manager/':taskEntry?'/manager/?view=tasks':workstationLoginTarget();
   if(managerEntry&&!['manager','vic'].includes(r)){
     showLoginErr('請選擇廠長或 Vic 角色登入廠長工作站。');return;
   }
-  if(!managerEntry&&target&&!['production','vic','manager','purchase','warehouse'].includes(r)){
+  if(taskEntry&&!['warehouse','qc','production'].includes(r)){
+    showLoginErr('請選擇倉管、生管或品管角色登入異常待辦。');return;
+  }
+  if(!managerEntry&&!taskEntry&&target&&!['production','vic','manager','purchase','warehouse'].includes(r)){
     showLoginErr('請選擇生管角色登入現場工作站。');return;
   }
   TOKEN=t;
@@ -14153,7 +14159,8 @@ function renderProgressCenter(){
   if(ROLE!=='production')tabs.push(['supply','🔗 供應鏈追蹤'],['legacy','📅 生產排程']);
   if(canViewProductionQueue())tabs.push(['productionQueue','待安排生產']);
   if(window.erpWorkstation?.allowed())tabs.push(['workstation','現場生產']);
-  const managerEntry=canViewProductionQueue()?'<a class="btn btn-ghost btn-sm" href="/manager/">廠長工作站（試行）</a>':'';
+  const managerEntry=canViewProductionQueue()?'<a class="btn btn-ghost btn-sm" href="/manager/">廠長工作站（試行）</a>':
+    ['warehouse','production','qc'].includes(ROLE)?'<a class="btn btn-ghost btn-sm" href="/manager/?view=tasks">異常待辦（試行）</a>':'';
   const nav=`<div style="display:flex;gap:6px;flex-wrap:wrap;margin:0 0 16px"><div style="display:flex;gap:6px;flex-wrap:wrap" role="tablist" aria-label="進度中心檢視">${tabs.map(([key,label])=>`<button type="button" class="btn ${progressCenterView===key?'btn-blue':'btn-ghost'} btn-sm" role="tab" aria-selected="${progressCenterView===key}" onclick="setProgressCenterView('${key}')">${label}</button>`).join('')}</div>${managerEntry}</div>`;
   const intro=`<div class="info-warn" style="margin-bottom:14px;background:rgba(45,212,191,.07);border-color:rgba(45,212,191,.22);color:var(--text)"><b>進度中心</b>：訂單狀態來自現有訂單；外包流轉與庫存出入是不同紀錄，不能用「加工完成」取代品檢或入庫。</div>`;
   if(progressCenterView==='productionQueue'&&canViewProductionQueue())return intro+nav+renderProductionQueue();
@@ -30294,10 +30301,12 @@ async function completeShopeeOrder(orderId, orderNo, skuCode, qty){
 
 window.onload=async ()=>{
   const t=localStorage.getItem('lt');const r=localStorage.getItem('lr');
-  if(managerWorkstationLoginRequested()){
+  const managerEntry=managerWorkstationLoginRequested(),taskEntry=!managerEntry&&managerTaskLoginRequested();
+  if(managerEntry||taskEntry){
     const input=document.getElementById('tokenInput');
     if(t&&!input.value)input.value=t;
-    if(['manager','vic'].includes(r))document.getElementById('roleSelect').value=r;
+    const roles=taskEntry?['warehouse','production','qc']:['manager','vic'];
+    if(roles.includes(r))document.getElementById('roleSelect').value=r;
     return;
   }
   if(workstationLoginTarget()){

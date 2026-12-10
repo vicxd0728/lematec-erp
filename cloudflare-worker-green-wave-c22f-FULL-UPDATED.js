@@ -1,6 +1,6 @@
 import {workstationStorage,workstationRoles,orderProgressRoles,workstationId,floorActions,orderWorkActions,runWorkstationClocks} from './erp-workstation-core.mjs';
 import {outingWriters, outingReaders, outingEmployeeNames, outingDayBounds, outingMonthBounds, staffOutingsStorage} from './erp-staff-outings.mjs';
-import {createManagerPilot} from './erp-manager-pilot.mjs';
+import {createManagerPilot,managerPilotStaffRoles} from './erp-manager-pilot.mjs';
 
 export default {
   async scheduled(_controller,env){
@@ -882,17 +882,19 @@ async function erpManagerPilot(request,env,cors,url) {
   if(origin&&origin!==site)return reply({error:'請從正式 ERP 站台開啟試行工作站。'},403);
   if(request.method==='OPTIONS')return new Response(null,{status:204,headers});
   const path=url.pathname.slice('/api/manager-pilot'.length);
-  const expectedMethod={'/session':'GET','/today':'GET','/order':'GET','/record':'POST'}[path];
+  const expectedMethod={'/session':'GET','/today':'GET','/order':'GET','/record':'POST',
+    '/tasks':'GET','/task-order':'GET','/task-reply':'POST'}[path];
   if(!expectedMethod)return reply({error:'找不到試行功能。'},404);
   if(request.method!==expectedMethod)return reply({error:'此操作不支援該方法。'},405);
   if(!(await erpClientAuthorized(request)))return reply({error:'請登入 ERP 後再開啟廠長工作站。'},401);
   const role=cleanText(request.headers.get('X-ERP-Role')).toLowerCase();
-  if(!['manager','vic'].includes(role)||(path==='/record'&&role!=='manager')){
+  const staff=['/tasks','/task-order','/task-reply'].includes(path);
+  if(staff?!managerPilotStaffRoles.includes(role):(!['manager','vic'].includes(role)||(path==='/record'&&role!=='manager'))){
     return reply({error:'目前角色無法執行這項試行操作。'},403);
   }
   if(path==='/session')return reply({role,synthetic:true},200);
   const options={method:request.method,headers:{'X-ERP-Role':role}};
-  if(path==='/record'){
+  if(expectedMethod==='POST'){
     const mime=request.headers.get('Content-Type')||'';
     if(!/^application\/json(?:;|$)/i.test(mime))return reply({error:'請送出 JSON 操作。'},415);
     if(Number(request.headers.get('Content-Length'))>8192)return reply({error:'輸入內容過長。'},413);

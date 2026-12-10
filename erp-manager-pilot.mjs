@@ -1,5 +1,10 @@
 import {workstationStorage} from './erp-workstation-core.mjs';
 
+export const managerPilotStaffRoles=['production','warehouse','qc'];
+const teamRoles={生管:'production',組立:'production',物料倉:'warehouse',包材倉:'warehouse',品管:'qc'};
+const assignedTo=(item,role)=>item.type==='case'&&teamRoles[item.owner]===role;
+const staffActions=['task-accept','task-reply'];
+
 export function createManagerPilot(storage) {
   const {sql}=storage;
   const select=(query,...values)=>[...sql.exec(query,...values)];
@@ -15,7 +20,7 @@ export function createManagerPilot(storage) {
     Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
   const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
   const teams = ['生管', '組立', '物料倉', '包材倉', '品管', '廠長'];
-  const allowedStages = ['待接手', '處理中', '已結案'];
+  const allowedStages = ['待接手', '處理中', '待驗證', '已結案'];
 
   function createFixture(day) {
     const suffix = day.replaceAll('-', '');
@@ -100,19 +105,31 @@ export function createManagerPilot(storage) {
   }
   const recordsFor = day => select('SELECT body FROM pilot_manager_records WHERE day=? ORDER BY id',day)
     .map(row=>JSON.parse(row.body));
+  const casesFor = day => select('SELECT body FROM pilot_manager_records WHERE day<=? ORDER BY id',day)
+    .map(row=>JSON.parse(row.body))
+    .filter(row=>row.type==='case'&&(row.day===day||row.status!=='已結案'));
+  const orderForCase=item=>originalOrders.get(item.orderId)||createFixture(item.day).find(order=>order.id===item.orderId);
 
   async function readOrder(order) {
     const summary=await erp({kind:'order-summary',source:order,actorRole:'manager'});
     const safety=order.scenario==='shortage'
-      ? { key:'missing', label:'缺料待補', request:order.shortage, source:'合成領料資料' }
+      ? { key:'missing', label:'缺料待補', request:order.shortage, source:'合成領料資料',
+        materials:[{sku:'QA-SKC-04',required:80,issued:68,remaining:12}] }
       : order.scenario==='quality'
         ? { key:'qc', label:'已送檢', request:'已送品管，等待原批次檢驗結果', source:'合成待檢資料' }
         : null;
     const daily=summary.daily.day===order.day?summary.daily:null;
+    const batches=summary.hasActivity
+      ? (await erp({kind:'read',source:order,erpPlanning:true,actorRole:'manager'})).batches.map(batch=>({
+        number:batch.job.batch,status:batch.status,quantity:batch.quantity,
+        crew:batch.staffing?.current??null,lastCrew:batch.staffing?.last??null,
+        startedAt:batch.timing.startedAt,finishedAt:batch.timing.finishedAt,activeMs:batch.activeMs,
+        handoffId:batch.handoff?.eventId??null,handoffQuantity:batch.handoff?.handoffQuantity??null,
+      })) : [];
     return { ...order, daily:daily?.target??order.target, done:order.day===today&&summary.hasActivity?daily?.quantity??null:null,
       cumulative:summary.hasActivity?summary.total.quantity:null,
       shiftReports:summary.hasActivity?summary.shiftReports:{},
-      activeMs:summary.hasActivity?summary.total.activeMs:null,safety,readAt:summary.readAt };
+      activeMs:summary.hasActivity?summary.total.activeMs:null,batches,safety,readAt:summary.readAt };
   }
 
   async function snapshot(day) {
@@ -122,7 +139,7 @@ export function createManagerPilot(storage) {
     const records=recordsFor(day);
     return {
       day, dates:[today,tomorrow], synthetic:true, orders:current,
-      cases:records.filter(record=>record.type==='case').sort((a,b)=>a.due.localeCompare(b.due)||a.createdAt.localeCompare(b.createdAt)),
+      cases:(day===today?casesFor(today):[]).sort((a,b)=>a.due.localeCompare(b.due)||a.createdAt.localeCompare(b.createdAt)),
       handover:records.find(record=>record.type==='handover')??null,
       nextOrder:{id:tomorrowOrder.id,number:tomorrowOrder.number,sku:tomorrowOrder.sku,target:tomorrowOrder.target},
       updatedAt:new Date().toISOString(),
@@ -137,25 +154,32 @@ export function createManagerPilot(storage) {
   }
 
   function save(role,command){
-    if(role!=='manager')problem(403,'目前為 Vic 查閱模式。請用廠長模式操作試行紀錄。');
     const {action,requestId,day,expectedVersion}=command??{};
-    if(!uuid.test(requestId||'')||!validDay(day)||day!==today||!Number.isSafeInteger(expectedVersion)||expectedVersion<0||
-      !['case-create','case-update','handover-save'].includes(action)||(action==='case-update'&&!uuid.test(command.id||''))){
+    const staff=staffActions.includes(action);
+    if(staff?!managerPilotStaffRoles.includes(role):role!=='manager')problem(403,'目前角色無法執行這項操作。');
+    if(!uuid.test(requestId||'')||!validDay(day)||day>today||!Number.isSafeInteger(expectedVersion)||expectedVersion<0||
+      !['case-create','case-update','handover-save',...staffActions].includes(action)||
+      ((staff||action==='case-update')&&!uuid.test(command.id||''))){
       problem(422,'請核對操作、日期和紀錄版本。');
     }
-    const fingerprint=JSON.stringify(command);
+    const fingerprint=JSON.stringify({role,command});
     return storage.transactionSync(()=>{
       const prior=select('SELECT fingerprint,body FROM pilot_manager_receipts WHERE id=?',requestId)[0];
       if(prior){
-        if(prior.fingerprint!==fingerprint)problem(409,'同一送出編號已有不同內容，請重新讀取。');
+        if(prior.fingerprint!==fingerprint&&(role!=='manager'||prior.fingerprint!==JSON.stringify(command))){
+          problem(409,'同一送出編號已有不同內容，請重新讀取。');
+        }
         return {...JSON.parse(prior.body),duplicate:true};
       }
       const stamp=new Date().toISOString();
       const id=action==='handover-save'?'handover:'+day:action==='case-create'?requestId:command.id;
       const previous=receiptRecord(id);
+      if(staff&&(!previous||previous.day!==day||!assignedTo(previous,role)))problem(404,'找不到分配給此部門的異常。');
+      if(['case-create','handover-save'].includes(action)&&day!==today)problem(409,'日期已更新，請重新讀取今日工作。');
       if((previous?.version??0)!==expectedVersion)problem(409,'這筆紀錄已更新，請重新讀取後再處理。');
-      const next=action==='handover-save' ? saveHandover(day,command) : saveCase(day,command,previous);
-      const record={id,day,...next,version:expectedVersion+1,actor:'試行廠長',updatedAt:stamp,createdAt:previous?.createdAt??stamp};
+      const next=staff?saveReply(command,previous,stamp):action==='handover-save'?saveHandover(day,command):saveCase(day,command,previous,stamp);
+      const record={id,day,...next,version:expectedVersion+1,actor:staff?previous.owner:'試行廠長',
+        updatedAt:stamp,createdAt:previous?.createdAt??stamp};
       run('INSERT INTO pilot_manager_records (id,day,body) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body',id,day,JSON.stringify(record));
       const receipt={requestId,record};
       run('INSERT INTO pilot_manager_receipts (id,fingerprint,body) VALUES (?,?,?)',requestId,fingerprint,JSON.stringify(receipt));
@@ -163,18 +187,19 @@ export function createManagerPilot(storage) {
     });
   }
 
-  function saveCase(day,command,previous) {
+  function saveCase(day,command,previous,stamp) {
     if(!uuid.test(command.orderId||''))problem(422,'請核對原工單編號。');
-    const order=originalOrders.get(command.orderId);
-    if(!order||order.day!==day)problem(404,'找不到對應的當日原工單。');
-    if(command.action==='case-update'&&(!previous||previous.orderId!==order.id||previous.day!==day||previous.status==='已結案')){
+    if(command.action==='case-update'&&(!previous||previous.orderId!==command.orderId||previous.day!==day||previous.status==='已結案')){
       problem(409,'請從尚未結案的原異常重新開啟。');
     }
+    const order=previous?orderForCase(previous):originalOrders.get(command.orderId);
+    if(!order||order.day!==day)problem(404,'找不到對應的原工單。');
     const issue=field(command.issue,240,'問題');
     if(recordsFor(day).some(row=>row.id!==previous?.id&&row.orderId===order.id&&row.status!=='已結案'&&row.issue===issue)){
       problem(409,'這張工單已有相同的未結案異常，請在原異常更新。');
     }
-    const status=previous?command.status:'待接手';
+    const changedOwner=!!previous&&previous.owner!==command.owner;
+    const status=!previous||changedOwner?'待接手':command.status;
     if(!teams.includes(command.owner)||!validDay(command.due)||command.due<day||!allowedStages.includes(status)){
       problem(422,'請選有效的接手人、期限與處理狀態。');
     }
@@ -184,12 +209,30 @@ export function createManagerPilot(storage) {
       !validDay(reviewAt.slice(0,10))||!Number.isFinite(Date.parse(reviewAt+'+08:00')))){
       problem(422,'請確認下一次檢視的日期與時間。');
     }
+    const next=field(command.next,240,'下一步');
+    const activity=previous?.activity??[];
+    const logEvent=!previous?{type:'交辦',text:next}:
+      changedOwner?{type:'改派',text:command.owner+' · '+next}:
+      status!==previous.status?{type:status,text:status==='已結案'?evidence:next}:null;
     return {type:'case',orderId:order.id,orderNumber:order.number,issue,
-      owner:command.owner,due:command.due,next:field(command.next,240,'下一步'),reviewAt,status,evidence};
+      owner:command.owner,due:command.due,next,reviewAt,status,evidence,
+      activity:logEvent?[...activity,{...logEvent,actor:'廠長',at:stamp}]:activity};
+  }
+
+  function saveReply(command,previous,stamp){
+    if(previous.status==='已結案')problem(409,'此異常已結案。');
+    const accepted=command.action==='task-accept';
+    if(accepted&&previous.status!=='待接手')problem(409,'此異常已有人接手。');
+    const text=accepted?'已確認接手':field(command.text,300,'處理結果');
+    const evidence=accepted?'':field(command.evidence,240,'處理佐證',false);
+    const {id,day,version,actor,updatedAt,createdAt,...details}=previous;
+    return {...details,status:accepted?'處理中':'待驗證',activity:[
+      ...(previous.activity??[]),{type:accepted?'接手':'回覆結果',text,evidence,actor:previous.owner,at:stamp},
+    ]};
   }
 
   function saveHandover(day,command){
-    const open=recordsFor(day).filter(row=>row.type==='case'&&row.status!=='已結案');
+    const open=casesFor(day).filter(row=>row.status!=='已結案');
     const current=open.map(row=>[row.id,row.version]);
     if(JSON.stringify(current)!==JSON.stringify(command.openCases))problem(409,'未結異常剛有更新，請重新核對後再做收班確認。');
     const note=field(command.note,300,'待續或明日首批說明',open.length>0);
@@ -199,25 +242,42 @@ export function createManagerPilot(storage) {
 
   async function handle(request,role){
     try{
-      const path=new URL(request.url).pathname;
-      if(!['manager','vic'].includes(role))problem(403,'此試行工作站只開放廠長與 Vic。');
+      const url=new URL(request.url),path=url.pathname;
+      const staff=['/tasks','/task-order','/task-reply'].includes(path);
+      if(staff?!managerPilotStaffRoles.includes(role):!['manager','vic'].includes(role)){
+        problem(403,'目前角色無法開啟此試行頁面。');
+      }
       if(path==='/session'&&request.method==='GET')return Response.json({role,synthetic:true});
       if(path==='/record'&&request.method==='POST'&&role!=='manager')problem(403,'目前為 Vic 查閱模式。');
       await prepareDay();
       if(path==='/today'&&request.method==='GET'){
-        return Response.json(await snapshot(new URL(request.url).searchParams.get('date')||today));
+        return Response.json(await snapshot(url.searchParams.get('date')||today));
       }
       if(path==='/order'&&request.method==='GET'){
-        const order=originalOrders.get(new URL(request.url).searchParams.get('id'));
+        const id=url.searchParams.get('id');
+        const formerCase=casesFor(today).find(item=>item.orderId===id);
+        const order=originalOrders.get(id)||(formerCase?orderForCase(formerCase):null);
         if(!order)problem(404,'找不到這張原工單。');
         return Response.json(await readOrder(order));
       }
-      if(path==='/record'&&request.method==='POST'){
+      if(path==='/tasks'&&request.method==='GET'){
+        return Response.json({day:today,synthetic:true,updatedAt:new Date().toISOString(),
+          cases:casesFor(today).filter(item=>assignedTo(item,role)).sort((a,b)=>a.due.localeCompare(b.due))});
+      }
+      if(path==='/task-order'&&request.method==='GET'){
+        const item=receiptRecord(url.searchParams.get('id')||'');
+        if(!item||!assignedTo(item,role))problem(404,'找不到分配給此部門的工單。');
+        const order=orderForCase(item);
+        if(!order)problem(404,'找不到這張原工單。');
+        return Response.json(await readOrder(order));
+      }
+      if(['/record','/task-reply'].includes(path)&&request.method==='POST'){
         if(!/^application\/json(?:;|$)/i.test(request.headers.get('Content-Type')||''))problem(415,'請送出 JSON 操作。');
         const payload=await request.text();
         if(new TextEncoder().encode(payload).length>8192)problem(413,'輸入內容過長。');
         let command;
         try{command=JSON.parse(payload);}catch{problem(400,'無法讀取輸入內容。');}
+        if(staffActions.includes(command?.action)!==(path==='/task-reply'))problem(422,'操作與入口不符。');
         return Response.json(save(role,command));
       }
       problem(404,'找不到試行功能。');

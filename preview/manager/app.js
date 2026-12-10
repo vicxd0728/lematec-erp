@@ -1,21 +1,34 @@
 const get = id => document.getElementById(id);
 const route = new URL(location.href);
 const hosted=document.documentElement.dataset.managerRuntime==='erp';
+const taskMode=route.searchParams.get('view')==='tasks';
+const taskRoles={warehouse:'倉管',production:'生管',qc:'品管'};
+const requestedRole=route.searchParams.get('role');
 const worker='https://green-wave-c22f.vic-e93.workers.dev';
 const endpoint=hosted?worker+'/api/manager-pilot/':'/api/manager/';
 let token='',role='';
 if(hosted){
   try{
     const chosen=localStorage.getItem('lr');
-    if(['manager','vic'].includes(chosen)&&sessionStorage.getItem('lematec_admin_pin_verified_'+chosen)==='1'){
+    const allowed=taskMode?Object.hasOwn(taskRoles,chosen):
+      ['manager','vic'].includes(chosen)&&sessionStorage.getItem('lematec_admin_pin_verified_'+chosen)==='1';
+    if(allowed){
       token=localStorage.getItem('lt')||'';
       if(token)role=chosen;
     }
   }catch{}
   get('manager-view').hidden=true;
   get('vic-view').hidden=true;
+  get('tasks-view').hidden=true;
+  get('task-roles').hidden=true;
   get('return-erp').hidden=false;
-}else role=route.searchParams.get('role')==='vic'?'vic':'manager';
+}else role=taskMode?(Object.hasOwn(taskRoles,requestedRole)?requestedRole:'warehouse'):requestedRole==='vic'?'vic':'manager';
+if(taskMode){
+  get('sign-in-link').href='/?manager-tasks=1';
+  get('title').textContent='ERP 異常待辦';
+  get('day-switch').hidden=true;
+  document.querySelector('.section-nav').hidden=true;
+}
 const reportTime = new Intl.DateTimeFormat('zh-TW', {
   timeZone:'Asia/Taipei', month:'numeric', day:'numeric', hour:'2-digit',minute:'2-digit',hourCycle:'h23',
 });
@@ -23,10 +36,13 @@ const reading = reportTime.format.bind(reportTime);
 const pendingKey = 'lematec-manager-pilot-receipt:'+(hosted?'erp':'local')+':'+role;
 const dialog = get('detail');
 let current, filter='all', isLoading=false, pending=null, sending=false;
-if(role==='manager'){
+if(role==='manager'||taskMode&&Object.hasOwn(taskRoles,role)){
   try{pending=JSON.parse(sessionStorage.getItem(pendingKey)||'null');}catch{}
 }
-if(!hosted)get(role==='manager'?'manager-view':'vic-view').setAttribute('aria-current','page');
+if(!hosted){
+  get(taskMode?'tasks-view':role==='manager'?'manager-view':'vic-view').setAttribute('aria-current','page');
+  if(taskMode)get('task-roles').querySelector('[href="/manager/?view=tasks&role='+role+'"]')?.setAttribute('aria-current','page');
+}
 
 function signIn(message){
   get('main').hidden=true;
@@ -69,7 +85,7 @@ async function request(path,body){
   const response=await fetch(endpoint+path,options);
   const data=await response.json();
   if(hosted&&(response.status===401||response.status===403)){
-    signIn('請以廠長或 Vic 角色重新登入 ERP。');
+    signIn(taskMode?'請以倉管、生管或品管角色重新登入 ERP。':'請以廠長或 Vic 角色重新登入 ERP。');
   }
   if(!response.ok)throw Object.assign(new Error(data.error||'讀取未確認。'),{status:response.status});
   return data;
@@ -84,10 +100,11 @@ async function load(day=current?.day,notice=''){
   if(!notice)say('正在讀取試行資料…');
   try{
     const previous=current?.day;
-    const selected=day&&day!==current?.dates[0]?'?date='+encodeURIComponent(day):'';
-    current=await request('today'+selected);
+    const selected=day&&day!==current?.dates?.[0]?'?date='+encodeURIComponent(day):'';
+    current=await request(taskMode?'tasks':'today'+selected);
     if(previous!==current.day)filter='all';
-    render();
+    if(taskMode)renderTasks();
+    else render();
     say(notice||(pending?'有一筆送出尚待確認，請續接原紀錄。':(role==='vic'?'Vic 查閱 · ':'')+'資料更新 '+timestamp(current.updatedAt)));
   }catch(error){
     say((current?'保留上次資料 · ':'')+error.message,true);
@@ -129,6 +146,22 @@ function render(){
   renderHandover(isToday);
 }
 
+function renderTasks(){
+  get('day-label').textContent=current.day+' · '+taskRoles[role];
+  get('task-work').hidden=false;
+  const host=get('tasks');
+  const active=openCases();
+  get('task-count').textContent=active.length+' 筆未結案 · 依處理期限排列';
+  host.replaceChildren(...active.map(caseCard));
+  if(!active.length)add(host,'p','目前沒有分配給本部門的未結異常。','empty');
+  const closed=current.cases.filter(item=>item.status==='已結案');
+  if(closed.length){
+    const history=add(host,'details','','closed-group');
+    add(history,'summary','已結案 '+closed.length+' 筆');
+    for(const item of closed)history.append(caseCard(item));
+  }
+}
+
 function orderRow(order){
   const article=node('article','','work-row'+(order.safety?' attention':''));
   article.dataset.order=order.id;
@@ -146,6 +179,10 @@ function orderRow(order){
     bar.setAttribute('aria-label','今日已回報完成件數');
   }
   add(article,'p',(order.safety?order.safety.request+' · ':'')+'交期 '+order.due,'detail');
+  const crew=order.batches?.find(batch=>batch.crew)?.crew;
+  if(crew)add(article,'p','現場 '+crew+' 人作業','detail');
+  const sent=order.batches?.find(batch=>batch.handoffId);
+  if(sent)add(article,'p','本批已送檢 '+sent.handoffQuantity+' 件','detail');
   const actions=add(article,'div','','row-actions');
   actions.append(button('查看原單',()=>showOrder(order.id)));
   if(editingAllowed())actions.append(button('交辦異常',()=>editCase(order)));
@@ -177,12 +214,27 @@ function caseCard(item){
   add(card,'p',item.next,'detail');
   if(item.reviewAt)add(card,'p','下次檢視 '+item.reviewAt.replace('T',' '),'detail');
   if(item.evidence)add(card,'p','驗證證據 · '+item.evidence,'detail');
+  if(item.activity?.length){
+    const history=add(card,'details','','closed-group');
+    history.open=item.status==='待驗證';
+    add(history,'summary','處理紀錄 '+item.activity.length+' 筆');
+    const timeline=add(history,'ol','','case-log');
+    for(const event of [...item.activity].reverse()){
+      const row=add(timeline,'li',timestamp(event.at)+' · '+event.actor+' · '+event.type+' · '+event.text);
+      if(event.evidence)add(row,'p','佐證 · '+event.evidence);
+    }
+  }
   const controls=add(card,'div','','row-actions');
   if(editingAllowed()&&item.status!=='已結案'){
-    const order=current.orders.find(row=>row.id===item.orderId);
-    if(order)controls.append(button('更新異常',()=>editCase(order,item)));
+    const order=current.orders.find(row=>row.id===item.orderId)||
+      {id:item.orderId,number:item.orderNumber,owner:item.owner};
+    controls.append(button(item.status==='待驗證'?'核對處理結果':'更新異常',()=>editCase(order,item)));
   }
-  controls.append(button('查看原單',()=>showOrder(item.orderId)));
+  if(taskMode&&item.status!=='已結案'&&!pending){
+    if(item.status==='待接手')controls.append(button('確認接手',()=>send(taskCommand(item,'task-accept')),'primary'));
+    controls.append(button(item.status==='待驗證'?'補充回覆':'回覆處理結果',()=>replyToCase(item)));
+  }
+  controls.append(button('查看原單',()=>showOrder(item.orderId,item.id)));
   return card;
 }
 
@@ -215,12 +267,12 @@ function openDialog(title,body){
   get('dialog-body').replaceChildren(body);
   if(!dialog.open)dialog.showModal();
 }
-async function showOrder(orderId){
+async function showOrder(orderId,caseId){
   const content=node('div');
   openDialog('ERP 原工單 · 試行',content);
   add(content,'p','正在核對原工單…','detail');
   try{
-    const order=await request('order?id='+encodeURIComponent(orderId));
+    const order=await request((taskMode?'task-order?id='+encodeURIComponent(caseId):'order?id='+encodeURIComponent(orderId)));
     const dl=node('dl','','details-grid');
     const shiftStatus=slot=>{
       const state=order.shiftReports?.[slot];
@@ -228,7 +280,8 @@ async function showOrder(orderId){
     };
     const hours=order.activeMs===null?'待回報':(order.activeMs/60000).toLocaleString('zh-TW',{maximumFractionDigits:1})+' 分鐘';
     for(const [key,value] of Object.entries({
-      原工單:order.number,料號:order.sku,原單狀態:order.erpStatus,交期:order.due,
+      原工單:order.number,料號:order.sku,原單狀態:order.erpStatus,交期:order.due,負責部門:order.owner,
+      原單需求:order.planned+' 件',
       正式領料樣本:order.pickingNumber||'待領料或待核對',
       當日計畫:order.daily+' 件',當日報工:order.done===null?'待回報':order.done+' 件',
       累計報工:order.cumulative===null?'待回報':order.cumulative+' 件',有效工時:hours,
@@ -237,7 +290,22 @@ async function showOrder(orderId){
       const cell=add(dl,'div');add(cell,'dt',key);add(cell,'dd',value);
     }
     content.replaceChildren(dl);
-    if(order.safety)add(content,'p',order.safety.source+' · '+order.safety.request,'detail');
+    if(order.safety){
+      const block=add(content,'section','','source-section');
+      add(block,'h3',order.safety.label);
+      add(block,'p',order.safety.source+' · '+order.safety.request,'detail');
+      for(const material of order.safety.materials??[]){
+        add(block,'p',material.sku+' · 需求 '+material.required+' 件 · 已發 '+material.issued+' 件 · 尚缺 '+material.remaining+' 件','detail');
+      }
+    }
+    for(const batch of order.batches??[]){
+      const section=add(content,'section','','source-section');
+      add(section,'h3','現場批次 '+batch.number+' · '+batch.quantity+' 件已報工');
+      if(batch.startedAt)add(section,'p','實際開工 '+timestamp(batch.startedAt),'detail');
+      if(batch.finishedAt)add(section,'p','實際完工 '+timestamp(batch.finishedAt),'detail');
+      if(batch.crew||batch.lastCrew)add(section,'p',(batch.crew?'目前 ':'上次 ')+(batch.crew??batch.lastCrew)+' 人作業','detail');
+      if(batch.handoffId)add(section,'p','送檢 '+batch.handoffQuantity+' 件 · 回執 '+batch.handoffId,'detail');
+    }
   }catch(error){content.textContent=error.message;}
 }
 
@@ -248,7 +316,8 @@ function editCase(order,item){
   fields.orderNumber.value=order.number;
   fields.issue.value=item?.issue??order.safety?.request??'';
   fields.owner.value=item?.owner??order.owner;
-  fields.due.min=current.day;fields.due.value=item?.due??current.day;
+  fields.due.value=item?.due??current.day;
+  fields.due.min=item?.due&&item.due<current.day?item.due:current.day;
   fields.next.value=item?.next??'';
   fields.reviewAt.value=item?.reviewAt??'';
   if(item){
@@ -263,12 +332,33 @@ function editCase(order,item){
   }
   form.addEventListener('submit',event=>{
     event.preventDefault();
-    send({action:item?'case-update':'case-create',requestId:crypto.randomUUID(),day:current.day,
+    send({action:item?'case-update':'case-create',requestId:crypto.randomUUID(),day:item?.day??current.day,
       expectedVersion:item?.version??0,orderId:order.id,id:item?.id,
       issue:fields.issue.value,owner:fields.owner.value,due:fields.due.value,next:fields.next.value,reviewAt:fields.reviewAt.value,
       status:fields.status.value,evidence:fields.evidence.value},form);
   });
   openDialog(item?'更新異常':'交辦異常',form);
+}
+
+function taskCommand(item,action,fields={}){
+  return {action,requestId:crypto.randomUUID(),day:item.day,expectedVersion:item.version,id:item.id,...fields};
+}
+
+function replyToCase(item){
+  const form=node('form','','form');
+  add(form,'p',item.orderNumber+' · '+item.issue,'detail');
+  const result=add(add(form,'label','處理結果'),'textarea');
+  result.maxLength=300;result.rows=3;result.required=true;
+  const evidence=add(add(form,'label','佐證（選填）'),'textarea');
+  evidence.maxLength=240;evidence.rows=2;evidence.placeholder='例如領料回執或檢驗紀錄';
+  add(form,'p','','form-message').setAttribute('role','status');
+  const actions=add(form,'div','','form-actions');
+  add(actions,'button','送出回覆','button primary').type='submit';
+  form.addEventListener('submit',event=>{
+    event.preventDefault();
+    send(taskCommand(item,'task-reply',{text:result.value,evidence:evidence.value}),form);
+  });
+  openDialog('回覆處理結果',form);
 }
 
 function editHandover(){
@@ -294,7 +384,8 @@ function editHandover(){
 }
 
 async function send(payload,form){
-  if(sending||role!=='manager'||(pending&&pending.requestId!==payload.requestId))return;
+  if(sending||(!taskMode&&role!=='manager')||(taskMode&&!Object.hasOwn(taskRoles,role))||
+    (pending&&pending.requestId!==payload.requestId))return;
   const feedback=form?.querySelector('.form-message');
   const submit=form?.querySelector('button[type="submit"]');
   try{sessionStorage.setItem(pendingKey,JSON.stringify(payload));}
@@ -303,14 +394,15 @@ async function send(payload,form){
   if(submit)submit.disabled=true;
   if(feedback){feedback.classList.remove('error');feedback.textContent='正在等待儲存回執…';}
   try{
-    const result=await request('record',payload);
+    const result=await request(taskMode?'task-reply':'record',payload);
     if(result.requestId!==payload.requestId||!result.record?.id){
       throw Error('尚未收到相符的儲存回執。');
     }
     sessionStorage.removeItem(pendingKey);pending=null;
     if(dialog.open)dialog.close();
-    const message=result.record.type==='handover'?'收班已確認':'異常已儲存';
-    await load(payload.day,message+' · 回執 '+result.requestId.slice(0,8)+' · '+timestamp(result.record.updatedAt));
+    const message=taskMode?(payload.action==='task-accept'?'已接手':'已回覆廠長'):
+      result.record.type==='handover'?'收班已確認':'異常已儲存';
+    await load(current?.day,message+' · 回執 '+result.requestId.slice(0,8)+' · '+timestamp(result.record.updatedAt));
   }catch(error){
     if(!unknown(error)){sessionStorage.removeItem(pendingKey);pending=null;}
     if(feedback){feedback.classList.add('error');feedback.textContent=error.message;}
@@ -337,6 +429,6 @@ if(hosted){
   window.addEventListener('storage',event=>{
     if(event.storageArea===localStorage&&['lt','lr',null].includes(event.key))location.reload();
   });
-  if(!token)signIn('請用現有 ERP 登入，並完成廠長或 Vic 角色的登入驗證。');
+  if(!token)signIn(taskMode?'請用倉管、生管或品管角色登入 ERP。':'請用現有 ERP 登入，並完成廠長或 Vic 角色的登入驗證。');
   else load();
 }else load();
