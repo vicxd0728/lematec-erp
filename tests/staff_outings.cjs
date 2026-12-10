@@ -1,0 +1,89 @@
+const assert = require('node:assert/strict');
+const {test} = require('node:test');
+const {DatabaseSync} = require('node:sqlite');
+const {randomUUID} = require('node:crypto');
+
+const materials = '43d801b4-a787-4101-bd12-d8b8199385c7';
+const employeeDb = '55e54d96-4c08-48a5-b3b7-7ede813abe15';
+const title = name => ({properties: {員工姓名: {title: [{plain_text: name}]}}});
+
+test('authenticated staff can use the leave roster and share one replay-safe outing per person', async t => {
+  const {default: worker, ProductionScheduleGuard} = await import('../cloudflare-worker-green-wave-c22f-FULL-UPDATED.js');
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const store = new ProductionScheduleGuard({storage: {
+    sql: {exec(query, ...args) {
+      const statement = db.prepare(query);
+      if (query.startsWith('SELECT')) return {toArray: () => statement.all(...args)};
+      statement.run(...args);
+    }},
+    transactionSync(fn) {
+      db.exec('BEGIN');
+      try { const result = fn(); db.exec('COMMIT'); return result; }
+      catch (error) { db.exec('ROLLBACK'); throw error; }
+    },
+  }});
+  const binding = {
+    idFromName(name) {
+      assert.equal(name, 'erp-staff-outings:v1:' + employeeDb);
+      return name;
+    },
+    get: () => ({fetch: (url, options) => store.fetch(new Request(url, options))}),
+  };
+  let rosterFails = false;
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (String(url).endsWith(materials)) return Response.json({object: 'database', id: materials});
+    assert.ok(String(url).endsWith(employeeDb + '/query'), url);
+    if (rosterFails) return Response.json({object: 'error'}, {status: 503});
+    if (JSON.parse(options.body).start_cursor) return Response.json({results: [title('王同事'), title('李同事')]});
+    return Response.json({results: [title(' 王同事 '), {...title('已封存'), archived: true}],
+      has_more: true, next_cursor: 'page2'});
+  });
+  let now = Date.parse('2026-12-10T23:57:00+08:00');
+  t.mock.method(Date, 'now', () => now);
+  const call = (path = '', body, role = 'warehouse', token = 'offline-fixture') => worker.fetch(
+    new Request('https://example.test/api/staff-outings' + path, {
+      method: body ? 'POST' : 'GET',
+      headers: {Authorization: token ? 'Bearer ' + token : '', 'X-ERP-Role': role, 'Content-Type': 'application/json'},
+      ...(body ? {body: JSON.stringify(body)} : {}),
+    }), {PRODUCTION_SCHEDULE_GUARD: binding});
+
+  assert.equal((await call('', null, 'warehouse', '')).status, 401);
+  assert.equal((await call('/roster', null, 'ai')).status, 403);
+  const roster = await call('/roster');
+  assert.equal(roster.headers.get('Cache-Control'), 'no-store');
+  assert.deepEqual(new Set((await roster.json()).employees), new Set(['王同事', '李同事']));
+  assert.equal((await call('?day=2026-02-30')).status, 400);
+  const start = {type: 'start', id: randomUUID(), employee: '王同事', destination: '客戶拜訪'};
+  assert.equal((await call('', start, 'viewer')).status, 403);
+  assert.equal((await call('', {...start, employee: '手動輸入'})).status, 409);
+  assert.equal((await call('', {...start, destination: ' '})).status, 400);
+
+  const simultaneous = await Promise.all([call('', start, 'production'), call('', {...start, id: randomUUID()})]);
+  assert.deepEqual(simultaneous.map(response => response.status).sort(), [200, 409]);
+  const opened = (await simultaneous.find(response => response.ok).json()).record;
+  assert.equal(opened.started_at, now);
+  assert.equal((await call('', {...start, id: opened.id, destination: '不同去向'})).status, 409);
+  const read = async (path = '') => (await call(path, null, 'viewer')).json();
+  assert.equal((await read()).active[0].destination, '客戶拜訪');
+
+  now += 6 * 60000;
+  assert.equal((await read()).active.length, 1);
+  rosterFails = true;
+  assert.equal((await call('/roster')).status, 503);
+  const end = {type: 'return', id: opened.id};
+  const returned = (await (await call('', end, 'sales')).json()).record;
+  assert.equal(returned.returned_at - returned.started_at, 6 * 60000);
+  now += 60000;
+  assert.deepEqual((await (await call('', end)).json()).record, returned);
+  assert.equal((await read('?day=2026-12-10')).returned.length, 0);
+  assert.deepEqual((await read('?day=2026-12-11')).returned, [returned]);
+
+  rosterFails = false;
+  assert.deepEqual((await (await call('', {...start, id: opened.id})).json()).record, returned);
+  const next = (await (await call('', {...start, id: randomUUID()})).json()).record;
+  assert.equal(next.started_at, now);
+  assert.equal(next.returned_at, null);
+  await call('', end);
+  assert.equal((await read()).active[0].id, next.id);
+});

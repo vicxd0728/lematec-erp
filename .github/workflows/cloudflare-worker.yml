@@ -37,6 +37,9 @@ jobs:
       - name: Verify Notion notes backfill preserves original ERP records
         run: node --test tests/notes_shadow_backfill.cjs tests/notes_history.cjs
 
+      - name: Verify staff outing authorization and shared records
+        run: node --test tests/staff_outings.cjs
+
       - name: Verify assembly completion and stock safety
         run: node --test tests/assembly_complete.cjs tests/order_stock_identity.cjs tests/picking_status_commit_order.cjs tests/s_order_sales.cjs
 

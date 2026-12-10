@@ -1,4 +1,5 @@
 import {workstationStorage,workstationRoles,orderProgressRoles,workstationId,floorActions,orderWorkActions,runWorkstationClocks} from './erp-workstation-core.mjs';
+import {outingWriters, outingReaders, outingEmployeeNames, outingDayBounds, staffOutingsStorage} from './erp-staff-outings.mjs';
 
 export default {
   async scheduled(_controller,env){
@@ -15,6 +16,9 @@ export default {
     const url = new URL(request.url);
     const roleDenied = await enforceErpRouteRole(request, env, cors, url.pathname, request.method);
     if (roleDenied) return roleDenied;
+    if (url.pathname === '/api/staff-outings' || url.pathname === '/api/staff-outings/roster') {
+      return erpStaffOutings(request, env, cors, url);
+    }
     if(url.pathname.startsWith('/api/workstation/'))return erpWorkstation(request,env,cors,url);
     if(url.pathname.startsWith('/api/purchase-ledger/'))return erpPurchaseLedger(request,env,cors,url);
     if(url.pathname==='/api/orders/stock-audit'&&request.method==='GET')return erpOrderStockAction(request,env,cors);
@@ -567,6 +571,7 @@ export class ProductionScheduleGuard {
 
   async fetch(request) {
     if(new URL(request.url).pathname==='/workstation')return workstationStorage(request,this.storage);
+    if(new URL(request.url).pathname==='/staff-outings')return staffOutingsStorage(request,this.storage);
     if (this.writing) {
       return scheduleWriteError(409, 'schedule_busy', '另一筆排程修改正在儲存。請等候後重新核對。');
     }
@@ -621,6 +626,7 @@ const BOARD_DB = {
   inbound: 'cff100a4-ddcd-4bda-b8d7-57d44c4b3ce4',
   corders: '64d6326e-c82a-4f5f-bccc-b34833f823c3',
   leave: '897e8784-4c2d-452c-a045-c568e175e6d5',
+  leaveStats: '55e54d96-4c08-48a5-b3b7-7ede813abe15',
   schedule: 'c66f324d-59c6-4276-bdc5-b0ec915c9c20',
 };
 
@@ -1181,6 +1187,58 @@ async function notionQueryAll(token, databaseId) {
     if (cursor) seen.add(cursor);
   } while (cursor);
   return results;
+}
+
+async function erpStaffOutings(request, env, cors, url) {
+  const reply = (body, status = 200) => Response.json(body, {status, headers: {...cors, 'Cache-Control': 'no-store'}});
+  const roster = url.pathname.endsWith('/roster');
+  const reading = request.method === 'GET';
+  if (!reading && (roster || request.method !== 'POST')) return reply({error: '不支援此操作。'}, 405);
+  if (!(await erpClientAuthorized(request))) return reply({error: '請登入 ERP 後再查閱外出紀錄。'}, 401);
+  const role = cleanText(request.headers.get('X-ERP-Role')).toLowerCase();
+  if (!(reading ? outingReaders : outingWriters).includes(role)) return reply({error: '目前角色無法使用此外出功能。'}, 403);
+
+  const names = async () => outingEmployeeNames(await notionQueryAll(erpBearerToken(request), BOARD_DB.leaveStats));
+  try {
+    if (roster) return reply({employees: await names()});
+    let command;
+    if (reading) {
+      const day = url.searchParams.get('day') || new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
+      if (!outingDayBounds(day)) return reply({error: '日期格式不符。'}, 400);
+      command = {type: 'read', day};
+    } else {
+      if (!/^application\/json(?:;|$)/i.test(request.headers.get('Content-Type') || '')) {
+        return reply({error: '操作格式不符。'}, 415);
+      }
+      if (Number(request.headers.get('Content-Length')) > 4096) return reply({error: '操作內容過長。'}, 413);
+      const raw = await request.text();
+      if (raw.length > 4096) return reply({error: '操作內容過長。'}, 413);
+      let body;
+      try { body = JSON.parse(raw); } catch { return reply({error: '操作格式不符。'}, 400); }
+      if (typeof body?.id !== 'string' || !workstationId.test(body.id) || !['start', 'return'].includes(body.type)) {
+        return reply({error: '無法識別這筆外出操作。'}, 400);
+      }
+      command = {type: body.type, id: body.id.toLowerCase(), role};
+      if (body.type === 'start') {
+        const employee = typeof body.employee === 'string' ? body.employee.trim() : '';
+        const destination = typeof body.destination === 'string' ? body.destination.trim() : '';
+        if (!employee || employee.length > 120 || !destination || destination.length > 80 || /[\x00-\x1f\x7f]/.test(destination)) {
+          return reply({error: '請選擇姓名，並填寫 80 字以內的去向。'}, 400);
+        }
+        if (!(await names()).includes(employee)) return reply({error: '姓名已不在請假單名單中，請更新名單。'}, 409);
+        Object.assign(command, {employee, destination});
+      }
+    }
+
+    const binding = env.PRODUCTION_SCHEDULE_GUARD;
+    const stub = binding.get(binding.idFromName('erp-staff-outings:v1:' + BOARD_DB.leaveStats));
+    const response = await stub.fetch('https://erp-internal/staff-outings', {
+      method: 'POST', body: JSON.stringify(command),
+    });
+    return reply(await response.json(), response.status);
+  } catch {
+    return reply({error: reading ? '暫時無法讀取外出資料，請稍後更新。' : '外出操作結果尚未確認，請更新看板或重試原操作。'}, 503);
+  }
 }
 
 async function erpB2bOrderCreate(request, env, cors) {

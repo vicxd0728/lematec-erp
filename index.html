@@ -1497,6 +1497,21 @@ td{font-size:16px;padding:16px 17px;}
 .focus-stat span{display:block;color:var(--text3);font-size:12px;font-weight:800;margin-bottom:4px;}
 .focus-stat b{font-family:var(--f-mono);font-size:24px;color:var(--text);line-height:1;}
 .ops-board{height:calc(100dvh - 178px);min-height:560px;overflow:hidden;display:grid;grid-template-rows:auto minmax(0,1fr);gap:14px;}
+.staff-outings{background:var(--bg2);border:1px solid var(--border);border-radius:12px;padding:16px;margin-bottom:14px;}
+.staff-outings h2{font-size:1.05rem;margin:0;}
+.staff-outings h3{font-size:.9rem;margin:0 0 6px;}
+.staff-outing-form{display:grid;grid-template-columns:minmax(130px,1fr) minmax(160px,2fr) auto;align-items:end;gap:10px;margin:12px 0;}
+.staff-outings label{display:grid;gap:4px;font-size:.83rem;}
+.staff-outings .inp{min-width:0;width:100%;min-height:40px;}
+.staff-outings .btn{min-height:40px;white-space:nowrap;}
+.staff-outing-list{list-style:none;padding:0;margin:0 0 10px;}
+.staff-outing-list li{border-top:1px solid var(--border);padding:8px 0;display:flex;align-items:center;justify-content:space-between;gap:10px;overflow-wrap:anywhere;}
+.staff-outing-list li>div{min-width:0;}
+.staff-outing-meta,.staff-outing-empty{font-size:.83rem;color:var(--text2);}
+.staff-outing-history{margin-top:12px;}
+.staff-outing-history summary{cursor:pointer;font-weight:600;}
+.staff-outing-tools{display:flex;align-items:end;flex-wrap:wrap;gap:10px;margin:8px 0;}
+@media(max-width:540px){.staff-outing-form{grid-template-columns:1fr;}}
 .ops-hero{display:grid;grid-template-columns:1fr auto;align-items:center;gap:18px;min-height:118px;padding:20px 26px;border-radius:20px;background:
   var(--bg2);
   border:1px solid rgba(34,211,238,.22);box-shadow:inset 0 1px 0 rgba(255,255,255,.06),0 18px 45px rgba(0,0,0,.18);}
@@ -3007,13 +3022,14 @@ const ROLES={
   qc:       {label:'品管',  color:'#f5b942', tabs:['dashboard','ops','qc','inbound','announce','notes','videos','leave','stocklog','schedule']},
   // 採購：兼生管，可查看訂單、領料、排程，並處理生產流程節點
   purchase: {label:'採購',  color:'#a78bfa', tabs:['dashboard','ops','orders','inventory','purchaseLedger','picking','inbound','analytics','announce','notes','videos','leave','stocklog','schedule']},
-  production:{label:'生管', color:'#2dd4bf', tabs:['schedule','orders']},
+  production:{label:'生管', color:'#2dd4bf', tabs:['schedule','orders','outings']},
   // 檢視：只看主要流程，不具備建立、修改、刪除、審核等操作權限
   viewer:   {label:'檢視',  color:'#94a3b8', tabs:['dashboard','ops','announce','notes','videos','orders','corders','picking','inventory','inbound','qc','leave','schedule']},
   ai:       {label:'AI',    color:'#22d3ee', tabs:['dashboard','ops','announce','notes','videos','orders','corders','picking','inventory','purchaseLedger','inbound','qc','schedule','analytics','customers','leave','stocklog','health','permissions']},
 };
 const TAB_LABELS={dashboard:'📊 總覽',ops:'🖥️ 看板',health:'🩺 健康檢查',permissions:'🔐 權限設定',announce:'📢 公告',notes:'📝 記事',videos:'🎬 影音專區',orders:'📋 訂單',corders:'🛒 C端訂單',customers:'🏢 客戶',picking:'🗂️ 領料',inventory:'📦 庫存',inbound:'📥 入料',qc:'✅ 品管',analytics:'📈 營運分析',leave:'🗓️ 請假',stocklog:'📊 異動記錄',schedule:'🧭 進度中心'};
 TAB_LABELS.purchaseLedger='🧾 進銷存';
+TAB_LABELS.outings='🚪 外出';
 function isAdminRole(role=ROLE){return role==='vic'||role==='manager';}
 function isViewOnly(role=ROLE){return ['viewer','ai','production'].includes(role);}
 function canWriteNotes(role=ROLE){return !!role&&role!=='viewer'&&role!=='production';}
@@ -8195,6 +8211,7 @@ function markLoaded(key){window['_'+key+'Loaded']=true;window['_'+key+'LoadedAt'
 function isFresh(key,ttl=120000){return !!window['_'+key+'Loaded']&&Date.now()-(window['_'+key+'LoadedAt']||0)<ttl;}
 function resetRoleSessionRefreshState(){
   invalidateBackgroundDataRefresh();
+  resetStaffOutings();
   productionQueue=null;
   window.erpWorkstation?.reset();
   if(_refreshTimer){clearTimeout(_refreshTimer);_refreshTimer=null;}
@@ -9793,7 +9810,7 @@ function switchTab(tab){
 }
 function showTab(tab){CURRENT_TAB=tab;buildNav();renderTab(tab);}
 function pill(t){const[bg,c]=Object.prototype.hasOwnProperty.call(PILL,t)?PILL[t]:['#1f2640','#6b7a9e'];return`<span class="pill" style="background:${bg};color:${c}">${escapeHtml(t||'—')}</span>`;}
-function renderTab(tab){const c=document.getElementById('mainContent');if(tab==='announce'){c.innerHTML=renderAnnounce();return;}if(tab==='notes'){c.innerHTML=renderNotes();return;}if(tab==='videos'){c.innerHTML=renderMediaHub();return;}if(tab==='leave'){c.innerHTML=renderLeave();return;}if(tab==='permissions'){c.innerHTML=renderPermissionSettings();return;}if(tab==='dashboard')c.innerHTML=renderDashboard();else if(tab==='ops')c.innerHTML=renderOpsBoard();else if(tab==='health')c.innerHTML=renderHealthCheck();else if(tab==='orders')c.innerHTML=renderOrders();else if(tab==='customers')c.innerHTML=renderCustomers();else if(tab==='inventory')c.innerHTML=renderInventory();else if(tab==='picking')c.innerHTML=renderPicking();else if(tab==='inbound')c.innerHTML=renderInbound();else if(tab==='qc')c.innerHTML=renderQCTab();else if(tab==='analytics'){if(window._analyticsLoadAttempted){c.innerHTML=renderAnalytics();}else{c.innerHTML='<div class="loading-row"><div class="spin"></div>載入營運分析...</div>';loadAnalyticsData().then(()=>{if(CURRENT_TAB==='analytics')c.innerHTML=renderAnalytics();});}}else if(tab==='stocklog'){if(isFresh('stocklog')){c.innerHTML=renderStockLog();}else{c.innerHTML='<div class="loading-row"><div class="spin"></div>載入異動記錄...</div>';loadStockLog().then(()=>{if(CURRENT_TAB==='stocklog')c.innerHTML=renderStockLog();});}}
+function renderTab(tab){const c=document.getElementById('mainContent');if(tab==='announce'){c.innerHTML=renderAnnounce();return;}if(tab==='notes'){c.innerHTML=renderNotes();return;}if(tab==='videos'){c.innerHTML=renderMediaHub();return;}if(tab==='leave'){c.innerHTML=renderLeave();return;}if(tab==='permissions'){c.innerHTML=renderPermissionSettings();return;}if(tab==='dashboard')c.innerHTML=renderDashboard();else if(tab==='ops'||tab==='outings')renderStaffOutingsPage(c,tab);else if(tab==='health')c.innerHTML=renderHealthCheck();else if(tab==='orders')c.innerHTML=renderOrders();else if(tab==='customers')c.innerHTML=renderCustomers();else if(tab==='inventory')c.innerHTML=renderInventory();else if(tab==='picking')c.innerHTML=renderPicking();else if(tab==='inbound')c.innerHTML=renderInbound();else if(tab==='qc')c.innerHTML=renderQCTab();else if(tab==='analytics'){if(window._analyticsLoadAttempted){c.innerHTML=renderAnalytics();}else{c.innerHTML='<div class="loading-row"><div class="spin"></div>載入營運分析...</div>';loadAnalyticsData().then(()=>{if(CURRENT_TAB==='analytics')c.innerHTML=renderAnalytics();});}}else if(tab==='stocklog'){if(isFresh('stocklog')){c.innerHTML=renderStockLog();}else{c.innerHTML='<div class="loading-row"><div class="spin"></div>載入異動記錄...</div>';loadStockLog().then(()=>{if(CURRENT_TAB==='stocklog')c.innerHTML=renderStockLog();});}}
   else if(tab==='purchaseLedger'){c.innerHTML=renderPurchaseLedger();loadPurchaseLedger();}
   else if(tab==='schedule'){c.innerHTML=renderProgressCenter();}
   else if(tab==='corders'){
@@ -9812,6 +9829,208 @@ function taipeiDateKey(value=new Date()){
   return `${fields.year}-${fields.month}-${fields.day}`;
 }
 function todayStr(){return taipeiDateKey(new Date());}
+
+let staffOutingsPanel=null;
+function resetStaffOutings(){
+  staffOutingsPanel?.remove();
+  staffOutingsPanel=null;
+}
+
+function renderStaffOutingsPage(container,tab){
+  const board=tab==='ops'?renderOpsBoard():'';
+  if(!TOKEN||!ROLES[ROLE]||ROLE==='ai'||(tab==='outings'&&ROLE!=='production')){
+    container.innerHTML=board;
+    return;
+  }
+  if(container.firstElementChild!==staffOutingsPanel||!staffOutingsPanel){
+    container.innerHTML='';
+    if(!staffOutingsPanel)staffOutingsPanel=createStaffOutingsPanel();
+    container.append(staffOutingsPanel);
+    staffOutingsPanel.refresh(true);
+  }
+  staffOutingsPanel.nextElementSibling?.remove();
+  if(board)container.insertAdjacentHTML('beforeend',board);
+}
+
+function createStaffOutingsPanel(){
+  const panel=document.createElement('section');
+  panel.className='staff-outings';
+  panel.setAttribute('aria-label','人員外出');
+  const canWrite=ROLE!=='viewer';
+  panel.innerHTML=`
+    <h2>人員外出</h2>
+    ${canWrite?`<form class="staff-outing-form">
+      <label>姓名<select class="inp" required disabled><option value="">載入姓名中…</option></select></label>
+      <label>去向<input class="inp" required maxlength="80" placeholder="例如：客戶拜訪、銀行"></label>
+      <button class="btn btn-cyan" type="submit" disabled>外出</button>
+    </form>`:''}
+    <p class="staff-outing-meta" data-outing-status role="status"></p>
+    <h3 data-outing-count>目前外出</h3>
+    <div data-outing-active>載入外出狀態中…</div>
+    <button class="btn btn-ghost" type="button" data-outing-refresh>更新看板</button>
+    <details class="staff-outing-history" data-outing-presence hidden>
+      <summary>未登記外出</summary>
+      <p class="staff-outing-meta"></p>
+    </details>
+    <details class="staff-outing-history">
+      <summary>每日外出紀錄</summary>
+      <div class="staff-outing-tools"><label>返回日期<input class="inp" type="date" required></label></div>
+      <div data-outing-history></div>
+    </details>`;
+  const form=panel.querySelector('form');
+  const employee=form?.querySelector('select');
+  const destination=form?.querySelector('input');
+  const submit=form?.querySelector('button');
+  const date=panel.querySelector('[type=date]');
+  const status=panel.querySelector('[data-outing-status]');
+  const active=panel.querySelector('[data-outing-active]');
+  const count=panel.querySelector('[data-outing-count]');
+  const history=panel.querySelector('[data-outing-history]');
+  const presence=panel.querySelector('[data-outing-presence]');
+  const clock=new Intl.DateTimeFormat('zh-TW',{timeZone:'Asia/Taipei',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false});
+  let today=todayStr(),readVersion=0,rosterVersion=0,busy=false,pendingStart=null,clockOffset=0;
+  let activeMarkup='',historyMarkup='';
+  let employeeNames=null,activeRows=null;
+  date.value=today;
+
+  const duration=ms=>{
+    const minutes=Math.max(0,Math.floor(ms/60000));
+    return minutes<60?`${minutes} 分鐘`:`${Math.floor(minutes/60)} 小時 ${minutes%60} 分鐘`;
+  };
+  const localTime=value=>clock.format(new Date(value));
+  const details=row=>`<strong>${escapeHtml(row.employee)}</strong> · ${escapeHtml(row.destination)}`;
+  const live=()=>staffOutingsPanel===panel;
+  const fetchOutings=async(path='',command)=>{
+    const response=await fetch(PROXY+'/api/staff-outings'+path,{
+      headers:erpWorkerHeaders(command?{'Content-Type':'application/json'}:{}),
+      cache:'no-store',signal:AbortSignal.timeout(15000),
+      ...(command?{method:'POST',body:JSON.stringify(command)}:{}),
+    });
+    const result=await response.json();
+    if(!response.ok)throw Object.assign(new Error(result.error||'無法取得外出資料。'),{status:response.status});
+    return result;
+  };
+  const tick=()=>{
+    panel.querySelectorAll('[data-outing-start]').forEach(el=>{
+      el.textContent=duration(Date.now()+clockOffset-Number(el.dataset.outingStart));
+    });
+  };
+  const renderPresence=()=>{
+    presence.hidden=!employeeNames?.length||!activeRows;
+    if(presence.hidden)return;
+    const away=new Set(activeRows.map(row=>row.employee));
+    const remaining=employeeNames.filter(name=>!away.has(name));
+    presence.querySelector('summary').textContent=`未登記外出 ${remaining.length} 人`;
+    presence.querySelector('p').textContent=remaining.length?remaining.join('、'):'名單上的同事皆已登記外出。';
+  };
+  const refreshRoster=async()=>{
+    const requestId=++rosterVersion;
+    try{
+      const {employees}=await fetchOutings('/roster');
+      if(!live()||requestId!==rosterVersion)return;
+      employeeNames=employees;
+      renderPresence();
+      if(!form)return;
+      const selection=employee.value;
+      employee.replaceChildren(new Option(employees.length?'選擇姓名':'目前沒有可選姓名',''),
+        ...employees.map(name=>new Option(name,name)));
+      employee.value=employees.includes(selection)?selection:'';
+      employee.disabled=submit.disabled=busy||!employees.length;
+    }catch{
+      if(!live()||requestId!==rosterVersion)return;
+      employeeNames=null;
+      renderPresence();
+      if(!form)return;
+      employee.replaceChildren(new Option('名單讀取失敗，請更新看板',''));
+      employee.disabled=submit.disabled=true;
+    }
+  };
+  const refresh=async()=>{
+    const requestId=++readVersion;
+    const newToday=todayStr();
+    if(date.value===today)date.value=newToday;
+    today=newToday;
+    if(!date.value)date.value=today;
+    try{
+      const data=await fetchOutings('?'+new URLSearchParams({day:date.value}));
+      if(!live()||requestId!==readVersion)return;
+      clockOffset=data.serverNow-Date.now();
+      activeRows=data.active;
+      renderPresence();
+      count.textContent='目前外出 '+data.active.length+' 人';
+      const nextActive=data.active.length?`<ul class="staff-outing-list">${data.active.map(row=>`
+        <li><div>${details(row)}<div class="staff-outing-meta">外出中 · ${localTime(row.started_at)} 出發 · 已外出 <span data-outing-start="${row.started_at}"></span></div></div>
+        ${canWrite?`<button class="btn btn-ghost" type="button" data-outing-return="${escapeHtml(row.id)}" aria-label="${escapeHtml(row.employee)}已返回">已返回</button>`:''}</li>`).join('')}</ul>`:
+        '<p class="staff-outing-empty">目前無人登記外出。</p>';
+      if(activeMarkup!==nextActive){active.innerHTML=nextActive;activeMarkup=nextActive;}
+      const nextHistory=data.returned.length?`<p class="staff-outing-meta">已返回 ${data.returned.length} 筆</p><ul class="staff-outing-list">${data.returned.map(row=>`
+        <li><div>${details(row)}<div class="staff-outing-meta">${localTime(row.started_at)} 外出 → ${localTime(row.returned_at)} 返回 · ${duration(row.returned_at-row.started_at)}</div></div></li>`).join('')}</ul>`:
+        '<p class="staff-outing-empty">這天沒有已返回的紀錄。</p>';
+      if(historyMarkup!==nextHistory){history.innerHTML=nextHistory;historyMarkup=nextHistory;}
+      active.querySelectorAll('button').forEach(button=>{button.disabled=busy;});
+      tick();
+    }catch(error){
+      if(!live()||requestId!==readVersion)return;
+      activeRows=null;
+      renderPresence();
+      count.textContent='目前外出狀態未確認';
+      active.textContent=error.message;
+      history.textContent='暫時無法讀取每日紀錄。';
+      activeMarkup=historyMarkup='';
+    }
+  };
+  const send=async command=>{
+    if(busy)return;
+    busy=true;
+    if(form)submit.disabled=employee.disabled=destination.disabled=true;
+    active.querySelectorAll('button').forEach(button=>{button.disabled=true;});
+    status.textContent='登記中…';
+    try{
+      const {record}=await fetchOutings('',command);
+      if(!live())return;
+      status.textContent=command.type==='return'?`${record.employee} 已返回。`:
+        record.returned_at!=null?`${record.employee} 的原外出紀錄已返回。`:`${record.employee} 已登記外出。`;
+      if(command.type==='start'){form.reset();pendingStart=null;}
+    }catch(error){
+      if(!live())return;
+      status.textContent=error.status&&error.status<500?error.message:
+        '登記結果尚未確認。請查看更新後的看板，必要時重試原操作。';
+      if(command.type==='start'&&error.status&&error.status<500)pendingStart=null;
+    }finally{
+      if(live()){
+        busy=false;
+        if(form){
+          destination.disabled=false;
+          submit.disabled=employee.disabled=employee.options.length<=1;
+        }
+        await refresh();
+      }
+    }
+  };
+  form?.addEventListener('submit',event=>{
+    event.preventDefault();
+    if(busy)return;
+    const name=employee.value,place=destination.value.trim();
+    if(!name||!place){status.textContent='請選擇姓名並填寫去向。';return;}
+    if(pendingStart?.employee!==name||pendingStart?.destination!==place){
+      pendingStart={type:'start',id:crypto.randomUUID(),employee:name,destination:place};
+    }
+    send(pendingStart);
+  });
+  active.addEventListener('click',event=>{
+    const button=event.target.closest('[data-outing-return]');
+    if(button)send({type:'return',id:button.dataset.outingReturn});
+  });
+  date.addEventListener('change',refresh);
+  panel.refresh=(withRoster=false)=>{
+    if(withRoster&&!busy)refreshRoster();
+    return refresh();
+  };
+  panel.querySelector('[data-outing-refresh]').addEventListener('click',()=>panel.refresh(true));
+  panel.tick=tick;
+  return panel;
+}
+
 function orderProductName(o){
   const mat=mats.find(m=>m.id===o.productId);
   return mat ? `${mat.name}${mat.code?' ('+mat.code+')':''}` : (o.product||o.matCode||'—');
@@ -29975,6 +30194,8 @@ window.onload=async ()=>{
 
 document.addEventListener('visibilitychange',refreshVisibleProduction);
 setInterval(refreshVisibleProduction,60000);
+setInterval(()=>{if(staffOutingsPanel?.isConnected&&!document.hidden)staffOutingsPanel.refresh();},30000);
+setInterval(()=>{if(staffOutingsPanel?.isConnected&&!document.hidden)staffOutingsPanel.tick();},10000);
 
 // 初始化（頁面載入時）
 (function(){

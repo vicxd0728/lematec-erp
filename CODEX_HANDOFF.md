@@ -1,5 +1,12 @@
 # LEMATEC ERP Codex Handoff
 
+## Staff outings
+
+- Staff use 看板 → 人員外出. The 生管 role reaches the same panel from 外出. The Worker reads only the names from the existing Notion employee leave statistics roster and groups identical names across years. The Notion roster has no separate person key or active employment field in this workflow.
+- The Worker uses the existing ERP bearer and operational role boundary. Viewer reads only. AI has no access to this route. An isolated SQLite object under the existing Durable Object binding stores outing and return receipts. The selected employee is the subject, while the staff role is recorded as the operator context. The shared ERP credential does not prove individual identity.
+- The Worker supplies timestamps and allows one open record per employee name. A retry with the original operation ID returns the same record. Returning closes that exact record, including outings that cross midnight. Daily history groups records by return date in Asia/Taipei. The roster and leave records are never written by this feature.
+- If a release needs to be reverted, revert the Pages and Worker code without deleting the object. Outing data remains available to a compatible Worker. Exercise start, shared readback, and return in an isolated environment before enabling the production UI.
+
 ## Formal production reporting
 
 - ERP embedded production now opens on 今日工作. A Taiwan-date target is keyed to the original order ID; actual quantities and work/pause time come from the existing batch ledger and morning/afternoon checkpoints. Explicit domestic/overseas production requires an ERP daily plan and material readiness confirmation. It records labour and progress without creating a picking receipt or inventory transaction. Existing assembly orders keep formal picking validation. A customer order can instead link once to an open assembly order of the same material ID and exact quantity. That assembly remains the only execution and the customer sees its read-only totals. The new `planning=1` contract is for the embedded ERP so the standalone workstation's existing workflow remains compatible.
