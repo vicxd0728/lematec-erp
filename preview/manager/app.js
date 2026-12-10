@@ -2,7 +2,7 @@ const get = id => document.getElementById(id);
 const route = new URL(location.href);
 const hosted=document.documentElement.dataset.managerRuntime==='erp';
 const taskMode=route.searchParams.get('view')==='tasks';
-const taskRoles={warehouse:'倉管',production:'生管',qc:'品管',purchase:'採購'};
+const taskRoles={warehouse:'倉管',production:'生管',qc:'品管',purchase:'採購',vic:'Vic'};
 const requestedRole=route.searchParams.get('role');
 const worker='https://green-wave-c22f.vic-e93.workers.dev';
 const endpoint=hosted?worker+'/api/manager-pilot/':'/api/manager/';
@@ -36,7 +36,7 @@ const reading = reportTime.format.bind(reportTime);
 const pendingKey = 'lematec-manager-pilot-receipt:'+(hosted?'erp':'local')+':'+role;
 const dialog = get('detail');
 let current, filter='all', isLoading=false, pending=null, sending=false;
-if(role==='manager'||taskMode&&Object.hasOwn(taskRoles,role)){
+if(['manager','vic'].includes(role)||taskMode&&Object.hasOwn(taskRoles,role)){
   try{pending=JSON.parse(sessionStorage.getItem(pendingKey)||'null');}catch{}
 }
 if(!hosted){
@@ -90,7 +90,7 @@ async function request(path,body){
   if(!response.ok)throw Object.assign(new Error(data.error||'讀取未確認。'),{status:response.status});
   return data;
 }
-function editingAllowed(){return role==='manager'&&current?.day===current?.dates[0]&&!pending;}
+function editingAllowed(){return ['manager','vic'].includes(role)&&current?.day===current?.dates[0]&&!pending;}
 const openCases=()=>current.cases.filter(item=>item.status!=='已結案');
 const timestamp=value=>reading(new Date(value));
 
@@ -105,7 +105,7 @@ async function load(day=current?.day){
     if(previous!==current.day)filter='all';
     if(taskMode)renderTasks();
     else render();
-    say(pending?'有一筆送出尚待確認，請續接原紀錄。':(role==='vic'?'Vic 查閱 · ':'')+'資料更新 '+timestamp(current.updatedAt));
+    say(pending?'有一筆送出尚待確認，請續接原紀錄。':(role==='vic'?'Vic · ':'')+'資料更新 '+timestamp(current.updatedAt));
   }catch(error){
     say((current?'清單未更新，保留上次資料。':'清單未能讀取。')+(error.status?error.message:'請重新讀取。'),true);
   }finally{isLoading=false;get('refresh').disabled=false;}
@@ -434,7 +434,7 @@ function editHandover(){
 }
 
 async function send(payload,form){
-  if(sending||(!taskMode&&role!=='manager')||(taskMode&&!Object.hasOwn(taskRoles,role))||
+  if(sending||(!taskMode&&!['manager','vic'].includes(role))||(taskMode&&!Object.hasOwn(taskRoles,role))||
     (pending&&pending.requestId!==payload.requestId))return;
   const feedback=form?.querySelector('.form-message');
   const submit=form?.querySelector('button[type="submit"]');

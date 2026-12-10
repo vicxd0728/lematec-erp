@@ -3033,7 +3033,7 @@ const ROLES={
 };
 const TAB_LABELS={dashboard:'📊 總覽',ops:'🖥️ 看板',health:'🩺 健康檢查',permissions:'🔐 權限設定',announce:'📢 公告',notes:'📝 記事',videos:'🎬 影音專區',orders:'📋 訂單',corders:'🛒 C端訂單',customers:'🏢 客戶',picking:'🗂️ 領料',inventory:'📦 庫存',inbound:'📥 入料',qc:'✅ 品管',analytics:'📈 營運分析',leave:'🗓️ 請假',stocklog:'📊 異動記錄',schedule:'🧭 進度中心'};
 TAB_LABELS.purchaseLedger='🧾 進銷存';
-const MANAGER_TASK_ROLES=['warehouse','qc','production','purchase'];
+const MANAGER_TASK_ROLES=['warehouse','qc','production','purchase','vic'];
 function isAdminRole(role=ROLE){return role==='vic'||role==='manager';}
 function isViewOnly(role=ROLE){return ['viewer','ai','production'].includes(role);}
 function canWriteNotes(role=ROLE){return !!role&&role!=='viewer'&&role!=='production';}

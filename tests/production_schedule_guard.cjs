@@ -109,14 +109,20 @@ test('manager deployment gates roles and stores only synthetic order records in 
   assert.equal((await call('today')).status,401);
   assert.equal((await call('today','production')).status,403);
   assert.equal((await call('today','manager',null,'https://other.invalid')).status,403);
-  assert.equal((await call('record','vic',{})).status,403);
+  assert.equal((await call('record','vic',{})).status,422);
   assert.deepEqual(await (await call('session','vic')).json(),{role:'vic',synthetic:true});
-  assert.deepEqual(bindingIds,[]);
+  assert.ok(bindingIds.every(id=>id==='erp-manager-pilot:v1'));
   const today=await (await call('today','manager')).json();
   assert.equal(today.synthetic,true);
   assert.equal(today.orders[0].done,60);
   assert.equal((await call('order?id='+randomUUID(),'manager')).status,404);
   const original=today.orders[1];
+  const vicCommand={action:'case-create',day:today.day,expectedVersion:0,requestId:randomUUID(),orderId:today.orders[0].id,
+    issue:'Vic 測試',owner:'組立',due:today.day,next:'核對'};
+  const vicRecord=await (await call('record','vic',vicCommand)).json();
+  assert.equal(vicRecord.record.actor,'Vic');
+  assert.equal(vicRecord.record.activity[0].actor,'Vic');
+  assert.equal((await (await call('tasks','vic')).json()).cases[0].id,vicRecord.record.id);
   const command={action:'case-create',day:today.day,expectedVersion:0,requestId:randomUUID(),orderId:original.id,
     issue:'QA 缺料',owner:'物料倉',due:today.day,next:'QA 核對與補領'};
   const saved=await (await call('record','manager',command)).json();
@@ -135,8 +141,8 @@ test('manager deployment gates roles and stores only synthetic order records in 
   assert.equal((await (await call('task-reply','warehouse',reply)).json()).record.status,'待驗證');
   assert.equal((await (await call('task-reply','warehouse',reply)).json()).duplicate,true);
   const managerView=await (await call('today','vic')).json();
-  assert.equal(managerView.cases.length,1);
-  assert.deepEqual(managerView.cases[0].activity.map(event=>event.type),['交辦','接手','回覆結果']);
+  assert.equal(managerView.cases.length,2);
+  assert.deepEqual(managerView.cases.find(item=>item.id===saved.record.id).activity.map(event=>event.type),['交辦','接手','回覆結果']);
   assert.equal(managerView.orders[1].erpStatus,'待領料');
   const close={...command,action:'case-update',id:saved.record.id,requestId:randomUUID(),expectedVersion:3,
     status:'已結案',evidence:'QA 回查確認'};

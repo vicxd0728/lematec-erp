@@ -893,7 +893,7 @@ async function erpManagerPilot(request,env,cors,url) {
   if(!(await erpClientAuthorized(request)))return reply({error:'請登入 ERP 後再開啟廠長工作站。'},401);
   const role=cleanText(request.headers.get('X-ERP-Role')).toLowerCase();
   const staff=['/tasks','/task-order','/task-reply'].includes(path);
-  if(staff?!managerPilotStaffRoles.includes(role):(!['manager','vic'].includes(role)||(path==='/record'&&role!=='manager'))){
+  if(staff?!managerPilotStaffRoles.includes(role):!['manager','vic'].includes(role)){
     return reply({error:'目前角色無法執行這項試行操作。'},403);
   }
   if(path==='/session')return reply({role,synthetic:true},200);

@@ -1,8 +1,8 @@
 import {workstationStorage} from './erp-workstation-core.mjs';
 
-export const managerPilotStaffRoles=['production','warehouse','qc','purchase'];
+export const managerPilotStaffRoles=['production','warehouse','qc','purchase','vic'];
 const teamRoles={生管:'production',組立:'production',物料倉:'warehouse',包材倉:'warehouse',品管:'qc',採購:'purchase'};
-const assignedTo=(item,role)=>item.type==='case'&&teamRoles[item.owner]===role;
+const assignedTo=(item,role)=>item.type==='case'&&(role==='vic'||teamRoles[item.owner]===role);
 const staffActions=['task-accept','task-reply'];
 
 export function createManagerPilot(storage) {
@@ -172,7 +172,7 @@ export function createManagerPilot(storage) {
   function save(role,command){
     const {action,requestId,day,expectedVersion}=command??{};
     const staff=staffActions.includes(action);
-    if(staff?!managerPilotStaffRoles.includes(role):role!=='manager')problem(403,'目前角色無法執行這項操作。');
+    if(staff?!managerPilotStaffRoles.includes(role):!['manager','vic'].includes(role))problem(403,'目前角色無法執行這項操作。');
     if(!uuid.test(requestId||'')||!validDay(day)||day>today||!Number.isSafeInteger(expectedVersion)||expectedVersion<0||
       !['case-create','case-update','handover-save',...staffActions].includes(action)||
       ((staff||action==='case-update')&&!uuid.test(command.id||''))){
@@ -193,8 +193,8 @@ export function createManagerPilot(storage) {
       if(staff&&(!previous||previous.day!==day||!assignedTo(previous,role)))problem(404,'找不到分配給此部門的異常。');
       if(['case-create','handover-save'].includes(action)&&day!==today)problem(409,'日期已更新，請重新讀取今日工作。');
       if((previous?.version??0)!==expectedVersion)problem(409,'這筆紀錄已更新，請重新讀取後再處理。');
-      const next=staff?saveReply(command,previous,stamp):action==='handover-save'?saveHandover(day,command):saveCase(day,command,previous,stamp);
-      const record={id,day,...next,version:expectedVersion+1,actor:staff?previous.owner:'試行廠長',
+      const next=staff?saveReply(command,previous,stamp,role):action==='handover-save'?saveHandover(day,command):saveCase(day,command,previous,stamp,role);
+      const record={id,day,...next,version:expectedVersion+1,actor:role==='vic'?'Vic':staff?previous.owner:'試行廠長',
         updatedAt:stamp,createdAt:previous?.createdAt??stamp};
       run('INSERT INTO pilot_manager_records (id,day,body) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body',id,day,JSON.stringify(record));
       const receipt={requestId,record};
@@ -203,7 +203,7 @@ export function createManagerPilot(storage) {
     });
   }
 
-  function saveCase(day,command,previous,stamp) {
+  function saveCase(day,command,previous,stamp,role) {
     if(!uuid.test(command.orderId||''))problem(422,'請核對原工單編號。');
     if(command.action==='case-update'&&(!previous||previous.orderId!==command.orderId||previous.day!==day||previous.status==='已結案')){
       problem(409,'請從尚未結案的原異常重新開啟。');
@@ -239,10 +239,10 @@ export function createManagerPilot(storage) {
     return {type:'case',orderId:order.id,orderNumber:order.number,issue,
       ...(supply?{supplyId,supplyNumber:supply.workNumber}:{}),
       owner:command.owner,due:command.due,next,reviewAt,status,evidence,
-      activity:logEvent?[...activity,{...logEvent,actor:'廠長',at:stamp}]:activity};
+      activity:logEvent?[...activity,{...logEvent,actor:role==='vic'?'Vic':'廠長',at:stamp}]:activity};
   }
 
-  function saveReply(command,previous,stamp){
+  function saveReply(command,previous,stamp,role){
     if(previous.status==='已結案')problem(409,'此異常已結案。');
     const accepted=command.action==='task-accept';
     if(accepted&&previous.status!=='待接手')problem(409,'此異常已有人接手。');
@@ -252,7 +252,7 @@ export function createManagerPilot(storage) {
     if(supplierEta&&!validDay(supplierEta))problem(422,'請核對供應商回覆日期。');
     const {id,day,version,actor,updatedAt,createdAt,...details}=previous;
     return {...details,status:accepted?'處理中':'待驗證',activity:[
-      ...(previous.activity??[]),{type:accepted?'接手':'回覆結果',text,evidence,actor:previous.owner,at:stamp,
+      ...(previous.activity??[]),{type:accepted?'接手':'回覆結果',text,evidence,actor:role==='vic'?'Vic':previous.owner,at:stamp,
         ...(supplierEta?{supplierEta}:{})},
     ]};
   }
@@ -274,7 +274,6 @@ export function createManagerPilot(storage) {
         problem(403,'目前角色無法開啟此試行頁面。');
       }
       if(path==='/session'&&request.method==='GET')return Response.json({role,synthetic:true});
-      if(path==='/record'&&request.method==='POST'&&role!=='manager')problem(403,'目前為 Vic 查閱模式。');
       await prepareDay();
       if(path==='/today'&&request.method==='GET'){
         return Response.json(await snapshot(url.searchParams.get('date')||today));
