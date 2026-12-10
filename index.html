@@ -3033,6 +3033,7 @@ const ROLES={
 };
 const TAB_LABELS={dashboard:'📊 總覽',ops:'🖥️ 看板',health:'🩺 健康檢查',permissions:'🔐 權限設定',announce:'📢 公告',notes:'📝 記事',videos:'🎬 影音專區',orders:'📋 訂單',corders:'🛒 C端訂單',customers:'🏢 客戶',picking:'🗂️ 領料',inventory:'📦 庫存',inbound:'📥 入料',qc:'✅ 品管',analytics:'📈 營運分析',leave:'🗓️ 請假',stocklog:'📊 異動記錄',schedule:'🧭 進度中心'};
 TAB_LABELS.purchaseLedger='🧾 進銷存';
+const MANAGER_TASK_ROLES=['warehouse','qc','production','purchase'];
 function isAdminRole(role=ROLE){return role==='vic'||role==='manager';}
 function isViewOnly(role=ROLE){return ['viewer','ai','production'].includes(role);}
 function canWriteNotes(role=ROLE){return !!role&&role!=='viewer'&&role!=='production';}
@@ -7884,7 +7885,10 @@ if(warehouseOrderTarget()&&!workstationLoginTarget())document.getElementById('ro
 function managerWorkstationLoginRequested(){return new URLSearchParams(location.search).get('manager')==='1';}
 function managerTaskLoginRequested(){return new URLSearchParams(location.search).get('manager-tasks')==='1';}
 if(managerWorkstationLoginRequested())document.getElementById('roleSelect').value='manager';
-else if(managerTaskLoginRequested())document.getElementById('roleSelect').value='warehouse';
+else if(managerTaskLoginRequested()){
+  const role=new URLSearchParams(location.search).get('department');
+  document.getElementById('roleSelect').value=MANAGER_TASK_ROLES.includes(role)?role:'warehouse';
+}
 async function login(){
   const t=document.getElementById('tokenInput').value.trim().replace(/\s+/g,'');
   const r=document.getElementById('roleSelect').value;
@@ -7897,8 +7901,8 @@ async function login(){
   if(managerEntry&&!['manager','vic'].includes(r)){
     showLoginErr('請選擇廠長或 Vic 角色登入廠長工作站。');return;
   }
-  if(taskEntry&&!['warehouse','qc','production'].includes(r)){
-    showLoginErr('請選擇倉管、生管或品管角色登入異常待辦。');return;
+  if(taskEntry&&!MANAGER_TASK_ROLES.includes(r)){
+    showLoginErr('請選擇倉管、生管、品管或採購角色登入異常待辦。');return;
   }
   if(!managerEntry&&!taskEntry&&target&&!['production','vic','manager','purchase','warehouse'].includes(r)){
     showLoginErr('請選擇生管角色登入現場工作站。');return;
@@ -8016,8 +8020,10 @@ async function startApp(){
   document.getElementById('loginScreen').style.display='none';
   document.getElementById('app').style.display='flex';
   updateLiveClock();
-  const homepage=ROLE==='production'?'schedule':'dashboard';
+  const supplyEntry=ROLE!=='production'&&ROLES[ROLE].tabs.includes('schedule')&&new URLSearchParams(location.search).get('supply')==='1';
+  const homepage=ROLE==='production'||supplyEntry?'schedule':'dashboard';
   CURRENT_TAB=homepage;
+  if(supplyEntry)progressCenterView='supply';
   if(ROLE==='production'){
     progressCenterView='workstation';
     if(progressOrderType==='shopee')progressOrderType='all';
@@ -14160,7 +14166,7 @@ function renderProgressCenter(){
   if(canViewProductionQueue())tabs.push(['productionQueue','待安排生產']);
   if(window.erpWorkstation?.allowed())tabs.push(['workstation','現場生產']);
   const managerEntry=canViewProductionQueue()?'<a class="btn btn-ghost btn-sm" href="/manager/">廠長工作站（試行）</a>':
-    ['warehouse','production','qc'].includes(ROLE)?'<a class="btn btn-ghost btn-sm" href="/manager/?view=tasks">異常待辦（試行）</a>':'';
+    MANAGER_TASK_ROLES.includes(ROLE)?'<a class="btn btn-ghost btn-sm" href="/manager/?view=tasks">異常待辦（試行）</a>':'';
   const nav=`<div style="display:flex;gap:6px;flex-wrap:wrap;margin:0 0 16px"><div style="display:flex;gap:6px;flex-wrap:wrap" role="tablist" aria-label="進度中心檢視">${tabs.map(([key,label])=>`<button type="button" class="btn ${progressCenterView===key?'btn-blue':'btn-ghost'} btn-sm" role="tab" aria-selected="${progressCenterView===key}" onclick="setProgressCenterView('${key}')">${label}</button>`).join('')}</div>${managerEntry}</div>`;
   const intro=`<div class="info-warn" style="margin-bottom:14px;background:rgba(45,212,191,.07);border-color:rgba(45,212,191,.22);color:var(--text)"><b>進度中心</b>：訂單狀態來自現有訂單；外包流轉與庫存出入是不同紀錄，不能用「加工完成」取代品檢或入庫。</div>`;
   if(progressCenterView==='productionQueue'&&canViewProductionQueue())return intro+nav+renderProductionQueue();
@@ -14630,7 +14636,7 @@ async function loadSupplyChain(force=false){
   finally{supplyLoading=false;if(CURRENT_TAB==='schedule'&&progressCenterView==='supply'&&!isModalOpen())renderTab('schedule');}
 }
 function renderSupplyChainFoundation(){
-  const top=`<div class="panel" style="padding:16px;margin-bottom:12px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap"><div><strong style="color:var(--cyan2)">供應鏈工作追蹤</strong><div style="color:var(--text3);font-size:.75rem;margin-top:4px">送外與轉廠只記錄流程，不扣庫存。入料經品檢通過才增加庫存。${supplyNotionError?' · 供應商／工項主檔暫時無法更新':''}</div></div><div style="display:flex;gap:8px;flex-wrap:wrap">${canWriteSupplyChain()?'<button class="btn btn-blue btn-sm" onclick="supplyOpenCreate()">＋ 新增工作</button>':''}<button class="btn btn-ghost btn-sm" onclick="supplyOpenCatalog()">${canWriteSupplyChain()?'管理':'查看'}供應商／工項</button><button class="btn btn-ghost btn-sm" onclick="loadSupplyChain(true)">重新整理</button></div></div>`;
+  const top=`<div class="panel" style="padding:16px;margin-bottom:12px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap"><div><strong style="color:var(--cyan2)">供應鏈工作追蹤</strong><div style="color:var(--text3);font-size:.75rem;margin-top:4px">廠長主責追蹤 · 採購協助確認供應商進度</div><div style="color:var(--text3);font-size:.75rem;margin-top:4px">送外與轉廠只記錄流程，不扣庫存。入料經品檢通過才增加庫存。${supplyNotionError?' · 供應商／工項主檔暫時無法更新':''}</div></div><div style="display:flex;gap:8px;flex-wrap:wrap">${canWriteSupplyChain()?'<button class="btn btn-blue btn-sm" onclick="supplyOpenCreate()">＋ 新增工作</button>':''}<button class="btn btn-ghost btn-sm" onclick="supplyOpenCatalog()">${canWriteSupplyChain()?'管理':'查看'}供應商／工項</button><button class="btn btn-ghost btn-sm" onclick="loadSupplyChain(true)">重新整理</button></div></div>`;
   if(supplyLoading)return top+`<div class="loading-row" role="status"><div class="spin"></div>${supplyLoaded?'更新正式供應鏈工作中；暫不顯示舊統計。':'載入正式供應鏈工作...'}</div>`;
   if(supplyError)return top+`<div class="info-warn" role="alert">供應鏈資料載入失敗：${escapeHtml(supplyError)}。目前不顯示舊數字為最新結果。</div>`;
   if(!supplyLoaded)return top+'<div class="info-warn" role="status">供應鏈資料尚未載入，請稍候。</div>';
@@ -30305,7 +30311,7 @@ window.onload=async ()=>{
   if(managerEntry||taskEntry){
     const input=document.getElementById('tokenInput');
     if(t&&!input.value)input.value=t;
-    const roles=taskEntry?['warehouse','production','qc']:['manager','vic'];
+    const roles=taskEntry?MANAGER_TASK_ROLES:['manager','vic'];
     if(roles.includes(r))document.getElementById('roleSelect').value=r;
     return;
   }

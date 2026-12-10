@@ -1,7 +1,7 @@
 import {workstationStorage} from './erp-workstation-core.mjs';
 
-export const managerPilotStaffRoles=['production','warehouse','qc'];
-const teamRoles={生管:'production',組立:'production',物料倉:'warehouse',包材倉:'warehouse',品管:'qc'};
+export const managerPilotStaffRoles=['production','warehouse','qc','purchase'];
+const teamRoles={生管:'production',組立:'production',物料倉:'warehouse',包材倉:'warehouse',品管:'qc',採購:'purchase'};
 const assignedTo=(item,role)=>item.type==='case'&&teamRoles[item.owner]===role;
 const staffActions=['task-accept','task-reply'];
 
@@ -37,6 +37,22 @@ export function createManagerPilot(storage) {
       order(3, { number: 'QA-ORDER-003', sku: 'QA-LE-C', label: '完工送檢', owner: '品管', planned: 40, target: 40,
         due: shiftDay(day, 2), erpStatus: '待檢驗', writable: false, pickingNumber: 'QA-PICK-003', scenario: 'quality' }),
     ];
+  }
+
+  function supplyFor(order) {
+    if(order.scenario==='shortage')return {
+      id:order.id.replace(/^1/,'6'),workNumber:'QA-OUT-002',kind:'委外加工',sku:'QA-SKC-04',
+      supplier:'QA 測試加工廠',stage:'表面處理中',expected:80,received:68,available:null,
+      promised:shiftDay(order.day,-1),needBy:order.day,confirmedAt:null,
+      issue:'尚有 12 件未回廠，請採購向供應商確認回廠時間。',
+    };
+    if(order.scenario==='quality')return {
+      id:order.id.replace(/^1/,'6'),workNumber:'QA-OUT-003',kind:'委外加工',sku:order.sku,
+      supplier:'QA 測試組立廠',stage:'已回廠，待品檢',expected:40,received:40,available:null,
+      promised:order.day,needBy:order.due,confirmedAt:order.day+'T08:30:00+08:00',
+      issue:'已回廠 40 件，等候品檢確認可用量。',
+    };
+    return null;
   }
 
   let today,tomorrow,orders,tomorrowOrder,originalOrders,preparingDay;
@@ -129,7 +145,7 @@ export function createManagerPilot(storage) {
     return { ...order, daily:daily?.target??order.target, done:order.day===today&&summary.hasActivity?daily?.quantity??null:null,
       cumulative:summary.hasActivity?summary.total.quantity:null,
       shiftReports:summary.hasActivity?summary.shiftReports:{},
-      activeMs:summary.hasActivity?summary.total.activeMs:null,batches,safety,readAt:summary.readAt };
+      activeMs:summary.hasActivity?summary.total.activeMs:null,batches,safety,supply:supplyFor(order),readAt:summary.readAt };
   }
 
   async function snapshot(day) {
@@ -194,13 +210,19 @@ export function createManagerPilot(storage) {
     }
     const order=previous?orderForCase(previous):originalOrders.get(command.orderId);
     if(!order||order.day!==day)problem(404,'找不到對應的原工單。');
+    const supplyId=command.supplyId||null;
+    const supply=supplyId?supplyFor(order):null;
+    if((previous&&(previous.supplyId||null)!==supplyId)||(supplyId&&supply?.id!==supplyId)){
+      problem(409,'供應鏈工作與原工單不符，請從原紀錄重新開啟。');
+    }
     const issue=field(command.issue,240,'問題');
-    if(recordsFor(day).some(row=>row.id!==previous?.id&&row.orderId===order.id&&row.status!=='已結案'&&row.issue===issue)){
+    if(recordsFor(day).some(row=>row.id!==previous?.id&&row.orderId===order.id&&row.status!=='已結案'&&
+      (supplyId?row.supplyId===supplyId:!row.supplyId&&row.issue===issue))){
       problem(409,'這張工單已有相同的未結案異常，請在原異常更新。');
     }
     const changedOwner=!!previous&&previous.owner!==command.owner;
     const status=!previous||changedOwner?'待接手':command.status;
-    if(!teams.includes(command.owner)||!validDay(command.due)||command.due<day||!allowedStages.includes(status)){
+    if(!(supply?[...teams,'採購']:teams).includes(command.owner)||!validDay(command.due)||command.due<day||!allowedStages.includes(status)){
       problem(422,'請選有效的接手人、期限與處理狀態。');
     }
     const evidence=field(command.evidence,240,'結案證據',status==='已結案');
@@ -215,6 +237,7 @@ export function createManagerPilot(storage) {
       changedOwner?{type:'改派',text:command.owner+' · '+next}:
       status!==previous.status?{type:status,text:status==='已結案'?evidence:next}:null;
     return {type:'case',orderId:order.id,orderNumber:order.number,issue,
+      ...(supply?{supplyId,supplyNumber:supply.workNumber}:{}),
       owner:command.owner,due:command.due,next,reviewAt,status,evidence,
       activity:logEvent?[...activity,{...logEvent,actor:'廠長',at:stamp}]:activity};
   }
@@ -225,9 +248,12 @@ export function createManagerPilot(storage) {
     if(accepted&&previous.status!=='待接手')problem(409,'此異常已有人接手。');
     const text=accepted?'已確認接手':field(command.text,300,'處理結果');
     const evidence=accepted?'':field(command.evidence,240,'處理佐證',false);
+    const supplierEta=accepted||previous.owner!=='採購'?null:command.supplierEta||null;
+    if(supplierEta&&!validDay(supplierEta))problem(422,'請核對供應商回覆日期。');
     const {id,day,version,actor,updatedAt,createdAt,...details}=previous;
     return {...details,status:accepted?'處理中':'待驗證',activity:[
-      ...(previous.activity??[]),{type:accepted?'接手':'回覆結果',text,evidence,actor:previous.owner,at:stamp},
+      ...(previous.activity??[]),{type:accepted?'接手':'回覆結果',text,evidence,actor:previous.owner,at:stamp,
+        ...(supplierEta?{supplierEta}:{})},
     ]};
   }
 
@@ -269,7 +295,9 @@ export function createManagerPilot(storage) {
         if(!item||!assignedTo(item,role))problem(404,'找不到分配給此部門的工單。');
         const order=orderForCase(item);
         if(!order)problem(404,'找不到這張原工單。');
-        return Response.json(await readOrder(order));
+        return Response.json(role==='purchase'
+          ?{id:order.id,number:order.number,sku:order.sku,due:order.due,supply:supplyFor(order)}
+          :await readOrder(order));
       }
       if(['/record','/task-reply'].includes(path)&&request.method==='POST'){
         if(!/^application\/json(?:;|$)/i.test(request.headers.get('Content-Type')||''))problem(415,'請送出 JSON 操作。');

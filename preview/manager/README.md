@@ -10,4 +10,6 @@
 
 ERP Pages 的 `/manager/` 與本機共用介面。正式站沿用廠長或 Vic 的 ERP 登入及既有角色密碼流程，呼叫 Worker 的 `/api/manager-pilot/`。Worker 使用獨立的 `erp-manager-pilot:v1` SQLite Durable Object，只讀取及寫入這個物件內的合成試行資料。Vic 在此試行版可以讀取，廠長可以交辦及收班確認。
 
+供應鏈區以試行加工單 ID 與原工單 ID 交辦。廠長開啟供應鏈卡片、請採購協助，採購在 `/manager/?view=tasks&role=purchase` 接手並回覆供應商交期和佐證，廠長在原案件核對。供應商回覆日期獨立於原承諾、實際回廠數量和品檢可用量。ERP 版本可用工作站的「開啟 ERP 供應鏈追蹤」進入既有正式頁。
+
 正式廠長簽認和真實資料接線需驗證 ERP 個人身分、欄位可見性、權限及實際來源回執。領料、報工、品檢及庫存交易沿用 ERP 原權威入口。

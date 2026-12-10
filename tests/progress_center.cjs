@@ -47,6 +47,9 @@ function setup(orders = []) {
   });
   vm.runInContext(html.slice(html.indexOf('function erpOrderMatchesType('),html.indexOf('function floorWorkOrderLink(')),ctx);
   vm.runInContext(html.slice(html.indexOf('function normalizeSearchText('),html.indexOf('function findOrderCustomer(')),ctx);
+  const staffRoles=html.match(/^const MANAGER_TASK_ROLES=.*$/m)?.[0];
+  assert.ok(staffRoles);
+  vm.runInContext(staffRoles,ctx);
   ctx.orderSearchBlob=order=>[order.no,order.customer,order.cust,order.matCode,order.product].filter(Boolean).join(' ');
   vm.runInContext(moduleCode, ctx);
   return ctx;
@@ -57,6 +60,8 @@ test('supply view waits for official data and shows recorded jobs without invent
   vm.runInContext("progressCenterView='supply'", ctx);
   let rendered = ctx.renderProgressCenter();
   assert.match(rendered, /供應鏈資料尚未載入/);
+  assert.match(rendered, /廠長主責追蹤 · 採購協助確認供應商進度/);
+  assert.match(rendered, /異常待辦（試行）/);
   for (const work of ['電鍍', '噴砂', '攻牙', '清洗', '塑膠射出', '金屬射出', '沖壓', '電子廠', '外包組裝']) {
     assert.match(ctx.supplyStepOptions(), new RegExp(work));
   }

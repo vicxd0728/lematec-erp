@@ -75,7 +75,10 @@ a.button { display:inline-flex; align-items:center; text-decoration:none; }
 .details-grid dt { color:var(--muted); font-size:.8rem; }
 .details-grid dd { overflow-wrap:anywhere; }
 .task-work { max-width:880px; }
-#task-roles { display:flex; gap:10px; align-items:center; }
+#task-roles { display:flex; flex-wrap:wrap; gap:10px; align-items:center; }
+.supply-work { margin-top:14px; }
+.supply-work .rows { grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr)); }
+.work-grid { margin-top:14px; }
 #task-roles a { display:inline-grid; min-height:44px; place-items:center; }
 .case-log { margin-top:.6rem; padding-left:1.15rem; overflow-wrap:anywhere; color:var(--muted); font-size:.85rem; }
 .case-log li+li { margin-top:5px; }
