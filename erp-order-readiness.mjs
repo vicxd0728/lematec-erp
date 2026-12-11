@@ -13,6 +13,17 @@ function groupBy(rows, key) {
   return groups;
 }
 
+// Only use an unambiguous material linked to the original order's product page.
+export function fillMissingOrderSkus(orders, materials) {
+  const byPage = groupBy(materials.filter(row => row.notion_page_id), row => canonical(row.notion_page_id));
+  return orders.map(order => {
+    if (String(order.sku || '').trim() || !order.productId) return order;
+    const matches = byPage.get(canonical(order.productId)) || [];
+    return matches.length === 1 && String(matches[0].sku || '').trim()
+      ? {...order, sku: String(matches[0].sku).trim()} : order;
+  });
+}
+
 export function buildOrderReadiness(orders, {materials, balances, headers, components, picks, pickItems}) {
   const materialByPage = groupBy(materials, row => canonical(row.notion_page_id));
   const materialById = new Map(materials.map(row => [row.id, row]));

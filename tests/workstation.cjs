@@ -6,6 +6,16 @@ const {readFileSync}=require('node:fs');
 const path=require('node:path');
 const vm=require('node:vm');
 
+test('manager display resolves only unique original product links and keeps uncertain SKU blank',async()=>{
+  const {fillMissingOrderSkus}=await import('../erp-order-readiness.mjs');
+  const orders=[{id:'1',productId:'aa-bb',sku:''},{id:'2',productId:'cc',sku:''},
+    {id:'3',productId:'dd',sku:''},{id:'4',productId:'aa-bb',sku:'EXISTING'}];
+  const rows=fillMissingOrderSkus(orders,[{notion_page_id:'aabb',sku:'QA-01'},
+    {notion_page_id:'cc',sku:'A'},{notion_page_id:'cc',sku:'B'}]);
+  assert.deepEqual(rows.map(row=>row.sku),['QA-01','','','EXISTING']);
+  assert.equal(orders[0].sku,'');
+});
+
 test('formal material readiness shares stock, exact source order and pending-issue rules',async()=>{
   const {buildOrderReadiness}=await import('../erp-order-readiness.mjs');
   const row=(id,productId,kind='domestic',erpStatus='待領料',planned=5)=>({id,productId,kind,erpStatus,planned});

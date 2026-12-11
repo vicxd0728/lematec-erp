@@ -1,7 +1,7 @@
 import {workstationStorage,workstationRoles,orderProgressRoles,workstationId,floorActions,orderWorkActions,runWorkstationClocks} from './erp-workstation-core.mjs';
 import {outingWriters, outingReaders, outingEmployeeNames, outingDayBounds, outingMonthBounds, staffOutingsStorage} from './erp-staff-outings.mjs';
 import {createManagerPilot,managerPilotStaffRoles} from './erp-manager-pilot.mjs';
-import {buildOrderReadiness} from './erp-order-readiness.mjs';
+import {buildOrderReadiness, fillMissingOrderSkus} from './erp-order-readiness.mjs';
 
 export default {
   async scheduled(_controller,env){
@@ -860,6 +860,15 @@ async function readOrderReadiness(env, context, orders) {
   return buildOrderReadiness(eligible,{materials,balances,headers,components,picks,pickItems});
 }
 
+async function managerResolveOrderSkus(env, organizationId, orders) {
+  const products = [...new Set(orders.filter(order => !cleanText(order.sku) && order.productId).map(order => order.productId))];
+  if (!products.length) return orders;
+  const materials = (await Promise.all(chunkRows(products,50).map(group => supabaseAll(env,
+    '/rest/v1/materials?organization_id=eq.'+encodeURIComponent(organizationId)+
+    '&notion_page_id=in.('+group.map(encodeURIComponent).join(',')+')&archived_at=is.null&select=notion_page_id,sku')))).flat();
+  return fillMissingOrderSkus(orders, materials);
+}
+
 async function erpOrderReadiness(request,env,cors) {
   const reply=(data,status=200)=>Response.json(data,{status,headers:{...cors,'Cache-Control':'no-store'}});
   if(!(await erpClientAuthorized(request)))return unauthorizedErpClient(cors);
@@ -1002,12 +1011,14 @@ async function erpManagerWorkspace(request,env,cors,url){
         ['待領料','待排程'].includes(order.erpStatus)?readOrderReadiness(env,context,[order]).catch(()=>[]):[],
         store({kind:'list',ids:[id],includeOrderWork:true}),
       ]);
-      return reply(managerOrder(order,{daily:summary.daily,progress:summary.hasActivity?summary.total:null,
+      const [displayOrder] = await managerResolveOrderSkus(env, organization.id, [order]).catch(()=>[order]);
+      return reply(managerOrder(displayOrder,{daily:summary.daily,progress:summary.hasActivity?summary.total:null,
         shiftReports:summary.shiftReports,pickingNumber:source?.pickingNumber,readiness:checks[0],orderWork:manual.orderWork?.[id]}));
     }
     let source;
     if(path==='/today'||command?.action==='handover-save'){
-      const orders=await workstationOrderPages(token);
+      const sourceOrders=await workstationOrderPages(token);
+      const orders=await managerResolveOrderSkus(env, organization.id, sourceOrders).catch(()=>sourceOrders);
       const [floor,checks]=await Promise.all([
         store({kind:'list',ids:orders.map(order=>order.id),erpPlanning:true,includeOrderWork:true}),
         path==='/today'?readOrderReadiness(env,context,orders).catch(()=>null):[],

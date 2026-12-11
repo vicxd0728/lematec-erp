@@ -255,7 +255,7 @@ function orderRow(order){
   article.dataset.order=order.id;
   const top=add(article,'div','','row-top');
   const identity=add(top,'div');
-  add(identity,'h3',order.number+' · '+order.sku);
+  add(identity,'h3',order.number+' · '+(order.sku||'料號待核對'));
   add(identity,'p',order.label+' · '+order.owner,'detail');
   add(top,'span',order.erpStatus,'tag '+(order.safety?'attention':order.erpStatus==='生產中'?'running':''));
   const amounts=add(article,'p','','metrics-line');
@@ -411,7 +411,7 @@ async function showOrder(orderId,caseId){
     };
     const hours=order.activeMs===null?'待回報':(order.activeMs/60000).toLocaleString('zh-TW',{maximumFractionDigits:1})+' 分鐘';
     for(const [key,value] of Object.entries({
-      原工單:order.number,料號:order.sku,原單狀態:order.erpStatus,交期:order.due,負責部門:order.owner,
+      原工單:order.number,料號:order.sku||'待核對原單物料關聯',原單狀態:order.erpStatus,交期:order.due,負責部門:order.owner,
       原單需求:order.planned==null?'待核對':order.planned+' 件',
       正式領料:order.pickingNumber||'請核對原單的領料紀錄',
       當日計畫:order.daily==null?'未設定':order.daily+' 件',當日報工:order.done===null?'待回報':order.done+' 件',
