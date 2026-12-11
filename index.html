@@ -14661,6 +14661,15 @@ async function loadSupplyChain(force=false){
   }catch(error){supplyError=error?.message||String(error);}
   finally{supplyLoading=false;if(CURRENT_TAB==='schedule'&&progressCenterView==='supply'&&!isModalOpen())renderTab('schedule');}
 }
+function supplyOrderLinks(job){
+  const result=new Map(),key=value=>String(value||'').replace(/-/g,'').toLowerCase();
+  if(/^[0-9a-f]{32}$/i.test(key(job.related_order)))result.set(key(job.related_order),{order_id:job.related_order});
+  for(const event of Array.isArray(job.events)?job.events:[]){const d=event?.detail||{};
+    if(event?.action==='link_shortage_order'&&/^[0-9a-f]{32}$/i.test(key(d.order_id))&&(!d.material_sku||String(d.material_sku).trim().toUpperCase()===String(job.material_sku||'').trim().toUpperCase()))result.set(key(d.order_id),d);
+  }
+  return [...result.values()];
+}
+function supplyHasOrder(job,id){return supplyOrderLinks(job).some(link=>String(link.order_id).replace(/-/g,'').toLowerCase()===String(id||'').replace(/-/g,'').toLowerCase());}
 function renderSupplyChainFoundation(){
   const top=`<div class="panel" style="padding:16px;margin-bottom:12px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap"><div><strong style="color:var(--cyan2)">供應鏈工作追蹤</strong><div style="color:var(--text3);font-size:.75rem;margin-top:4px">廠長主責追蹤 · 採購協助確認供應商進度</div><div style="color:var(--text3);font-size:.75rem;margin-top:4px">送外與轉廠只記錄流程，不扣庫存。入料經品檢通過才增加庫存。${supplyNotionError?' · 供應商／工項主檔暫時無法更新':''}</div></div><div style="display:flex;gap:8px;flex-wrap:wrap">${canWriteSupplyChain()?'<button class="btn btn-blue btn-sm" onclick="supplyOpenCreate()">＋ 新增工作</button>':''}<button class="btn btn-ghost btn-sm" onclick="supplyOpenCatalog()">${canWriteSupplyChain()?'管理':'查看'}供應商／工項</button><button class="btn btn-ghost btn-sm" onclick="loadSupplyChain(true)">重新整理</button></div></div>`;
   if(supplyLoading)return top+`<div class="loading-row" role="status"><div class="spin"></div>${supplyLoaded?'更新正式供應鏈工作中；暫不顯示舊統計。':'載入正式供應鏈工作...'}</div>`;
@@ -14675,13 +14684,13 @@ function renderSupplyChainFoundation(){
   const kpis=[['進行中',active.length,'var(--cyan2)'],['7 天內到期（全程／本關）',soonRows.length,'var(--amber)'],['已逾期工作',overdue.length,'var(--red)'],['其中本關逾期',stageOverdue.length,'var(--red)'],['待決定／入料／品檢',pending.length,'var(--green2)']];
   const q=supplySearch.toLocaleLowerCase();
   const rows=supplySortRows(supplyJobs.filter(row=>{
-    if(supplyOrderContext&&row.related_order!==supplyOrderContext)return false;
+    if(supplyOrderContext&&!supplyHasOrder(row,supplyOrderContext))return false;
     if(supplyFilter==='archived'?!row.archived_at:!!row.archived_at)return false;
     if(supplyFilter==='active'&&!active.includes(row))return false;
     if(supplyFilter==='overdue'&&!overdue.includes(row))return false;
     if(supplyFilter==='pending'&&!pending.includes(row))return false;
     if(supplyFilter==='closed'&&row.status!=='已結案')return false;
-    return !q||[row.title,row.work_number,row.material_sku,row.related_order,supplyRelatedOrderLabel(row.related_order)].some(value=>String(value||'').toLocaleLowerCase().includes(q))||!!supplyStepSearchMatch(row,q);
+    return !q||[row.title,row.work_number,row.material_sku,row.related_order,...supplyOrderLinks(row).map(link=>supplyRelatedOrderLabel(link.order_id))].some(value=>String(value||'').toLocaleLowerCase().includes(q))||!!supplyStepSearchMatch(row,q);
   }),supplySort);
   const coverageNote=supplyCoverage.activeTruncated||supplyCoverage.archivedTruncated?`<div class="info-warn" role="status" style="margin-bottom:12px">供應鏈資料超過單次讀取上限：${supplyCoverage.activeTruncated?'未移除工作至少 '+supplyJobs.filter(row=>!row.archived_at).length+' 筆；':''}${supplyCoverage.archivedTruncated?'已移除工作至少 '+supplyJobs.filter(row=>row.archived_at).length+' 筆；':''}下方統計與搜尋僅涵蓋已載入資料；搜尋不到不代表沒有紀錄，請由管理者查核完整資料。</div>`:'';
   return top+coverageNote+`<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px;margin-bottom:12px">${kpis.map(([label,count,color])=>`<div class="panel" style="padding:13px"><div style="color:var(--text3);font-size:.75rem">${label}${supplyCoverage.activeTruncated?'（已載入）':''}</div><strong style="font-size:1.5rem;color:${color}">${supplyCoverage.activeTruncated?'≥':''}${count}</strong></div>`).join('')}</div>${supplyOrderContext?`<div class="info-warn" style="margin-bottom:12px">正在查看訂單 ${escapeHtml(supplyRelatedOrderLabel(supplyOrderContext))} 的關聯外包工作 <button class="btn btn-ghost btn-xs" onclick="supplyClearOrderContext()">清除訂單篩選</button></div>`:''}
@@ -14700,7 +14709,7 @@ function renderSupplyChainFoundation(){
     }).join('')}</div>${rows.length>supplyVisibleLimit?`<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px"><span style="color:var(--text3);font-size:.75rem">已顯示 ${Math.min(supplyVisibleLimit,rows.length)}／${rows.length} 筆已載入工作</span><button type="button" class="btn btn-ghost btn-sm" onclick="supplyShowMoreJobs()">顯示更多工作（下一批 100 筆）</button></div>`:''}`:`<div style="text-align:center;color:var(--text3);padding:30px">${supplyOrderContext?supplyOrderContextEmptyState():supplySearch||supplyFilter!=='all'?'目前沒有符合搜尋／篩選條件的工作。 <button type="button" class="btn btn-ghost btn-xs" onclick="supplyResetFilters()">清除搜尋與篩選</button>':canWriteSupplyChain()?'目前尚無工作，可新增第一筆。':'目前尚無工作。'}</div>`}</div>`;
 }
 function supplyOrderContextEmptyState(){
-  const linked=supplyJobs.filter(row=>row.related_order===supplyOrderContext);
+  const linked=supplyJobs.filter(row=>supplyHasOrder(row,supplyOrderContext));
   if(linked.length){
     const archivedOnly=linked.every(row=>row.archived_at);
     return `已載入 ${linked.length} 筆關聯工作，但目前搜尋／狀態條件未顯示。 <button type="button" class="btn btn-ghost btn-xs" onclick="supplyResetContextFilters(${archivedOnly})">${archivedOnly?'查看已移除紀錄':'清除搜尋與狀態篩選'}</button>`;
@@ -14945,8 +14954,9 @@ function supplyOpenDetail(id){
     return `<div style="border:1px solid ${late?'var(--red)':'var(--border)'};border-radius:9px;background:var(--bg3);padding:10px 12px;margin-bottom:7px"><div style="display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap"><div><b style="color:var(--cyan2)">${index+1}.</b> <b>${escapeHtml(step.type)}</b> <span style="font-size:.72rem;color:var(--text3)">${past?'已完成':planned||job.status==='待送出'?'未執行':'目前'}</span><div style="font-size:.75rem;color:var(--text2)">${escapeHtml(step.supplier||'供應商待指定')}</div><div style="font-size:.72rem;color:${late?'var(--red)':'var(--text3)'};margin-top:5px">起始：${escapeHtml(start?supplyDateTime(start):'尚未開始')} · 本關預計：${escapeHtml(step.due_at?supplyDateTime(step.due_at):'未設定')}${late?' · 已逾期':''}</div></div>${editable&&planned?`<div style="display:flex;gap:4px"><button class="btn btn-ghost btn-xs" title="上移" onclick="supplyMoveStep('${id}',${index},-1)">↑</button><button class="btn btn-ghost btn-xs" title="下移" onclick="supplyMoveStep('${id}',${index},1)">↓</button><button class="btn btn-red btn-xs" title="移除" onclick="supplyRemoveStep('${id}',${index})">×</button></div>`:''}</div>${editable&&!past?`<button class="btn btn-ghost btn-xs" style="margin-top:7px" onclick="supplyOpenStepDue('${id}',${index})">${step.due_at?'修改':'設定'}本關預計</button>`:''}</div>${editable&&!past?`<button class="btn btn-ghost btn-sm" style="margin:0 0 12px 22px;color:var(--cyan2)" onclick="supplyOpenInsert('${id}',${index+1})">＋ 在這關之後插入工序</button>`:''}`;
   }).join('');
   const events=[...(job.events||[])].reverse().map(event=>`<div style="border-left:2px solid var(--cyan);padding:0 0 13px 12px;margin-left:4px"><b>${escapeHtml(supplyEventLabel(event))}</b><div style="font-size:.72rem;color:var(--text3)">${escapeHtml(supplyDateTime(event.recorded_at))} · 角色 ${escapeHtml(event.role||'未知')}</div></div>`).join('');
+  const orderLinks=supplyOrderLinks(job).map(link=>`<br>關聯 ${supplyRelatedOrderLink(link.order_id)}${link.needed!=null?' · 關聯時需求 '+escapeHtml(String(link.needed))+'、缺 '+escapeHtml(String(link.missing))+'（現況請重新核對）':''}`).join('');
   supplyModal(`<h3>${escapeHtml(job.title)}</h3><div style="font-size:.75rem;color:var(--text3);margin-bottom:10px">${escapeHtml(job.work_number)} · ${escapeHtml(job.material_sku||'暫用名稱')} ${job.quantity?'· '+Number(job.quantity).toLocaleString()+' '+escapeHtml(job.unit||'件'):''}</div>
-    <div class="info-warn" style="margin-bottom:12px"><b>目前：${escapeHtml(job.archived_at?'已移除':supplyStatusLabel(job.status))}</b> · ${escapeHtml(current.type||'加工已完成')} · ${escapeHtml(current.supplier||'供應商待指定')}<br>整段流程預計完成：${escapeHtml(supplyWholeDue(job))}。加工完成不代表已入庫。${job.related_order?`<br>關聯${supplyRelatedOrderLink(job.related_order)}`:''}${job.archived_at?`<br>移除原因：${escapeHtml(job.archived_reason||'未填')}`:''}</div>
+    <div class="info-warn" style="margin-bottom:12px"><b>目前：${escapeHtml(job.archived_at?'已移除':supplyStatusLabel(job.status))}</b> · ${escapeHtml(current.type||'加工已完成')} · ${escapeHtml(current.supplier||'供應商待指定')}<br>整段流程預計完成：${escapeHtml(supplyWholeDue(job))}。加工完成不代表已入庫。${orderLinks||(!/^[0-9a-f-]{32,36}$/i.test(job.related_order||'')&&job.related_order?`<br>原關聯 ${escapeHtml(job.related_order)}（請核對）`:'')}${orderLinks?'<br>多張訂單共用同批工作，不代表已分配或預留庫存。':''}${job.archived_at?`<br>移除原因：${escapeHtml(job.archived_reason||'未填')}`:''}</div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px">${actions}<button class="btn btn-ghost" onclick="supplyOpenFlow('${id}')">🔗 流程圖</button>${canEditMetadata?`<button class="btn btn-ghost" onclick="supplyOpenEdit('${id}')">修改工作</button>`:''}${editable?`<button class="btn btn-ghost" onclick="supplyOpenSaveTemplate('${id}')">儲存為固定流程</button>`:''}${canWriteSupplyChain()&&job.archived_at?`<button class="btn btn-ghost" onclick="supplyPerform('restore','${id}')">還原工作</button>`:canWriteSupplyChain()&&!job.inbound_receipt_id&&job.status!=='待品檢'?`<button class="btn btn-red" onclick="supplyOpenArchive('${id}')">刪除錯誤工作</button>`:''}${job.status==='待品檢'?'<button class="btn btn-ghost" onclick="closeModal();switchTab(\'inbound\')">查看入料／品檢</button>':''}</div>
     <div style="font-weight:800;margin-bottom:9px">工序 · 建立後仍可加關</div>${cards}<div style="font-weight:800;margin:12px 0 9px">時間紀錄</div>${events||'<div style="color:var(--text3)">尚無事件</div>'}
     <div class="form-actions"><button class="btn btn-ghost" onclick="closeModal()">關閉</button></div>`);

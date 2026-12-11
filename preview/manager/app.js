@@ -109,6 +109,18 @@ let shortageRows=null, shortageLimit=10;
 let supplyRows=null, supplyBusy=false, supplyTruncated=false;
 let supplyReceiptStates=new Map();
 const skuKey=value=>String(value||'').trim().toUpperCase();
+const orderKey=value=>String(value||'').replace(/-/g,'').toLowerCase();
+function linkedOrders(job){
+  const links=new Map(),valid=value=>/^[0-9a-f]{32}$/i.test(orderKey(value));
+  if(valid(job.related_order))links.set(orderKey(job.related_order),{order_id:job.related_order});
+  for(const event of Array.isArray(job.events)?job.events:[]){
+    const d=event?.detail||{};
+    if(event?.action==='link_shortage_order'&&valid(d.order_id)&&(!d.material_sku||skuKey(d.material_sku)===skuKey(job.material_sku)))
+      links.set(orderKey(d.order_id),{order_id:d.order_id,needed:d.needed,missing:d.missing,recorded_at:event.recorded_at});
+  }
+  return [...links.values()];
+}
+const jobHasOrder=(job,id)=>linkedOrders(job).some(link=>orderKey(link.order_id)===orderKey(id));
 const shortageLinkKey='lematec-shortage-link:'+role;
 let shortageLinkPending=null, shortageLinkBusy=false;
 try{shortageLinkPending=JSON.parse(sessionStorage.getItem(shortageLinkKey)||'null');}catch{}
@@ -128,7 +140,7 @@ async function sendShortageLink(){
       if(response.status<500){sessionStorage.removeItem(shortageLinkKey);shortageLinkPending=null;}
       throw Error(data.error||'關聯結果未確認');
     }
-    if(!data.row||data.row.id!==payload.job_id||data.row.related_order!==payload.order_id)throw Error('關聯回讀尚未確認');
+    if(!data.row||data.row.id!==payload.job_id||!jobHasOrder(data.row,payload.order_id))throw Error('關聯回讀尚未確認');
     sessionStorage.removeItem(shortageLinkKey);shortageLinkPending=null;
     if(dialog.open)dialog.close();
     showLinkReceipt('已核對原訂單與工作單關聯；未預留或異動庫存。');
@@ -139,7 +151,8 @@ async function sendShortageLink(){
 function confirmShortageLink(row,job){
   if(shortageLinkPending){showLinkReceipt('前一筆關聯尚未確認，請先續接原關聯。');return;}
   const body=node('div');
-  add(body,'p','訂單 '+(row.number||'未編號')+' · 缺料 '+job.material_sku,'detail');
+  const requirement=row.lines.find(item=>skuKey(item.code)===skuKey(job.material_sku));
+  add(body,'p','訂單 '+(row.number||'未編號')+' · '+job.material_sku+' 需求 '+(requirement?.needed??'待核對')+'、缺 '+(requirement?.missing??'待核對'),'detail');
   add(body,'p','關聯工作單 '+(job.work_number||'未編號')+'。此操作僅記錄追蹤關係，不預留、不扣料，也不增加庫存。','detail');
   body.append(button('確認關聯',()=>{
     if(shortageLinkPending||shortageLinkBusy)return;
@@ -163,7 +176,7 @@ async function loadShortageSupply(){
     get('shortage-supply-status').textContent='供應鏈同料號紀錄僅供核對，尚未證明供應此訂單或已入庫。'+(supplyTruncated?' 供應鏈資料未完全載入。':'');
     supplyReceiptStates=new Map();
     if(current&&!taskMode)renderSupply();
-    const linked=supplyRows.filter(job=>job.inbound_receipt_id&&current?.orders?.some(order=>order.id===job.related_order)).slice(0,20);
+    const linked=supplyRows.filter(job=>job.inbound_receipt_id&&current?.orders?.some(order=>jobHasOrder(job,order.id))).slice(0,20);
     await Promise.all(linked.map(async job=>{
       try{
         const result=await fetch(worker+'/api/supply/receipt-status?job_id='+encodeURIComponent(job.id),{headers:{Authorization:'Bearer '+token,'X-ERP-Role':role},cache:'no-store',signal:AbortSignal.timeout(18000)});
@@ -194,8 +207,8 @@ function renderShortages(){
         for(const job of matches.slice(0,3)){
           const step=Array.isArray(job.steps)?job.steps[Number(job.current_step)||0]:null;
           add(line,'p',[job.material_sku,job.work_number||'未編號',job.status,job.quantity==null?'數量未填':'數量 '+job.quantity+' '+(job.unit||'件'),step?.type,step?.supplier,job.due_date?'預計 '+job.due_date:'完成日未填'].filter(Boolean).join(' · '),'detail');
-          if(job.related_order===row.id)add(line,'p','已關聯此訂單 · 非預留庫存','detail');
-          else if(job.related_order)add(line,'p','工作單已有其他關聯，請到供應鏈核對。','detail');
+          if(jobHasOrder(job,row.id))add(line,'p','已關聯此訂單 · 非預留庫存','detail');
+          else if(job.related_order&&!/^[0-9a-f]{32}$/i.test(orderKey(job.related_order)))add(line,'p','工作單有舊文字關聯，請到供應鏈核對。','detail');
           else if(['vic','manager','purchase'].includes(role))line.append(button('確認關聯 '+(job.work_number||'工作單'),()=>confirmShortageLink(row,job)));
         }
         if(matches.length>3)add(line,'p','另有 '+(matches.length-3)+' 筆，請至供應鏈查看。','detail');
@@ -226,10 +239,10 @@ async function loadFormalReadiness(){
     const review=report.rows.filter(row=>['review','issued_pending_sync'].includes(row.state)).length;
     status.textContent='待領料 '+pending+' 筆 · 缺料 '+shortage.length+' 筆 · 已領料待排程 '+scheduled+' 筆'+(review?' · 待核對 '+review+' 筆':'')+
       ' · 更新 '+timestamp(report.readAt)+'（台灣）';
-    shortageRows=shortage;renderShortages();if(current&&!taskMode)renderOrders();
+    shortageRows=shortage;renderShortages();if(current&&!taskMode){renderOrders();renderSupply();}
   }catch{
     status.textContent='正式資料暫時無法核對，請按重新讀取。';
-    shortageRows=null;renderShortages();if(current&&!taskMode)renderOrders();
+    shortageRows=null;renderShortages();if(current&&!taskMode){renderOrders();renderSupply();}
   }finally{formalReadinessBusy=false;}
 }
 
@@ -314,22 +327,29 @@ function renderSupply(){
     get('supply-erp').hidden=false;
     list.replaceChildren();
     if(!supplyRows){get('supply-count').textContent='供應鏈資料尚未確認 · 廠長主責、採購協助';return;}
-    const linked=supplyRows.filter(job=>current.orders.some(order=>order.id===job.related_order));
-    get('supply-count').textContent='已關聯未結訂單 '+linked.length+' 筆'+(supplyTruncated?'（資料未完全載入）':'')+' · 廠長主責、採購協助';
+    const linked=supplyRows.filter(job=>current.orders.some(order=>jobHasOrder(job,order.id)));
+    get('supply-count').textContent='已關聯工作單 '+linked.length+' 筆'+(supplyTruncated?'（資料未完全載入）':'')+' · 廠長主責、採購協助';
     if(!linked.length)add(list,'p','目前沒有已關聯的供應鏈紀錄；缺料清單可核對同料號工作單。','empty');
     for(const job of linked){
-      const order=current.orders.find(row=>row.id===job.related_order),step=Array.isArray(job.steps)?job.steps[Number(job.current_step)||0]:null;
+      const step=Array.isArray(job.steps)?job.steps[Number(job.current_step)||0]:null;
       const card=add(list,'article','','case');
-      add(card,'h3',(order.number||'未編號')+' · '+(job.material_sku||'料號待核對'));
+      add(card,'h3',(job.work_number||'未編號')+' · '+(job.material_sku||'料號待核對'));
       add(card,'p',(job.work_number||'未編號')+' · '+(job.status||'狀態待核對')+' · '+(job.quantity==null?'數量未填':'數量 '+job.quantity+' '+(job.unit||'件'))+' · '+(step?.type||'工項待核對')+' · '+(step?.supplier||'供應商待核對'),'detail');
       const due=job.due_date||'';
-      add(card,'p','預計 '+(due||'未填')+' · 訂單交期 '+(order.due||'未填')+(due&&order.due&&due>order.due?' · 晚於訂單交期，請追蹤':''),'detail');
+      add(card,'p','預計回廠 '+(due||'未填'),'detail');
+      for(const link of linkedOrders(job)){
+        const order=current.orders.find(row=>orderKey(row.id)===orderKey(link.order_id));
+        if(!order){add(card,'p','原單 '+link.order_id+' · 未在目前未結訂單中，請核對','detail');continue;}
+        const live=shortageRows?.find(row=>orderKey(row.id)===orderKey(order.id))?.lines?.find(item=>skuKey(item.code)===skuKey(job.material_sku));
+        const amount=live?'目前需求 '+live.needed+'、缺 '+live.missing:(link.needed!=null?'關聯時需求 '+link.needed+'、缺 '+link.missing+'（目前需求待核對）':'需求數量待核對');
+        add(card,'p',(order.number||'未編號')+' · '+amount+' · 交期 '+(order.due||'未填')+(due&&order.due&&due>order.due?' · 晚於訂單交期':''),'detail');
+        card.append(button('查看原單 '+(order.number||''),()=>showOrder(order.id)));
+      }
       if(job.inbound_receipt_id){
         const evidence=supplyReceiptStates.get(job.id);
         add(card,'p',evidence?(evidence.label+(evidence.state==='stocked'?' · '+evidence.quantity+' '+(job.unit||'件')+' · '+evidence.inbound_number:'')):'入料憑證讀取中或待核對','detail');
       }else add(card,'p','尚無正式入料憑證','detail');
-      add(card,'p','此關聯不預留庫存，實際缺料請重新確認。','detail');
-      card.append(button('查看原單',()=>showOrder(order.id)));
+      add(card,'p','多張訂單可能共用這批；需求不可視為已分配，庫存未預留，請勿將同批數量重複加計。','detail');
     }
     return;
   }

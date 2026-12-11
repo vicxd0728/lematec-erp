@@ -72,7 +72,7 @@ function harness({notionTypes=[],notionSuppliers=[],notionFails=false}={}){
     erpBearerToken:()=> 'synthetic',
     corderRecoveryNotion:async(_token,id)=>({id}),
     workstationCandidate:page=>({id:page.id,erpStatus:'待領料'}),
-    readOrderReadiness:async()=>[{state:'shortage',lines:[{code:'QA-PART'}]}],
+    readOrderReadiness:async(_env,_ctx,orders)=>[{state:'shortage',lines:[{code:'QA-PART',needed:orders[0].id===op(805)?7:10,missing:5}]}],
     encodeURIComponent,
     deterministicUuid:async value=>op([...value].reduce((sum,c)=>sum+c.charCodeAt(0),0)),
     getSupabaseInventoryContext:async()=>({organization:{id:org}}),
@@ -159,7 +159,7 @@ test('inbound display requires exact stocked receipt, material and matching inve
   assert.equal(assess(job,receipt,items,null,tx).state,'unknown');
 });
 
-test('confirmed shortage link retains exact order, rejects overwrite and replays safely without stock writes',async()=>{
+test('multiple order links preserve original, deduplicate and reject stale retries without stock writes',async()=>{
   const h=harness(),id=op(801),order=op(802);
   h.materials.add('QA-PART');h.materials.add('WRONG');
   h.jobs.set(id,{id,material_sku:'QA-PART',status:'加工中',version:1,events:[],steps:[],current_step:0});
@@ -170,7 +170,12 @@ test('confirmed shortage link retains exact order, rejects overwrite and replays
   response=await h.call(cmd,{},'manager');assert.equal(response.data.existing,true);
   assert.equal(h.jobs.get(id).events.length,1);
   response=await h.call({...cmd,operation_id:op(804),expected_version:2,order_id:op(805)});
-  assert.equal(response.status,409);assert.equal(h.jobs.get(id).related_order,order);
+  assert.equal(response.status,200);assert.equal(h.jobs.get(id).related_order,order);
+  assert.equal(h.jobs.get(id).events.length,2);assert.equal(h.jobs.get(id).events[1].detail.needed,7);
+  response=await h.call({...cmd,operation_id:op(808),expected_version:3,order_id:op(805)});
+  assert.equal(response.data.existing,true);assert.equal(h.jobs.get(id).events.length,2);
+  response=await h.call({...cmd,operation_id:op(809),expected_version:2,order_id:op(810)});
+  assert.equal(response.status,409);assert.equal(h.jobs.get(id).events.length,2);
   const other=op(806);h.jobs.set(other,{id:other,material_sku:'WRONG',status:'加工中',version:1,events:[],steps:[]});
   response=await h.call({...cmd,job_id:other,operation_id:op(807)});assert.equal(response.status,400);
   assert.equal(h.inventoryWrites.length,0);

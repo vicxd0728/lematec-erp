@@ -5338,6 +5338,17 @@ function supplyStep(input, requireSupplier = false, allowedTypes = ERP_SUPPLY_TY
 function supplyEvent(operationId, action, role, detail = {}) {
   return {event_id:operationId,action,recorded_at:new Date().toISOString(),role,detail};
 }
+function supplyLinkedOrders(job) {
+  const found=new Map();
+  if (ERP_SUPPLY_ID.test(cleanText(job.related_order))) found.set(canonicalNotionId(job.related_order),{order_id:job.related_order});
+  for (const event of Array.isArray(job.events)?job.events:[]) {
+    const detail=event?.detail||{};
+    if(event?.action!=='link_shortage_order'||!ERP_SUPPLY_ID.test(cleanText(detail.order_id))) continue;
+    if(detail.material_sku&&cleanSku(detail.material_sku)!==cleanSku(job.material_sku)) continue;
+    found.set(canonicalNotionId(detail.order_id),{order_id:detail.order_id,needed:detail.needed,missing:detail.missing,recorded_at:event.recorded_at});
+  }
+  return [...found.values()];
+}
 async function supplyGetJob(env, organizationId, id) {
   return supabaseSingle(env, `/rest/v1/erp_supply_jobs?organization_id=eq.${encodeURIComponent(organizationId)}&id=eq.${encodeURIComponent(id)}&select=${ERP_SUPPLY_JOB_SELECT}&limit=1`, true);
 }
@@ -5575,7 +5586,8 @@ async function erpSupplyWrite(request, env, cors) {
       if (!['待送出','加工中'].includes(current.status)) return resp400(cors,'工作單已離開加工階段，請重新核對');
       const orderId=supplyText(body?.order_id,40);
       if (!ERP_SUPPLY_ID.test(orderId)) return resp400(cors,'原訂單 ID 無效');
-      if (current.related_order && canonicalNotionId(current.related_order)!==canonicalNotionId(orderId)) return supplyConflict(cors,'此工作已有訂單或舊文字關聯，請先核對原紀錄；未覆寫');
+      if (current.related_order && !ERP_SUPPLY_ID.test(cleanText(current.related_order))) return supplyConflict(cors,'工作單有舊文字關聯，請先核對原紀錄');
+      if (supplyLinkedOrders(current).some(link=>canonicalNotionId(link.order_id)===canonicalNotionId(orderId))) return respOK(cors,{ok:true,existing:true,row:current});
       if (!cleanText(current.material_sku)) return resp400(cors,'工作單尚未指定料號，請先核對');
       const materialMatches=await supabaseFetch(env,`/rest/v1/materials?${orgFilter}&sku=eq.${encodeURIComponent(current.material_sku)}&archived_at=is.null&select=id,sku&limit=2`);
       if (!Array.isArray(materialMatches)||materialMatches.length!==1||cleanSku(materialMatches[0].sku)!==cleanSku(current.material_sku)) return resp400(cors,'工作單料號無法唯一對應正式物料，請先核對');
@@ -5584,9 +5596,10 @@ async function erpSupplyWrite(request, env, cors) {
       if (!order||canonicalNotionId(order.id)!==canonicalNotionId(orderId)||order.erpStatus!=='待領料') return resp400(cors,'原訂單不存在或已不在待領料狀態，請重新讀取');
       const context=await getSupabaseInventoryContext(env);
       const [readiness]=await readOrderReadiness(env,context,[order]);
-      if (readiness?.state!=='shortage'||!readiness.lines.some(item=>cleanSku(item.code)===cleanSku(current.material_sku))) return resp400(cors,'此工作料號不是原訂單目前確認的缺料，請重新核對');
-      changes.related_order=order.id;
-      detail={order_id:order.id,material_sku:current.material_sku,readiness:'shortage',note:'僅追蹤關聯，不預留或異動庫存'};
+      const line=readiness?.lines?.find(item=>cleanSku(item.code)===cleanSku(current.material_sku));
+      if (readiness?.state!=='shortage'||!line||!(Number(line.needed)>0)||!(Number(line.missing)>0)) return resp400(cors,'此工作料號不是原訂單目前確認的缺料，請重新核對');
+      if(!current.related_order) changes.related_order=order.id;
+      detail={order_id:order.id,material_sku:current.material_sku,needed:Number(line.needed),missing:Number(line.missing),readiness:'shortage',note:'僅追蹤關聯，不預留或異動庫存'};
     } else if (action==='edit') {
       const editableStep=['待送出','加工中'].includes(current.status);
       if (!editableStep&&!['待決定','已結案'].includes(current.status)) return resp400(cors,'此工作已進入正式入料流程，不能再修改');
@@ -5600,6 +5613,7 @@ async function erpSupplyWrite(request, env, cors) {
       const wholeDueDate=new Date(new Date(dueAt).getTime()+8*3600000).toISOString().slice(0,10);
       const unit=supplyText(body?.unit,20)||null;
       const relatedOrder=supplyText(body?.related_order,120)||null;
+      if((current.events||[]).some(event=>event.action==='link_shortage_order') && relatedOrder!==current.related_order) return resp400(cors,'此工作已建立缺料追蹤關聯，請勿在此覆寫原訂單');
       const notes=supplyText(body?.notes,2000)||null;
       const before={title:current.title,quantity:current.quantity,unit:current.unit,due_date:current.due_date,due_at:current.due_at,related_order:current.related_order,notes:current.notes,step:steps[index]};
       if(editableStep)steps[index]={...steps[index],...step};
