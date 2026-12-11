@@ -13,6 +13,7 @@ const moduleCode = html.slice(start, end);
 function setup(orders = []) {
   const ctx = vm.createContext({
     orders,
+    canonicalPageId: value=>String(value||'').replaceAll('-',''),
     window: { _coreLoaded: true },
     Date,
     CURRENT_TAB: 'schedule',
@@ -52,6 +53,7 @@ function setup(orders = []) {
   vm.runInContext(staffRoles,ctx);
   ctx.orderSearchBlob=order=>[order.no,order.customer,order.cust,order.matCode,order.product].filter(Boolean).join(' ');
   vm.runInContext(moduleCode, ctx);
+  vm.runInContext(html.slice(html.indexOf('function pendingOrderMaterialChecks('),html.indexOf('function renderOrderWorkHint(')),ctx);
   return ctx;
 }
 

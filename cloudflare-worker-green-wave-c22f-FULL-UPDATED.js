@@ -1340,7 +1340,7 @@ async function erpB2bOrderCreate(request, env, cors) {
       '訂單號': { title: [{ text: { content: orderNo } }] },
       '客戶名稱': { select: { name: customerName } },
       '訂購數量': { number: quantity },
-      '狀態': { select: { name: cleanText(order.status) || '待領料' } },
+      '狀態': { select: { name: '待領料' } },
       '訂單類型': { select: { name: cleanText(order.orderType || order.order_type) || '國外' } },
       '業務備註': { rich_text: [{ text: { content: cleanText(order.note || order.notes) } }] },
       '成品': { relation: [{ id: productPageId }] },

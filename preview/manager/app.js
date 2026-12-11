@@ -23,6 +23,7 @@ if(hosted){
   get('task-roles').hidden=true;
   get('return-erp').hidden=false;
 }else role=taskMode?(Object.hasOwn(taskRoles,requestedRole)?requestedRole:'warehouse'):requestedRole==='vic'?'vic':'manager';
+get('shortage-erp').hidden=!(hosted&&['manager','vic','purchase'].includes(role));
 if(taskMode){
   get('sign-in-link').href=Object.hasOwn(taskRoles,requestedRole)?'/?manager-tasks=1&department='+requestedRole:'/?manager-tasks=1';
   get('title').textContent='ERP 異常待辦';
