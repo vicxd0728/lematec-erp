@@ -48,7 +48,10 @@
       </header>
       <details class="closed-group">
         <summary>查看全部缺料明細</summary>
+        <label class="find-row">搜尋缺料訂單<input id="shortage-search" type="search" placeholder="輸入訂單號或缺料料號"></label>
+        <p id="shortage-count" class="detail" role="status"></p>
         <div class="rows" id="formal-readiness-items"></div>
+        <button type="button" class="button" id="more-shortages" hidden>顯示更多缺料</button>
       </details>
     </section>
     <section aria-label="今日摘要" class="metrics" id="metrics"></section>
@@ -75,7 +78,7 @@
     </section>
     <div class="work-grid" id="work-grid" hidden>
       <section class="panel orders" aria-labelledby="orders-title">
-        <header class="panel-head"><div><h2 id="orders-title">工單進度</h2><p>計畫與實績沿用工單來源</p></div>
+        <header class="panel-head"><div><h2 id="orders-title" tabindex="-1">工單進度</h2><p id="order-result-count">計畫與實績沿用工單來源</p></div>
           <button type="button" class="button subtle" id="clear-filter" hidden>顯示全部</button>
         </header>
         <label id="order-find" hidden>搜尋工單<input id="order-search" type="search" placeholder="輸入單號或料號"></label>

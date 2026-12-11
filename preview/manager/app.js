@@ -102,6 +102,23 @@ function editingAllowed(){return ['manager','vic'].includes(role)&&current?.day=
 const openCases=()=>current.cases.filter(item=>item.status!=='已結案');
 const timestamp=value=>reading(new Date(value));
 let formalReadinessBusy=false;
+let shortageRows=null, shortageLimit=10;
+function renderShortages(){
+  const items=get('formal-readiness-items'), count=get('shortage-count');
+  if(!shortageRows){items.replaceChildren();count.textContent='';get('more-shortages').hidden=true;return;}
+  const term=get('shortage-search').value.trim().toLowerCase();
+  const visible=shortageRows.filter(row=>[row.number,...row.lines.map(item=>item.code)].some(value=>String(value||'').toLowerCase().includes(term)));
+  count.textContent='符合 '+visible.length+' 筆'+(visible.length>shortageLimit?' · 目前顯示 '+shortageLimit+' 筆':'');
+  items.replaceChildren(...visible.slice(0,shortageLimit).map(row=>{
+    const line=node('article','','case');
+    add(line,'strong',row.number||'原單未編號');
+    add(line,'p','交期 '+(row.due||'未填')+' · '+row.lines.map(item=>item.code+' 需求 '+item.needed+'、庫存 '+item.stock+'、缺 '+item.missing).join('；'),'detail');
+    line.append(button('查看原單',()=>showOrder(row.id)));
+    return line;
+  }));
+  if(!visible.length)add(items,'p',term?'找不到符合的缺料訂單，請換單號或料號搜尋。':'目前沒有已確認缺料的工單。','empty');
+  get('more-shortages').hidden=visible.length<=shortageLimit;
+}
 async function loadFormalReadiness(){
   if(!formalReadinessAllowed||formalReadinessBusy||!token||get('main').hidden)return;
   formalReadinessBusy=true;
@@ -118,17 +135,10 @@ async function loadFormalReadiness(){
     const review=report.rows.filter(row=>['review','issued_pending_sync'].includes(row.state)).length;
     status.textContent='待領料 '+pending+' 筆 · 缺料 '+shortage.length+' 筆 · 已領料待排程 '+scheduled+' 筆'+(review?' · 待核對 '+review+' 筆':'')+
       ' · 更新 '+timestamp(report.readAt)+'（台灣）';
-    items.replaceChildren(...shortage.map(row=>{
-      const line=node('article','','case');
-      add(line,'strong',row.number||'原單未編號');
-      add(line,'p','交期 '+(row.due||'未填')+' · '+row.lines.map(item=>item.code+' 需求 '+item.needed+'、庫存 '+item.stock+'、缺 '+item.missing).join('；'),'detail');
-      line.append(button('查看原單',()=>showOrder(row.id)));
-      return line;
-    }));
-    if(!shortage.length)add(items,'p','目前沒有已確認缺料的工單。','empty');
+    shortageRows=shortage;renderShortages();
   }catch{
     status.textContent='正式資料暫時無法核對，請按重新讀取。';
-    items.replaceChildren();
+    shortageRows=null;renderShortages();
   }finally{formalReadinessBusy=false;}
 }
 
@@ -174,7 +184,7 @@ function render(){
     tile.addEventListener('click',()=>{
       if(value==='cases'){get('cases-title').focus();return;}
       filter=value;orderLimit=25;render();
-      [...get('metrics').children].find(item=>item.getAttribute('aria-pressed')==='true')?.focus();
+      get('orders-title').focus();
     });
     return tile;
   }));
@@ -197,6 +207,7 @@ function renderOrders(){
   visible.sort((a,b)=>(a.startAt||'').localeCompare(b.startAt||'')||
     (a.due||'9999').localeCompare(b.due||'9999')||a.number.localeCompare(b.number));
   get('order-find').hidden=!hosted;
+  get('order-result-count').textContent=(filter==='overdue'?'逾期訂單':filter==='attention'?'待確認工單':filter==='running'?'生產中':'工單')+' · 符合 '+visible.length+' 筆';
   get('more-orders').hidden=!hosted||visible.length<=orderLimit;
   get('orders').replaceChildren(...(hosted?visible.slice(0,orderLimit):visible).map(orderRow));
   if(!visible.length)add(get('orders'),'p','目前沒有符合的工單。','empty');
@@ -556,6 +567,8 @@ async function send(payload,form){
 }
 
 get('order-search').addEventListener('input',()=>{orderLimit=25;renderOrders();});
+get('shortage-search').addEventListener('input',()=>{shortageLimit=10;renderShortages();});
+get('more-shortages').addEventListener('click',()=>{shortageLimit+=10;renderShortages();});
 get('more-orders').addEventListener('click',()=>{orderLimit+=25;renderOrders();});
 get('close-dialog').addEventListener('click',()=>dialog.close());
 get('refresh').addEventListener('click',()=>load());
