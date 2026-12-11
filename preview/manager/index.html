@@ -46,7 +46,10 @@
         <div><h2 id="formal-readiness-title">ERP 正式待領料與缺料</h2><p id="formal-readiness-status" role="status">正在讀取正式資料…</p></div>
         <a class="button" href="/?shortage=1" id="shortage-erp">查看 ERP 缺料訂單</a>
       </header>
-      <div class="rows" id="formal-readiness-items"></div>
+      <details class="closed-group">
+        <summary>查看全部缺料明細</summary>
+        <div class="rows" id="formal-readiness-items"></div>
+      </details>
     </section>
     <section aria-label="今日摘要" class="metrics" id="metrics"></section>
     <section class="panel task-work" id="task-work" aria-labelledby="task-title" hidden>
