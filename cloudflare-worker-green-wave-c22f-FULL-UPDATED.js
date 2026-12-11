@@ -109,6 +109,9 @@ export default {
     if (request.method === 'GET' && url.pathname === '/api/supply/jobs') {
       return erpSupplyJobs(request, env, cors);
     }
+    if (request.method === 'GET' && url.pathname === '/api/supply/receipt-status') {
+      return erpSupplyReceiptStatus(request, env, cors);
+    }
     if (request.method === 'GET' && url.pathname === '/api/supply/catalog') {
       return erpSupplyCatalog(request, env, cors);
     }
@@ -5338,6 +5341,41 @@ function supplyEvent(operationId, action, role, detail = {}) {
 async function supplyGetJob(env, organizationId, id) {
   return supabaseSingle(env, `/rest/v1/erp_supply_jobs?organization_id=eq.${encodeURIComponent(organizationId)}&id=eq.${encodeURIComponent(id)}&select=${ERP_SUPPLY_JOB_SELECT}&limit=1`, true);
 }
+function supplyReceiptAssessment(job,receipt,items,material,tx) {
+  if (!receipt) return {state:'unknown',label:'入料憑證待核對'};
+  if (!cleanText(job.inbound_number)||cleanText(job.inbound_number)!==cleanText(receipt.inbound_number)||!cleanSku(job.material_sku)) return {state:'unknown',label:'入料憑證待核對'};
+  if (receipt.qc_status==='已取消'||receipt.stock_status==='已取消') return {state:'cancelled',label:'入料已取消'};
+  if (receipt.qc_status==='品檢不合格'||receipt.stock_status==='退回') return {state:'rejected',label:'品檢不合格／退回'};
+  if (receipt.qc_status!=='品檢通過'||receipt.stock_status!=='已入庫') return {state:'pending',label:'待品檢或入庫'};
+  const item=items.length===1?items[0]:null;
+  const qty=Number(item?.accepted_quantity),delta=Number(tx?.quantity_delta);
+  if (!item||!material||!tx||!cleanText(item.inventory_transaction_id)||item.inventory_transaction_id!==tx.id||
+      cleanSku(material.sku)!==cleanSku(job.material_sku)||item.material_id!==material.id||tx.material_id!==material.id||
+      tx.source_type!=='inbound_qc_pass'||canonicalNotionId(tx.source_id)!==canonicalNotionId(receipt.id)||
+      tx.idempotency_key!=='inbound_qc_pass:'+receipt.id||!(qty>0)||!Number.isFinite(delta)||Math.abs(qty-delta)>1e-8)
+    return {state:'unknown',label:'入庫證據待核對'};
+  return {state:'stocked',label:'正式入庫已確認',quantity:qty,inbound_number:receipt.inbound_number,transaction_id:tx.id};
+}
+async function erpSupplyReceiptStatus(request,env,cors) {
+  try {
+    if (!(await erpClientAuthorized(request))) return unauthorizedErpClient(cors);
+    const role=cleanText(request.headers.get('X-ERP-Role')).toLowerCase();
+    if (!['vic','manager','purchase'].includes(role)) return new Response(JSON.stringify({error:'無權查看此進度'}),{status:403,headers:jh(cors)});
+    const id=new URL(request.url).searchParams.get('job_id')||'';
+    if (!ERP_SUPPLY_ID.test(id)) return resp400(cors,'工作單 ID 無效');
+    const {organization}=await getSupabaseInventoryContext(env),org=encodeURIComponent(organization.id);
+    const job=await supplyGetJob(env,organization.id,id);
+    if (!job||!job.inbound_receipt_id) return respOK(cors,{ok:true,state:'unknown',label:'尚無正式入料憑證'});
+    const receipt=await supabaseSingle(env,`/rest/v1/inbound_receipts?organization_id=eq.${org}&id=eq.${encodeURIComponent(job.inbound_receipt_id)}&select=id,inbound_number,qc_status,stock_status&limit=1`,true);
+    if (!receipt) return respOK(cors,{ok:true,state:'unknown',label:'入料憑證待核對'});
+    const items=await supabaseFetch(env,`/rest/v1/inbound_items?organization_id=eq.${org}&inbound_receipt_id=eq.${encodeURIComponent(receipt.id)}&select=id,material_id,accepted_quantity,inventory_transaction_id&limit=2`);
+    if (!Array.isArray(items)) throw Error('入料明細讀取失敗');
+    const item=items.length===1?items[0]:null;
+    const material=item?.material_id?await supabaseSingle(env,`/rest/v1/materials?organization_id=eq.${org}&id=eq.${encodeURIComponent(item.material_id)}&select=id,sku&limit=1`,true):null;
+    const tx=item?.inventory_transaction_id?await supabaseSingle(env,`/rest/v1/inventory_transactions?organization_id=eq.${org}&id=eq.${encodeURIComponent(item.inventory_transaction_id)}&select=id,material_id,source_type,source_id,idempotency_key,quantity_delta&limit=1`,true):null;
+    return respOK(cors,{ok:true,...supplyReceiptAssessment(job,receipt,items,material,tx)});
+  } catch {return resp500(cors,'正式入料狀態暫時無法核對');}
+}
 async function supplyAllowedTypes(env, organizationId, preservedTypes=[]) {
   const rows=await supabaseFetch(env,`/rest/v1/erp_supply_work_types?organization_id=eq.${encodeURIComponent(organizationId)}&select=name&limit=1000`);
   const notion=await supplyNotionCatalog(env);
@@ -5532,7 +5570,24 @@ async function erpSupplyWrite(request, env, cors) {
     const index=Number(current.current_step)||0;
     const changes={};
     let detail={};
-    if (action==='edit') {
+    if (action==='link_shortage_order') {
+      if (!['vic','manager','purchase'].includes(role)) return new Response(JSON.stringify({error:'只有廠長、採購或 Vic 可確認缺料關聯'}),{status:403,headers:jh(cors)});
+      if (!['待送出','加工中'].includes(current.status)) return resp400(cors,'工作單已離開加工階段，請重新核對');
+      const orderId=supplyText(body?.order_id,40);
+      if (!ERP_SUPPLY_ID.test(orderId)) return resp400(cors,'原訂單 ID 無效');
+      if (current.related_order && canonicalNotionId(current.related_order)!==canonicalNotionId(orderId)) return supplyConflict(cors,'此工作已有訂單或舊文字關聯，請先核對原紀錄；未覆寫');
+      if (!cleanText(current.material_sku)) return resp400(cors,'工作單尚未指定料號，請先核對');
+      const materialMatches=await supabaseFetch(env,`/rest/v1/materials?${orgFilter}&sku=eq.${encodeURIComponent(current.material_sku)}&archived_at=is.null&select=id,sku&limit=2`);
+      if (!Array.isArray(materialMatches)||materialMatches.length!==1||cleanSku(materialMatches[0].sku)!==cleanSku(current.material_sku)) return resp400(cors,'工作單料號無法唯一對應正式物料，請先核對');
+      const page=await corderRecoveryNotion(erpBearerToken(request),orderId);
+      const order=workstationCandidate(page);
+      if (!order||canonicalNotionId(order.id)!==canonicalNotionId(orderId)||order.erpStatus!=='待領料') return resp400(cors,'原訂單不存在或已不在待領料狀態，請重新讀取');
+      const context=await getSupabaseInventoryContext(env);
+      const [readiness]=await readOrderReadiness(env,context,[order]);
+      if (readiness?.state!=='shortage'||!readiness.lines.some(item=>cleanSku(item.code)===cleanSku(current.material_sku))) return resp400(cors,'此工作料號不是原訂單目前確認的缺料，請重新核對');
+      changes.related_order=order.id;
+      detail={order_id:order.id,material_sku:current.material_sku,readiness:'shortage',note:'僅追蹤關聯，不預留或異動庫存'};
+    } else if (action==='edit') {
       const editableStep=['待送出','加工中'].includes(current.status);
       if (!editableStep&&!['待決定','已結案'].includes(current.status)) return resp400(cors,'此工作已進入正式入料流程，不能再修改');
       const title=supplyText(body?.title,160);

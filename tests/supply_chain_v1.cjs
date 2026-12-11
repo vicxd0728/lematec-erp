@@ -10,7 +10,7 @@ const org='00000000-0000-4000-8000-000000000001';
 const op=n=>`00000000-0000-4000-8000-${String(n).padStart(12,'0')}`;
 
 function harness({notionTypes=[],notionSuppliers=[],notionFails=false}={}){
-  const jobs=new Map(),suppliers=new Map(),templates=new Map(),workTypes=new Map(),materials=new Set(),receipts=new Map(),inventoryWrites=[];
+  const jobs=new Map(),suppliers=new Map(),templates=new Map(),workTypes=new Map(),materials=new Set(),receipts=new Map(),inboundItems=new Map(),materialRows=new Map(),transactions=new Map(),inventoryWrites=[];
   async function supabaseFetch(_env,path,options={}){
     const url=new URL(path,'https://db.test');
     const params=url.searchParams;
@@ -49,6 +49,7 @@ function harness({notionTypes=[],notionSuppliers=[],notionFails=false}={}){
       return [...templates.values()].filter(row=>(!id||row.id===id)&&(!sku||row.material_sku===sku)&&(!name||row.name===name));
     }
     if(url.pathname.endsWith('/materials')){
+      const id=params.get('id')?.slice(3);if(id)return materialRows.has(id)?[materialRows.get(id)]:[];
       const sku=params.get('sku')?.slice(3);return materials.has(sku)?[{sku}]:[];
     }
     if(url.pathname.endsWith('/erp_supply_work_types')){
@@ -57,13 +58,21 @@ function harness({notionTypes=[],notionSuppliers=[],notionFails=false}={}){
     }
     if(url.pathname.endsWith('/inbound_receipts')){
       const id=params.get('id')?.slice(3),number=params.get('inbound_number')?.slice(3);
-      let row=receipts.get(id);return row?.inbound_number===number?[row]:[];
+      let row=receipts.get(id);return row&&(!number||row.inbound_number===number)?[row]:[];
     }
+    if(url.pathname.endsWith('/inbound_items')){const id=params.get('inbound_receipt_id')?.slice(3);return inboundItems.get(id)||[];}
+    if(url.pathname.endsWith('/inventory_transactions')){const id=params.get('id')?.slice(3);return transactions.has(id)?[transactions.get(id)]:[];}
     inventoryWrites.push({path,options});throw new Error('unexpected database path '+path);
   }
   const ctx=vm.createContext({
     Request,Response,URL,Set,Date,Number,JSON,Array,console,
     cleanText:v=>String(v??'').trim(),
+    cleanSku:v=>String(v??'').trim().toUpperCase(),
+    canonicalNotionId:v=>String(v??'').replace(/-/g,'').toLowerCase(),
+    erpBearerToken:()=> 'synthetic',
+    corderRecoveryNotion:async(_token,id)=>({id}),
+    workstationCandidate:page=>({id:page.id,erpStatus:'待領料'}),
+    readOrderReadiness:async()=>[{state:'shortage',lines:[{code:'QA-PART'}]}],
     encodeURIComponent,
     deterministicUuid:async value=>op([...value].reduce((sum,c)=>sum+c.charCodeAt(0),0)),
     getSupabaseInventoryContext:async()=>({organization:{id:org}}),
@@ -84,9 +93,9 @@ function harness({notionTypes=[],notionSuppliers=[],notionFails=false}={}){
     taipeiISOString:()=> '2026-10-02T12:00:00+08:00',
   });
   vm.runInContext(block,ctx);
-  const call=async(body,env={})=>{
+  const call=async(body,env={},role='purchase')=>{
     if(body.action==='create'&&!Object.hasOwn(body,'due_date'))body={...body,due_date:'2026-10-10'};
-    const response=await ctx.erpSupplyWrite(new Request('https://erp.test/api/supply/write',{method:'POST',headers:{'X-ERP-Role':'purchase','Content-Type':'application/json'},body:JSON.stringify(body)}),env,{});
+    const response=await ctx.erpSupplyWrite(new Request('https://erp.test/api/supply/write',{method:'POST',headers:{'X-ERP-Role':role,'Content-Type':'application/json'},body:JSON.stringify(body)}),env,{});
     return {status:response.status,data:await response.json()};
   };
   const catalog=async()=>{
@@ -97,8 +106,75 @@ function harness({notionTypes=[],notionSuppliers=[],notionFails=false}={}){
     const response=await ctx.erpSupplyJobs(new Request('https://erp.test/api/supply/jobs'),{},{});
     return {status:response.status,data:await response.json()};
   };
-  return {call,catalog,list,jobs,suppliers,templates,workTypes,materials,receipts,inventoryWrites};
+  const receiptStatus=async(id,role='manager')=>{const response=await ctx.erpSupplyReceiptStatus(new Request('https://erp.test/api/supply/receipt-status?job_id='+id,{headers:{'X-ERP-Role':role}}),{},{});return {status:response.status,data:await response.json()};};
+  return {call,catalog,list,receiptStatus,jobs,suppliers,templates,workTypes,materials,receipts,inboundItems,materialRows,transactions,inventoryWrites,assess:ctx.supplyReceiptAssessment};
 }
+
+test('supply receipt endpoint reads exact receipt and inventory proof without mutating stock',async()=>{
+  const h=harness(),job=op(910),rid=op(911),mid=op(912),tid=op(913);
+  h.jobs.set(job,{id:job,material_sku:'QA-PART',inbound_receipt_id:rid,inbound_number:'QA-IB'});
+  h.receipts.set(rid,{id:rid,inbound_number:'QA-IB',qc_status:'品檢通過',stock_status:'已入庫'});
+  h.inboundItems.set(rid,[{material_id:mid,accepted_quantity:5,inventory_transaction_id:tid}]);
+  h.materialRows.set(mid,{id:mid,sku:'QA-PART'});
+  h.transactions.set(tid,{id:tid,material_id:mid,source_type:'inbound_qc_pass',source_id:rid,idempotency_key:'inbound_qc_pass:'+rid,quantity_delta:5});
+  assert.equal((await h.receiptStatus(job,'warehouse')).status,403);
+  let result=await h.receiptStatus(job,'purchase');assert.equal(result.data.state,'stocked');assert.equal(result.data.quantity,5);
+  h.transactions.delete(tid);result=await h.receiptStatus(job);assert.equal(result.data.state,'unknown');
+  assert.equal(h.inventoryWrites.length,0);
+});
+
+test('synthetic shortage to outsource, QC and verified receipt stays linked without inventory writes',async()=>{
+  const h=harness(),job=op(920),order=op(921),receipt=op(922),material=op(923),tx=op(924);
+  h.materials.add('QA-PART');
+  let r=await h.call({action:'create',operation_id:job,title:'QA-PART',material_sku:'QA-PART',quantity:10,steps:[{type:'電鍍',supplier:'QA-SUPPLIER'}]});
+  assert.equal(r.status,200);
+  const link={action:'link_shortage_order',operation_id:op(925),job_id:job,expected_version:1,order_id:order};
+  r=await h.call(link);assert.equal(r.data.row.related_order,order);
+  assert.equal((await h.call(link)).data.existing,true);
+  r=await h.call({action:'complete',operation_id:op(926),job_id:job,expected_version:2});assert.equal(r.data.row.status,'待決定');
+  r=await h.call({action:'prepare_inbound',operation_id:op(927),job_id:job,expected_version:3});assert.equal(r.data.row.status,'待入料');
+  h.receipts.set(receipt,{id:receipt,inbound_number:r.data.row.inbound_number,qc_status:'待品檢',stock_status:'待入庫'});
+  r=await h.call({action:'link_inbound',operation_id:op(928),job_id:job,expected_version:4,inbound_receipt_id:receipt});assert.equal(r.data.row.status,'待品檢');
+  assert.equal((await h.receiptStatus(job)).data.state,'pending');
+  h.receipts.set(receipt,{id:receipt,inbound_number:r.data.row.inbound_number,qc_status:'品檢通過',stock_status:'已入庫'});
+  h.materialRows.set(material,{id:material,sku:'QA-PART'});
+  h.inboundItems.set(receipt,[{material_id:material,accepted_quantity:10,inventory_transaction_id:tx}]);
+  assert.equal((await h.receiptStatus(job)).data.state,'unknown');
+  h.transactions.set(tx,{id:tx,material_id:material,source_type:'inbound_qc_pass',source_id:receipt,idempotency_key:'inbound_qc_pass:'+receipt,quantity_delta:10});
+  assert.equal((await h.receiptStatus(job)).data.state,'stocked');
+  assert.equal(h.jobs.get(job).related_order,order);assert.equal(h.inventoryWrites.length,0);
+});
+
+test('inbound display requires exact stocked receipt, material and matching inventory transaction evidence',()=>{
+  const {assess}=harness(),id=op(900),mat=op(901),tid=op(902);
+  const job={material_sku:'QA-PART',inbound_number:'QA-IB'},receipt={id,inbound_number:'QA-IB',qc_status:'品檢通過',stock_status:'已入庫'};
+  const items=[{material_id:mat,accepted_quantity:5,inventory_transaction_id:tid}];
+  const material={id:mat,sku:'QA-PART'},tx={id:tid,material_id:mat,source_type:'inbound_qc_pass',source_id:id,idempotency_key:'inbound_qc_pass:'+id,quantity_delta:5};
+  assert.equal(assess(job,receipt,items,material,tx).state,'stocked');
+  assert.equal(assess({...job,inbound_number:'OTHER'},receipt,items,material,tx).state,'unknown');
+  for(const altered of [{...tx,source_id:op(903)},{...tx,quantity_delta:null},{...tx,material_id:op(904)}])
+    assert.equal(assess(job,receipt,items,material,altered).state,'unknown');
+  assert.equal(assess(job,{...receipt,qc_status:'品檢不合格'},items,material,tx).state,'rejected');
+  assert.equal(assess(job,{...receipt,stock_status:'待入庫'},items,material,tx).state,'pending');
+  assert.equal(assess(job,receipt,items,null,tx).state,'unknown');
+});
+
+test('confirmed shortage link retains exact order, rejects overwrite and replays safely without stock writes',async()=>{
+  const h=harness(),id=op(801),order=op(802);
+  h.materials.add('QA-PART');h.materials.add('WRONG');
+  h.jobs.set(id,{id,material_sku:'QA-PART',status:'加工中',version:1,events:[],steps:[],current_step:0});
+  const cmd={action:'link_shortage_order',operation_id:op(803),job_id:id,expected_version:1,order_id:order};
+  assert.equal((await h.call(cmd,{},'warehouse')).status,403);
+  let response=await h.call(cmd,{},'manager');
+  assert.equal(response.status,200);assert.equal(response.data.row.related_order,order);
+  response=await h.call(cmd,{},'manager');assert.equal(response.data.existing,true);
+  assert.equal(h.jobs.get(id).events.length,1);
+  response=await h.call({...cmd,operation_id:op(804),expected_version:2,order_id:op(805)});
+  assert.equal(response.status,409);assert.equal(h.jobs.get(id).related_order,order);
+  const other=op(806);h.jobs.set(other,{id:other,material_sku:'WRONG',status:'加工中',version:1,events:[],steps:[]});
+  response=await h.call({...cmd,job_id:other,operation_id:op(807)});assert.equal(response.status,400);
+  assert.equal(h.inventoryWrites.length,0);
+});
 
 test('supply list reads the 500/100 page boundaries and flags only real overflow',async()=>{
   const h=harness();
