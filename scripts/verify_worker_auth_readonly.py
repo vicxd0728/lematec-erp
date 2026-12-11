@@ -147,7 +147,7 @@ def main():
         read_manager("today", "purchase", 403)
         manager = read_manager("today", "manager")
         vic = read_manager("today", "vic")
-        fields = ("id", "number", "sku", "erpStatus", "due", "planned")
+        fields = ("id", "number", "erpStatus", "due", "planned")
 
         def original_rows(rows):
             return {row["id"]: tuple(row[key] for key in fields) for row in rows}
@@ -155,12 +155,17 @@ def main():
         if (manager.get("source") != "erp" or manager.get("synthetic") is not False or
                 original_rows(manager["orders"]) != original_rows(planning_orders) or
                 original_rows(vic["orders"]) != original_rows(manager["orders"]) or
+                {row["id"]: row.get("sku") for row in vic["orders"]} !=
+                {row["id"]: row.get("sku") for row in manager["orders"]} or
+                any(row.get("sku") and row["sku"] != next(
+                    (item.get("sku") for item in manager["orders"] if item["id"] == row["id"]), None)
+                    for row in planning_orders) or
                 any(manager[key] != vic[key] for key in ("day", "cases", "handover", "nextOrder", "history"))):
             raise RuntimeError("Manager workspace did not match the shared official ERP source")
         if manager["orders"]:
             order = manager["orders"][0]
             detail = read_manager("order?" + urlencode({"id": order["id"]}), "manager")
-            if any(detail[key] != order[key] for key in fields):
+            if any(detail[key] != order[key] for key in (*fields, "sku")):
                 raise RuntimeError("Formal manager order details did not match the original order")
         role_owners = {"warehouse": {"物料倉", "包材倉"}, "purchase": {"採購"},
                        "production": {"生管", "組立"}, "qc": {"品管"}}
