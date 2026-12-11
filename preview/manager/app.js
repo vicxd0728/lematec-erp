@@ -117,13 +117,15 @@ async function loadFormalReadiness(){
     const scheduled=report.rows.filter(row=>row.state==='scheduled').length;
     const review=report.rows.filter(row=>['review','issued_pending_sync'].includes(row.state)).length;
     status.textContent='待領料 '+pending+' 筆 · 缺料 '+shortage.length+' 筆 · 已領料待排程 '+scheduled+' 筆'+(review?' · 待核對 '+review+' 筆':'')+
-      ' · 更新 '+timestamp(report.readAt)+'（台灣）'+(shortage.length>5?' · 下方顯示前 5 筆':'');
-    items.replaceChildren(...shortage.slice(0,5).map(row=>{
-      const line=node('div','','detail');
+      ' · 更新 '+timestamp(report.readAt)+'（台灣）';
+    items.replaceChildren(...shortage.map(row=>{
+      const line=node('article','','case');
       add(line,'strong',row.number||'原單未編號');
-      add(line,'p',row.lines.map(item=>item.code+' 缺 '+item.missing).join('、'),'detail');
+      add(line,'p','交期 '+(row.due||'未填')+' · '+row.lines.map(item=>item.code+' 需求 '+item.needed+'、庫存 '+item.stock+'、缺 '+item.missing).join('；'),'detail');
+      line.append(button('查看原單',()=>showOrder(row.id)));
       return line;
     }));
+    if(!shortage.length)add(items,'p','目前沒有已確認缺料的工單。','empty');
   }catch{
     status.textContent='正式資料暫時無法核對，請按重新讀取。';
     items.replaceChildren();
@@ -160,6 +162,7 @@ function render(){
   const entries=[
     ['all',isToday?(hosted?'未結工單':'今日工單'):'明日工單',current.orders.length],
     ['running','生產中',current.orders.filter(item=>item.erpStatus==='生產中').length],
+    ['overdue','已逾交期',current.orders.filter(item=>isOverdue(item)).length],
     ['attention','待確認工單',current.orders.filter(item=>item.safety).length],
     ['cases','未結異常',openCases().length],
   ];
@@ -170,7 +173,7 @@ function render(){
     add(tile,'strong',count);
     tile.addEventListener('click',()=>{
       if(value==='cases'){get('cases-title').focus();return;}
-      filter=value;render();
+      filter=value;orderLimit=25;render();
       [...get('metrics').children].find(item=>item.getAttribute('aria-pressed')==='true')?.focus();
     });
     return tile;
@@ -182,10 +185,15 @@ function render(){
   renderHandover(isToday);
 }
 
+function isOverdue(order){
+  return /^\d{4}-\d{2}-\d{2}$/.test(order.due||'')&&order.due<current.dates[0]&&
+    !['已完成','取消'].includes(order.erpStatus);
+}
+
 function renderOrders(){
   const term=get('order-search').value.trim().toLowerCase();
   const visible=current.orders.filter(order=>(filter==='all'||filter==='running'&&order.erpStatus==='生產中'||
-    filter==='attention'&&order.safety)&&(!term||[order.number,order.sku].some(value=>value?.toLowerCase().includes(term))));
+    filter==='attention'&&order.safety||filter==='overdue'&&isOverdue(order))&&(!term||[order.number,order.sku].some(value=>value?.toLowerCase().includes(term))));
   visible.sort((a,b)=>(a.startAt||'').localeCompare(b.startAt||'')||
     (a.due||'9999').localeCompare(b.due||'9999')||a.number.localeCompare(b.number));
   get('order-find').hidden=!hosted;
@@ -258,7 +266,7 @@ function orderRow(order){
     bar.max=order.daily;bar.value=Math.min(order.done,order.daily);
     bar.setAttribute('aria-label','今日已回報完成件數');
   }
-  add(article,'p',(order.safety?order.safety.request+' · ':'')+'交期 '+(order.due||'未填'),'detail');
+  add(article,'p',(order.safety?order.safety.request+' · ':'')+'交期 '+(order.due||'未填')+(isOverdue(order)?' · 已逾期':''),'detail');
   const crew=order.batches?.find(batch=>batch.crew)?.crew;
   if(crew)add(article,'p','現場 '+crew+' 人作業','detail');
   const sent=order.batches?.find(batch=>batch.handoffId);
