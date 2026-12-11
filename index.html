@@ -8240,6 +8240,8 @@ function markLoaded(key){window['_'+key+'Loaded']=true;window['_'+key+'LoadedAt'
 function isFresh(key,ttl=120000){return !!window['_'+key+'Loaded']&&Date.now()-(window['_'+key+'LoadedAt']||0)<ttl;}
 function resetRoleSessionRefreshState(){
   invalidateBackgroundDataRefresh();
+  orderReadinessSnapshot=null;
+  orderReadinessRequest=null;
   resetStaffOutings();
   productionQueue=null;
   window.erpWorkstation?.reset();
@@ -8825,7 +8827,9 @@ async function loadTabData(tab,{force=false}={}){
   if(tab==='notes'&&(force||!isFresh('notes')))return loadNotes();
   if(tab==='corders'&&(force||!isFresh('corders')))return loadCorders();
   if(tab==='picking'&&(force||!isFresh('picks')))return loadPicks();
-  if((tab==='orders'||tab==='schedule'&&progressCenterView==='orders')&&(force||!isFresh('picks')))return loadPicks();
+  if(tab==='orders'||tab==='schedule'&&progressCenterView==='orders'){
+    return Promise.all([loadOrderReadiness(),force||!isFresh('picks')?loadPicks():null]);
+  }
   if((tab==='inbound'||tab==='qc'||tab==='ops')&&(force||!isFresh('inbounds')))return loadInbounds();
   if(force&&tab==='schedule'&&CURRENT_TAB===tab&&progressCenterView==='productionQueue')return loadProductionQueue();
   if(force&&tab==='schedule'&&CURRENT_TAB===tab&&progressCenterView==='workstation')return window.erpWorkstation?.refreshEmbedded?.();
@@ -8847,6 +8851,7 @@ async function refreshAffectedData({core=false,tabs=[],background=true,label='�
   try{
     if(core)await loadCoreEssentials({force:true});
     await Promise.all(affectedTabs.map(tab=>loadTabData(tab,{force:true})));
+    if(core&&(CURRENT_TAB==='orders'||CURRENT_TAB==='schedule'&&progressCenterView==='orders'))await loadOrderReadiness();
     saveAppCache();
     renderLoadedTab(CURRENT_TAB);
     const elapsed=((performance.now()-started)/1000).toFixed(1);
@@ -9835,6 +9840,7 @@ function switchTab(tab){
   if(tab==='videos'&&mediaSubtab==='schedule')loadMarketingSchedule();
   if(tab==='schedule'&&progressCenterView==='supply')loadSupplyChain();
   if(tab==='schedule'&&progressCenterView==='productionQueue')loadProductionQueue();
+  if(tab==='schedule'&&progressCenterView==='orders')loadOrderReadiness().then(()=>renderLoadedTab('schedule'));
   if(tab==='schedule'&&progressCenterView==='workstation'&&previousTab!==tab)refreshEmbeddedProduction();
   if(tab==='health')setTimeout(()=>runHealthCheck(false),80);
 }
@@ -10177,7 +10183,7 @@ function renderOpsBoard(){
   const today=todayStr();
   const readyShip=orders.filter(o=>o.status==='待出貨');
   const todayShip=orders.filter(o=>o.shipDate===today);
-  const pendingPick=orders.filter(o=>orderNeedsPicking(o));
+  const pendingPick=orders.filter(o=>o.status==='待領料'&&!isShopeeProductionOrder(o));
   const production=orders.filter(o=>o.status==='生產中');
   const qcList=orders.filter(o=>o.status==='待檢驗'||o.status==='品檢異常');
   const inboundQC=inbounds.filter(i=>i.qcStatus==='待品檢');
@@ -14015,6 +14021,7 @@ function setProgressCenterView(view){
     return;
   }
   if(CURRENT_TAB==='schedule')renderTab('schedule');
+  if(view==='orders')loadOrderReadiness().then(()=>renderLoadedTab('schedule'));
   if(view==='supply')loadSupplyChain();
   if(view==='productionQueue')loadProductionQueue();
   if(view==='workstation')refreshEmbeddedProduction();
@@ -18383,7 +18390,7 @@ function dashboardTodoItems(){
     {key:'ship',title:'訂單待出貨',source:'core',tab:'orders',route:'order:status:待出貨',roles:['sales','warehouse','purchase',...admin,'viewer'],detail:'確認出貨安排與實際出貨日。'},
     {key:'overdue',title:'逾期未完成訂單',source:'core',tab:'orders',route:'orders:overdue',roles:['sales','purchase',...admin,'viewer'],detail:'先確認目前進度與交期，再更新訂單或聯繫相關人員。',count:()=>orders.filter(o=>o.deadline&&o.deadline<todayStr()&&o.status!=='已完成'&&o.status!=='取消').length},
     {key:'shopee',title:'蝦皮庫存待轉入',source:'core',tab:'orders',route:'order:shopee-pending',roles:['sales'],detail:'確認對應的倉庫來源料號與數量，再執行一對一轉入蝦皮庫存。',count:()=>orders.filter(o=>o.status==='待排程'&&isShopeeProductionOrder(o)).length},
-    {key:'production',title:'待領料',source:'core',tab:'picking',route:'order:status:needs-picking',roles:['warehouse','purchase',...admin,'viewer'],detail:'國內／國外訂單扣所選料號；組立單扣 BOM 直接子件；蝦皮補庫一對一轉庫。缺料時停止扣料並列出原因。',count:()=>orders.filter(o=>orderNeedsPicking(o)).length},
+    {key:'production',title:'待領料',source:'core',tab:'picking',route:'order:status:待領料',roles:['warehouse','purchase',...admin,'viewer'],detail:'國內、國外與組立訂單待領料。缺料或資料未確認時，請在原單查看原因。',count:()=>orders.filter(o=>o.status==='待領料'&&!isShopeeProductionOrder(o)).length},
     {key:'shortage',title:'領料缺料待處理',source:'picks',tab:'picking',route:'pick:shortage',roles:['warehouse','purchase',...admin,'viewer'],detail:'因所需料號或組立子件不足而停下，尚未完成扣料。開啟領料單查看缺料料號、需求與現有量；補足後重新檢查。',count:()=>picks.filter(p=>pickingVisualStage(p)==='shortage').length},
     {key:'return',title:'待確認回料',source:'picks',tab:'picking',route:'pick:return',roles:['warehouse',...admin,'viewer'],detail:'核對實物已回倉後確認；系統才會補回庫存。',count:()=>picks.filter(p=>pickingVisualStage(p)==='return').length},
     {key:'inboundQc',title:'入料待品檢',source:'inbounds',tab:'qc',route:'qc:inbound',roles:['qc',...admin,'viewer'],detail:'檢查入料與檢驗資料；檢驗合格時 ERP 會執行入庫，不合格則依退回流程處理。',count:()=>inbounds.filter(i=>i.qcStatus==='待品檢').length},
@@ -18853,15 +18860,11 @@ function shortageSourceOrderLink(note){
 // ══════════════════════════════════════
 // 原有訂單列表
 // ══════════════════════════════════════
-function orderWorkDecision(o,formal=false){
+function orderWorkDecision(o){
   if(!orderNeedsPicking(o))return {label:({'生產中':'生產中','待檢驗':'等待品管確認','品檢異常':'處理品檢異常','待出貨':'確認出貨安排'})[o.status]||'',items:[]};
   if(!isFresh('core'))return {label:'庫存快照待更新',detail:'目前不判定缺料；請同步後再檢查。',items:[]};
   try{
     const plan=resolveOrderPickPlan(o);
-    if(formal&&(plan.items.some(item=>item.source!=='supabase')||
-      (plan.production||plan.sSales)&&!['supabase','supabase-cache'].includes(_bomDataSource))){
-      return {label:'正式庫存或 BOM 待確認',items:[],unknown:true};
-    }
     const items=plan.items.map(item=>{
       const known=item.stock!==null&&item.stock!==undefined&&String(item.stock).trim()!==''&&Number.isFinite(Number(item.stock));
       const valid=Number.isFinite(Number(item.needed))&&Number(item.needed)>0;
@@ -18873,26 +18876,36 @@ function orderWorkDecision(o,formal=false){
       detail:plan.transfer?'下一步：核對來源後轉入蝦皮庫存。':plan.production?'下一步：核對組立單的直接子件。':'下一步：核對訂購料號後領料。'};
   }catch(e){return {label:'領料資料待確認',blocked:true,detail:e.message||'請同步後重新檢查。',items:[],unknown:true};}
 }
-function pendingOrderMaterialChecks(rows){
-  const pending=rows.filter(order=>order.status==='待領料'&&!isShopeeProductionOrder(order));
+let orderReadinessSnapshot=null,orderReadinessRequest=null;
+function loadOrderReadiness(){
+  if(!TOKEN||orderReadinessRequest)return orderReadinessRequest||Promise.resolve();
+  const request=fetch(PROXY+'/api/orders/readiness',{
+    headers:erpWorkerHeaders(),cache:'no-store',signal:AbortSignal.timeout(18000),
+  }).then(async response=>{
+    const data=await response.json();
+    if(!response.ok||data.source!=='notion+supabase'||!Array.isArray(data.rows)||!data.readAt)throw Error('來源資料未確認');
+    if(orderReadinessRequest===request){
+      orderReadinessSnapshot={rows:new Map(data.rows.map(row=>[canonicalPageId(row.id),row])),readAt:data.readAt,at:Date.now()};
+    }
+  }).catch(()=>{
+    if(orderReadinessRequest===request)orderReadinessSnapshot=null;
+  }).finally(()=>{
+    if(orderReadinessRequest===request)orderReadinessRequest=null;
+  });
+  orderReadinessRequest=request;
+  return request;
+}
+function pendingOrderMaterialChecks(rows,snapshot=orderReadinessSnapshot){
+  const pending=rows.filter(order=>['待領料','待排程'].includes(order.status)&&!isShopeeProductionOrder(order));
   const checks=new Map();
-  if(!pending.length)return {checks,short:0,unknown:0,ready:isFresh('core')};
-  const ready=isFresh('core')&&isFresh('picks')&&window._pickingDataSource==='supabase';
-  const pickingByOrder=new Map();
-  if(ready)for(const pick of picks){
-    if(ORDER_PICKING_INACTIVE_STATUSES.has(String(pick.status||'').trim()))continue;
-    const id=canonicalPageId(pick.orderId);
-    if(!id)continue;
-    if(!pickingByOrder.has(id))pickingByOrder.set(id,[]);
-    pickingByOrder.get(id).push(pick);
-  }
+  const ready=!!snapshot&&Date.now()-snapshot.at<120000;
   let short=0,unknown=0;
   for(const order of pending){
-    const active=pickingByOrder.get(canonicalPageId(order.id))||[];
-    const issued=active.some(pick=>isPickingPicked(pick)||pick.status==='待回料確認'||pick.items?.some(item=>item.pickedQty>0));
-    const decision=!ready?{label:'正式領料或庫存待更新',unknown:true,items:[]}:
-      issued||active.length>1?{label:'既有領料待核對',unknown:true,items:[]}:orderWorkDecision(order,true);
-    if(decision.shortages?.length)short++;
+    const formal=ready?snapshot.rows.get(canonicalPageId(order.id)):null;
+    const decision=formal&&formal.erpStatus===order.status
+      ? {label:formal.reason,unknown:['review','issued_pending_sync'].includes(formal.state),shortages:formal.lines}
+      : {label:'正式領料狀態待更新',unknown:true,shortages:[]};
+    if(decision.shortages.length)short++;
     if(decision.unknown)unknown++;
     checks.set(order.id,decision);
   }
@@ -19060,7 +19073,7 @@ function _renderOrdersList(tabs, soonOrders=[]){
     <td class="hide-m" style="font-family:monospace">${formatOptionalMoney(o.unitPrice)}</td>
     <td data-label="交期" style="font-family:monospace;font-size:0.6875rem">${o.deadline||'—'}</td>
     <td class="hide-m" style="font-family:monospace;font-size:0.6875rem;color:${o.shipDate?'var(--green2)':'var(--text3)'}">${o.shipDate||'—'}</td>
-    <td data-label="狀態與作業摘要">${pill(o.status)}${renderPendingOrderShortage(shortage.checks.get(o.id))}${renderOrderWorkHint(o)}</td>
+    <td data-label="狀態與作業摘要">${pill(o.status)}${renderPendingOrderShortage(shortage.checks.get(o.id))}${o.status==='待領料'&&shortage.checks.has(o.id)?'':renderOrderWorkHint(o)}</td>
     ${canOperate?`<td data-label="操作"><div class="order-row-actions">
       ${orderNeedsPicking(o)&&(isShopeeProductionOrder(o)?canTransferShopeeStockRole():(ROLE==='warehouse'||ROLE==='purchase'||isAdminRole()))?`<button class="btn btn-green btn-sm" onclick="openPickPreview('${o.id}')">${isShopeeProductionOrder(o)?'轉入蝦皮庫存':'🗂 領料'}</button>`:''}${o.status==='待出貨'&&canCompleteShipmentRole()?`<button class="btn btn-green btn-sm" onclick="openShipOrderModal('${o.id}')">🚚 出貨</button>`:''}<button class="btn btn-ghost btn-sm" data-status="${escapeHtml(o.status||'')}" onclick="openStatusModal('${o.id}',this.dataset.status)">狀態</button>${isShopeeProductionOrder(o)&&o.status==='生產中'&&canCompleteShopeeProductionRole()?`<button class="btn btn-green btn-sm" onclick="completeShopeeOrder('${o.id}','${o.no}','${o.matCode||o.product||''}',${o.qty||1})" title="完成並入庫">✅ 完成</button>`:''}
       <details class="order-secondary-actions"><summary>編輯／刪除</summary><div><button class="btn btn-ghost btn-sm" onclick="openEditOrder('${o.id}')">編輯訂單</button><button class="btn btn-red btn-sm" data-order-no="${escapeHtml(o.no||'')}" onclick="deleteOrder('${o.id}',this.dataset.orderNo)">刪除訂單</button></div></details>
@@ -30389,7 +30402,19 @@ window.onload=async ()=>{
 };
 
 document.addEventListener('visibilitychange',refreshVisibleProduction);
+document.addEventListener('visibilitychange',()=>{
+  if(!document.hidden&&(CURRENT_TAB==='orders'||CURRENT_TAB==='schedule'&&progressCenterView==='orders')){
+    const tab=CURRENT_TAB;
+    loadOrderReadiness().then(()=>renderLoadedTab(tab));
+  }
+});
 setInterval(refreshVisibleProduction,60000);
+setInterval(()=>{
+  if(!document.hidden&&(CURRENT_TAB==='orders'||CURRENT_TAB==='schedule'&&progressCenterView==='orders')){
+    const tab=CURRENT_TAB;
+    loadOrderReadiness().then(()=>renderLoadedTab(tab));
+  }
+},60000);
 setInterval(()=>{
   const panel=staffOutingsPanels[CURRENT_TAB];
   if(panel?.isConnected&&!document.hidden)panel.refresh();

@@ -23,7 +23,8 @@ if(hosted){
   get('task-roles').hidden=true;
   get('return-erp').hidden=false;
 }else role=taskMode?(Object.hasOwn(taskRoles,requestedRole)?requestedRole:'warehouse'):requestedRole==='vic'?'vic':'manager';
-get('shortage-erp').hidden=!(hosted&&['manager','vic','purchase'].includes(role));
+const formalReadinessAllowed=hosted&&['manager','vic','purchase'].includes(role);
+get('formal-readiness').hidden=!formalReadinessAllowed;
 if(taskMode){
   get('sign-in-link').href=Object.hasOwn(taskRoles,requestedRole)?'/?manager-tasks=1&department='+requestedRole:'/?manager-tasks=1';
   get('title').textContent='ERP 異常待辦';
@@ -94,8 +95,37 @@ async function request(path,body){
 function editingAllowed(){return ['manager','vic'].includes(role)&&current?.day===current?.dates[0]&&!pending;}
 const openCases=()=>current.cases.filter(item=>item.status!=='已結案');
 const timestamp=value=>reading(new Date(value));
+let formalReadinessBusy=false;
+async function loadFormalReadiness(){
+  if(!formalReadinessAllowed||formalReadinessBusy||!token||get('main').hidden)return;
+  formalReadinessBusy=true;
+  const status=get('formal-readiness-status'),items=get('formal-readiness-items');
+  try{
+    const response=await fetch(worker+'/api/orders/readiness',{
+      headers:{Authorization:'Bearer '+token,'X-ERP-Role':role},cache:'no-store',signal:AbortSignal.timeout(18000),
+    });
+    const report=await response.json();
+    if(!response.ok||report.source!=='notion+supabase'||!Array.isArray(report.rows)||!report.readAt)throw Error('讀取失敗');
+    const pending=report.rows.filter(row=>row.erpStatus==='待領料').length;
+    const shortage=report.rows.filter(row=>row.state==='shortage');
+    const scheduled=report.rows.filter(row=>row.state==='scheduled').length;
+    const review=report.rows.filter(row=>['review','issued_pending_sync'].includes(row.state)).length;
+    status.textContent='待領料 '+pending+' 筆 · 缺料 '+shortage.length+' 筆 · 已領料待排程 '+scheduled+' 筆'+(review?' · 待核對 '+review+' 筆':'')+
+      ' · 更新 '+timestamp(report.readAt)+'（台灣）'+(shortage.length>5?' · 下方顯示前 5 筆':'');
+    items.replaceChildren(...shortage.slice(0,5).map(row=>{
+      const line=node('div','','detail');
+      add(line,'strong',row.number||'原單未編號');
+      add(line,'p',row.lines.map(item=>item.code+' 缺 '+item.missing).join('、'),'detail');
+      return line;
+    }));
+  }catch{
+    status.textContent='正式資料暫時無法核對，請按重新讀取。';
+    items.replaceChildren();
+  }finally{formalReadinessBusy=false;}
+}
 
 async function load(day=current?.day){
+  loadFormalReadiness();
   if(isLoading)return;
   isLoading=true;get('refresh').disabled=true;
   say('正在讀取試行資料…');
@@ -477,8 +507,12 @@ get('today').addEventListener('click',()=>{if(current)load(current.dates[0]);});
 get('tomorrow').addEventListener('click',()=>{if(current)load(current.dates[1]);});
 get('clear-filter').addEventListener('click',()=>{filter='all';render();get('metrics').firstElementChild.focus();});
 setInterval(()=>{
+  if(document.visibilityState==='visible')loadFormalReadiness();
   if(!get('main').hidden&&document.visibilityState==='visible'&&!dialog.open&&!sending&&!pending&&!get('main').contains(document.activeElement))load();
 },60000);
+document.addEventListener('visibilitychange',()=>{
+  if(document.visibilityState==='visible')loadFormalReadiness();
+});
 if(hosted){
   window.addEventListener('storage',event=>{
     if(event.storageArea===localStorage&&['lt','lr',null].includes(event.key))location.reload();

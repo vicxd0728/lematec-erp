@@ -9,7 +9,7 @@ test('order status counts share search type date hide and deadline population wi
  {no:'A4',orderType:'domestic',created:'2026-11-17',status:'已完成'}];
  const filters={q:'A',type:'domestic',date:'7',hide:true,deadline:'overdue',status:'待排程'};
  const c=vm.createContext({orders:rows,ROLE:'warehouse',SORT:{},dashboardCanCreateOrder:()=>false,isViewOnly:()=>true,getOrderFilters:()=>filters,getOrderSearchDraft:()=>'',
- applyDateFilterValue:(_v,x)=>x.filter(o=>o.created>='2026-11-10'),searchIncludesAll:(s,q)=>s.includes(q),orderSearchBlob:o=>o.no,todayStr:()=> '2026-11-17',escapeHtml:esc,isFresh:()=>true});
+ applyDateFilterValue:(_v,x)=>x.filter(o=>o.created>='2026-11-10'),searchIncludesAll:(s,q)=>s.includes(q),orderSearchBlob:o=>o.no,todayStr:()=> '2026-11-17',escapeHtml:esc,isFresh:()=>true,orderReadinessSnapshot:null});
  const prefix=source('function _renderOrdersList(','  const orderBrief=');
  vm.runInContext(source('function isShopeeProductionOrder(','function floorWorkOrderLink('),c);
  vm.runInContext(source('function pendingOrderMaterialChecks(','function renderOrderWorkHint('),c);
@@ -37,26 +37,29 @@ test('data errors and untrusted labels remain visible and escaped',()=>{
 });
 test('shortage counts are per waiting order and exclude unresolved inventory or picking',()=>{
  const c=setup({
-   window:{_pickingDataSource:'supabase'},picks:[{orderId:'issued',status:'已領料',items:[{pickedQty:3}]}],
-   ORDER_PICKING_INACTIVE_STATUSES:new Set(['已沖銷']),canonicalPageId:id=>id,isPickingPicked:p=>p.status==='已領料',
-   isShopeeProductionOrder:o=>o.orderType==='蝦皮',
-   resolveOrderPickPlan:o=>({items:[{code:'Y-1',stock:2,needed:5,source:o.id==='fallback'?'notion':'supabase'},
-     {code:'Y-2',stock:0,needed:2,source:o.id==='fallback'?'notion':'supabase'}]}),
+   canonicalPageId:id=>id,isShopeeProductionOrder:o=>o.orderType==='蝦皮',
  });
- const orders=['short','fallback','issued','scheduled','transfer'].map(id=>({id,
+ const orders=['short','review','issued','scheduled','transfer'].map(id=>({id,
    status:id==='scheduled'?'待排程':'待領料',orderType:id==='transfer'?'蝦皮':'國內'}));
- const result=c.pendingOrderMaterialChecks(orders);
+ const snapshot={at:Date.now(),rows:new Map([
+   ['short',{erpStatus:'待領料',state:'shortage',lines:[{code:'Y-1',needed:5,stock:2,missing:3},{code:'Y-2',needed:2,stock:0,missing:2}]}],
+   ['review',{erpStatus:'待領料',state:'review',reason:'料況待核對',lines:[]}],
+   ['issued',{erpStatus:'待領料',state:'issued_pending_sync',reason:'已領料，原單待同步',lines:[]}],
+   ['scheduled',{erpStatus:'待排程',state:'scheduled',lines:[]}],
+ ])};
+ const result=c.pendingOrderMaterialChecks(orders,snapshot);
  assert.equal(result.ready,true);
  assert.equal(result.short,1);
  assert.equal(result.unknown,2);
  assert.equal(result.checks.get('short').shortages.length,2);
- assert.equal(result.checks.get('issued').label,'既有領料待核對');
+ assert.equal(result.checks.get('issued').label,'已領料，原單待同步');
  assert.match(c.renderPendingOrderShortage(result.checks.get('short')),/Y-1 · 缺 3/);
- assert.equal(result.checks.has('scheduled'),false);
+ assert.equal(result.checks.get('scheduled').unknown,false);
  assert.equal(result.checks.has('transfer'),false);
- c.window._pickingDataSource='notion-fallback';
- assert.equal(c.pendingOrderMaterialChecks(orders).ready,false);
- assert.equal(c.pendingOrderMaterialChecks(orders).short,0);
+ assert.equal(c.pendingOrderMaterialChecks(orders,null).ready,false);
+ assert.equal(c.pendingOrderMaterialChecks(orders,null).short,0);
+ snapshot.rows.get('short').erpStatus='待排程';
+ assert.equal(c.pendingOrderMaterialChecks(orders,snapshot).short,0);
 });
 test('mode wording follows resolved plan and does not reinterpret order types',()=>{
  for(const [plan,word] of [[{transfer:true},'轉入蝦皮'],[{production:true},'直接子件'],[{},'訂購料號']]){

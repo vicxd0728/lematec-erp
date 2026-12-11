@@ -310,6 +310,8 @@
     }
     sort.value=boardSort;
     const count=element('p');count.setAttribute('role','status');
+    const materialNotice=element('p');
+    materialNotice.setAttribute('role','status');
     const controls=floor?element('div','','ws-filters'):stack(),list=element('div','',floor?'ws-list':'erp-floor-list');
     const stageBar=floor?null:element('div','','erp-floor-stages');
     const embeddedTabs=floor?null:stack();
@@ -374,8 +376,8 @@
       scope=element('p','','ws-muted');
       const results=element('div','','ws-count');
       results.append(count,scope);
-      main.append(toolbar,results,list);
-    }else main.append(count,list);
+      main.append(toolbar,results,materialNotice,list);
+    }else main.append(count,materialNotice,list);
     function draw(){
       filter=pick.value;query=search.value;boardSort=sort.value;boardKind=kind.value;
       const terms=query.trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -400,6 +402,11 @@
       }
       const matches=source.filter(order=>(boardKind==='all'||boardKind===(order.kind||'assembly'))&&
         terms.every(term=>[order.number,order.sku].some(value=>String(value||'').toLowerCase().includes(term))));
+      const materialRows=board.filter(order=>order.erpStatus==='待領料'||order.erpStatus==='待排程');
+      const waiting=materialRows.filter(order=>order.erpStatus==='待領料').length;
+      materialNotice.textContent=materialRows.some(order=>!order.materialCheck)
+        ? '正式料況待更新。'
+        : 'ERP 待領料 '+waiting+' 筆 · 缺料 '+materialRows.filter(order=>order.materialCheck.state==='shortage').length+' 筆';
       const reporting=order=>order.reporting?.slots?.[selectedPeriod?.value]||order.reporting||{};
       const reportMatches={
         all:()=>true,
@@ -495,6 +502,8 @@
         if(today)card.append(element('p',cumulative+' · 作業 '+time(today.activeMs),'erp-floor-card-meta'));
         else if(order.daily?.target||order.daily?.quantity||order.daily?.activeMs>0)card.append(element('p',dailyText(order.daily),'erp-floor-card-meta'));
         if(order.linkedAssembly)card.append(element('p','組立單 '+order.linkedAssembly.number,'erp-floor-card-meta'));
+        if(order.materialCheck?.state==='shortage')card.append(element('p','缺料 '+order.materialCheck.lines.map(item=>item.code+' 缺 '+item.missing).join('、'),'info-warn'));
+        else if(['review','issued_pending_sync'].includes(order.materialCheck?.state))card.append(element('p',order.materialCheck.reason,'info-warn'));
         if(progress?.timeReview)card.append(element('p',`超時待確認 ${progress.timeReview} 批`,'info-warn'));
         if(assembly&&order.issueState){
           const remaining=order.planned-(progress?.allocated??0);
@@ -534,6 +543,8 @@
       element('p',(orderKinds[order.kind]||'組立單')+' · '+(order.sku||'料件待核對'),'ws-muted'));
     const state=element('div');
     state.append(badge('ERP '+order.erpStatus,order.erpStatus==='生產中'?'active':''));
+    if(order.materialCheck?.state==='shortage')state.append(element('p','缺料 '+order.materialCheck.lines.map(item=>item.code+' 缺 '+item.missing).join('、'),'ws-muted'));
+    else if(['review','issued_pending_sync'].includes(order.materialCheck?.state))state.append(element('p',order.materialCheck.reason,'ws-muted'));
     if(progress?.timeReview)state.append(badge('超時待確認 '+progress.timeReview+' 批','active'));
     if(assembly){
       const label=progress?.handedOff>0&&progress.handedOff===order.planned?'已登記交接':

@@ -6,6 +6,30 @@ const {readFileSync}=require('node:fs');
 const path=require('node:path');
 const vm=require('node:vm');
 
+test('formal material readiness shares stock, exact source order and pending-issue rules',async()=>{
+  const {buildOrderReadiness}=await import('../erp-order-readiness.mjs');
+  const row=(id,productId,kind='domestic',erpStatus='待領料',planned=5)=>({id,productId,kind,erpStatus,planned});
+  const output=buildOrderReadiness([
+    row('order1','page1'),row('order2','page1','domestic','待排程'),
+    row('order3','parent','assembly','待領料',100),row('order4','s-parent'),
+    row('order5','page1'),row('order6','page1','domestic','待排程'),
+  ],{
+    materials:[{id:'m1',notion_page_id:'page1',sku:'A-1'},
+      {id:'m2',notion_page_id:'parent',sku:'A-2'},{id:'m3',notion_page_id:'s-parent',sku:'S-1'}],
+    balances:[{material_id:'m1',quantity:2},{material_id:'m3',quantity:4}],
+    headers:[{id:'b1',parent_material_id:'m2'}],
+    components:[{bom_header_id:'b1',component_material_id:'m1',quantity:0.023}],
+    picks:[{id:'pick5',source_order_notion_page_id:'order5',status:'已領料',production_quantity:5},
+      {id:'pick6',source_order_notion_page_id:'order6',status:'已領料',production_quantity:5}],
+    pickItems:[{pick_list_id:'pick5',required_quantity:5,picked_quantity:5},
+      {pick_list_id:'pick6',required_quantity:5,picked_quantity:5}],
+  });
+  assert.deepEqual(output.map(row=>row.state),['shortage','review','shortage','shortage','issued_pending_sync','scheduled']);
+  assert.deepEqual(output[0].lines,[{code:'A-1',needed:5,stock:2,missing:3}]);
+  assert.deepEqual(output[2].lines,[{code:'A-1',needed:2.3,stock:2,missing:0.3}]);
+  assert.deepEqual(output[3].lines,[{code:'S-1',needed:5,stock:4,missing:1}]);
+});
+
 async function fixture(){
   const {workstationStorage}=await import('../erp-workstation-core.mjs');
   const db=new DatabaseSync(':memory:');

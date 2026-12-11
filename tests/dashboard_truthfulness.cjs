@@ -79,18 +79,18 @@ test('C-end shipping todo clears stale search logistics and date without clearin
  vm.runInContext(html.slice(start,helperEnd),ctx);ctx.dashboardOpenTodo('corders');assert.equal(ctx.window._CO_STATUS,'出貨中');assert.equal(ctx.window._CO_SHIP,'');assert.equal(ctx.window._CO_Q_DRAFT,'');assert.equal(ctx.window._CO_DAYS,'0');assert.equal(ctx.window._corderPage,1);assert.deepEqual([...ctx.window._corderSelected],['keep']);
 });
 
-test('role todo list limits work to accessible modules and counts each wait-schedule order once', () => {
+test('role todo list limits work to accessible modules and counts formal waiting-material orders', () => {
   const tabs = ['dashboard', 'orders', 'picking', 'inventory', 'qc', 'corders'];
   const ctx = makeContext('warehouse', tabs, ['core', 'picks']);
-  ctx.orders = [{ status: '待出貨' }, { status: '待排程', orderType: 'shopee' }, { status: '待排程' }];
+  ctx.orders = [{ status: '待出貨' }, { status: '待排程', orderType: 'shopee' }, { status: '待排程' }, {status:'待領料',orderType:'國內'}];
   ctx.picks = [{ stage: 'shortage' }];
   ctx.mats = [{ stock: 0, safe: 2 }];
   vm.runInContext(html.slice(html.indexOf('function orderNeedsPicking('),html.indexOf('function floorWorkOrderLink(')),ctx);
   vm.runInContext(html.slice(start, helperEnd), ctx);
   const todos = ctx.dashboardTodoItems();
   assert.equal(todos.find(item => item.key === 'ship').count, 1);
-  assert.equal(todos.some(item => item.key === 'shopee'), false, 'warehouse sees one combined wait-schedule task');
-  assert.equal(todos.find(item => item.key === 'production').count, 2);
+  assert.equal(todos.some(item => item.key === 'shopee'), false, 'warehouse retains its role-scoped actions');
+  assert.equal(todos.find(item => item.key === 'production').count, 1);
   assert.equal(todos.find(item => item.key === 'shortage').count, 1);
   assert.equal(todos.find(item => item.key === 'stock').count, 1);
   assert.ok(!todos.some(item => item.key === 'orderQc'), 'warehouse does not receive QC-only tasks');

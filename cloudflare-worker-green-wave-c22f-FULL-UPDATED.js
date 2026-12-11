@@ -1,6 +1,7 @@
 import {workstationStorage,workstationRoles,orderProgressRoles,workstationId,floorActions,orderWorkActions,runWorkstationClocks} from './erp-workstation-core.mjs';
 import {outingWriters, outingReaders, outingEmployeeNames, outingDayBounds, outingMonthBounds, staffOutingsStorage} from './erp-staff-outings.mjs';
 import {createManagerPilot,managerPilotStaffRoles} from './erp-manager-pilot.mjs';
+import {buildOrderReadiness} from './erp-order-readiness.mjs';
 
 export default {
   async scheduled(_controller,env){
@@ -14,6 +15,7 @@ export default {
     };
     const url = new URL(request.url);
     if(url.pathname.startsWith('/api/manager-pilot/'))return erpManagerPilot(request,env,cors,url);
+    if(url.pathname==='/api/orders/readiness'&&request.method==='GET')return erpOrderReadiness(request,env,cors);
     if (request.method === 'OPTIONS') return new Response(null, { headers: cors });
 
     const roleDenied = await enforceErpRouteRole(request, env, cors, url.pathname, request.method);
@@ -833,6 +835,43 @@ async function workstationIssuedOrders(env,organizationId,orders){
   return ready;
 }
 
+async function readOrderReadiness(env, context, orders) {
+  const scope='&organization_id=eq.'+encodeURIComponent(context.organization.id);
+  const eligible=orders.filter(order=>['待領料','待排程'].includes(order.erpStatus));
+  if(!eligible.length)return [];
+  const [materials,balances,headers,components,picks]=await Promise.all([
+    supabaseAll(env,'/rest/v1/materials?archived_at=is.null&select=id,sku,notion_page_id&order=id'+scope),
+    supabaseAll(env,'/rest/v1/inventory_balances?warehouse_id=eq.'+encodeURIComponent(context.warehouse.id)+'&select=material_id,quantity&order=material_id'+scope),
+    supabaseAll(env,'/rest/v1/bom_headers?archived_at=is.null&select=id,parent_material_id&order=id'+scope),
+    supabaseAll(env,'/rest/v1/bom_items?select=id,bom_header_id,component_material_id,quantity&order=id'+scope),
+    Promise.all(chunkRows(eligible,50).map(batch=>supabaseAll(env,'/rest/v1/pick_lists?archived_at=is.null&source_order_notion_page_id=in.('+
+      batch.map(order=>order.id).join(',')+')&select=id,source_order_notion_page_id,status,production_quantity&order=id'+scope))).then(parts=>parts.flat()),
+  ]);
+  const activePicks=picks.filter(workstationActivePick);
+  const pickItems=(await Promise.all(chunkRows(activePicks,50).map(batch=>supabaseAll(env,
+    '/rest/v1/pick_items?pick_list_id=in.('+batch.map(pick=>pick.id).join(',')+
+    ')&select=id,pick_list_id,required_quantity,picked_quantity&order=id'+scope)))).flat();
+  return buildOrderReadiness(eligible,{materials,balances,headers,components,picks,pickItems});
+}
+
+async function erpOrderReadiness(request,env,cors) {
+  const reply=(data,status=200)=>Response.json(data,{status,headers:{...cors,'Cache-Control':'no-store'}});
+  if(!(await erpClientAuthorized(request)))return unauthorizedErpClient(cors);
+  const role=cleanText(request.headers.get('X-ERP-Role')).toLowerCase();
+  if(!['vic','manager','purchase','warehouse','production','sales','qc','viewer','ai'].includes(role)) {
+    return reply({error:'目前角色無法查看正式領料進度。'},403);
+  }
+  try{
+    const [orders,context]=await Promise.all([
+      workstationOrderPages(erpBearerToken(request),['待領料','待排程']),getSupabaseInventoryContext(env),
+    ]);
+    const rows=await readOrderReadiness(env,context,orders);
+    return reply({ok:true,source:'notion+supabase',readAt:new Date().toISOString(),rows});
+  }catch{
+    return reply({error:'正式訂單或領料資料暫時無法核對。'},503);
+  }
+}
+
 async function workstationLinkedOrders(token,id){
   const ids=[id,id.replaceAll('-','')];
   const output=new Map();
@@ -1029,15 +1068,21 @@ async function erpWorkstation(request,env,cors,url) {
     }
     if(list){
       const orders=await workstationOrderPages(notionToken);
-      const {data,status}=await store({kind:'list',erpPlanning,includeOrderWork:independent,
-        ids:orders.filter(order=>independent||erpPlanning||order.kind==='assembly').map(order=>order.id)});
+      const showReadiness=!operatorCode&&(erpPlanning||independent);
+      const [{data,status},readiness]=await Promise.all([
+        store({kind:'list',erpPlanning,includeOrderWork:independent,
+          ids:orders.filter(order=>independent||erpPlanning||order.kind==='assembly').map(order=>order.id)}),
+        showReadiness?readOrderReadiness(env,context,orders).catch(()=>null):null,
+      ]);
       if(status!==200)return reply(data,status);
       const planned=orders.filter(order=>(independent||erpPlanning)&&workstationFloorStatus(order.erpStatus));
       let issued;
       try{issued=await workstationIssuedOrders(env,organization.id,planned);}
       catch{issued=null;}
+      const readinessById=new Map((readiness||[]).map(order=>[order.id,order]));
       return reply({source:'notion',readAt:new Date().toISOString(),reportPeriod:data.period,orders:orders.map(order=>({...order,
         progress:erpPlanning||independent||order.kind==='assembly'?data.totals[order.id]||null:null,reporting:data.reporting?.[order.id]||null,
+        ...(showReadiness?{materialCheck:readinessById.get(order.id)||null}:{}),
         ...(erpPlanning?{daily:data.daily?.[order.id],linkedAssembly:data.links?.[order.id]}:{}),
         ...(independent?{orderWork:data.orderWork?.[order.id]||null,
         }:{}),

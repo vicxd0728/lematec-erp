@@ -81,6 +81,18 @@ def main():
                 any(not isinstance(report.get(key), list) for key in ("days", "employees"))):
             raise RuntimeError("Production staff outings did not return the monthly report")
         print("Staff outing calendar and monthly totals read: PASS", flush=True)
+        readiness_url = "https://green-wave-c22f.vic-e93.workers.dev/api/orders/readiness"
+        for role in ("manager", "purchase", "production"):
+            with urlopen(Request(readiness_url, headers={**board_headers, "X-ERP-Role": role}), timeout=45) as response:
+                readiness = json.load(response)
+            if (readiness.get("source") != "notion+supabase" or not readiness.get("readAt") or
+                    not isinstance(readiness.get("rows"), list) or any(
+                        row.get("erpStatus") not in ("待領料", "待排程") or
+                        row.get("state") not in ("pending", "shortage", "review", "issued_pending_sync", "scheduled") or
+                        not isinstance(row.get("lines"), list)
+                        for row in readiness["rows"])):
+                raise RuntimeError("Shared formal readiness is unavailable")
+            print(f"Formal material readiness role {role}: {len(readiness['rows'])} rows, read-only PASS", flush=True)
         try:
             urlopen(Request(outings_url, headers={"User-Agent": user_agent}), timeout=30).close()
         except HTTPError as error:

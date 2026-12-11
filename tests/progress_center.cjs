@@ -14,6 +14,9 @@ function setup(orders = []) {
   const ctx = vm.createContext({
     orders,
     canonicalPageId: value=>String(value||'').replaceAll('-',''),
+    orderReadinessSnapshot:null,
+    loadOrderReadiness:async()=>{},
+    renderLoadedTab:()=>{},
     window: { _coreLoaded: true },
     Date,
     CURRENT_TAB: 'schedule',

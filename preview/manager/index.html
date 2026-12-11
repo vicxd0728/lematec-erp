@@ -37,11 +37,17 @@
           <button type="button" id="tomorrow">明天</button>
         </nav>
         <button type="button" class="button" id="refresh">重新讀取</button>
-        <a class="button" href="/?shortage=1" id="shortage-erp" hidden>查看 ERP 缺料訂單</a>
       </div>
     </div>
     <p id="feedback" class="feedback" role="status">正在讀取試行資料…</p>
     <p id="last-receipt" class="feedback" role="status" hidden></p>
+    <section class="panel" id="formal-readiness" aria-labelledby="formal-readiness-title" hidden>
+      <header class="panel-head">
+        <div><h2 id="formal-readiness-title">ERP 正式待領料與缺料</h2><p id="formal-readiness-status" role="status">正在讀取正式資料…</p></div>
+        <a class="button" href="/?shortage=1" id="shortage-erp">查看 ERP 缺料訂單</a>
+      </header>
+      <div class="rows" id="formal-readiness-items"></div>
+    </section>
     <section aria-label="今日摘要" class="metrics" id="metrics"></section>
     <section class="panel task-work" id="task-work" aria-labelledby="task-title" hidden>
       <header class="panel-head"><div><h2 id="task-title">部門收到的交辦</h2><p id="task-count"></p></div>
