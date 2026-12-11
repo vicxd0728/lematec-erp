@@ -66,7 +66,10 @@ test('supply view waits for official data and shows recorded jobs without invent
   let rendered = ctx.renderProgressCenter();
   assert.match(rendered, /供應鏈資料尚未載入/);
   assert.match(rendered, /廠長主責追蹤 · 採購協助確認供應商進度/);
-  assert.match(rendered, /異常待辦（試行）/);
+  assert.match(rendered, /異常待辦/);
+  vm.runInContext("progressCenterView='managerWork'", ctx);
+  assert.match(ctx.renderProgressCenter(), /src="\/manager\/\?view=tasks&amp;embed=1"/);
+  vm.runInContext("progressCenterView='supply'", ctx);
   for (const work of ['電鍍', '噴砂', '攻牙', '清洗', '塑膠射出', '金屬射出', '沖壓', '電子廠', '外包組裝']) {
     assert.match(ctx.supplyStepOptions(), new RegExp(work));
   }

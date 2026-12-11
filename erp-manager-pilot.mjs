@@ -5,12 +5,14 @@ const teamRoles={生管:'production',組立:'production',物料倉:'warehouse',�
 const assignedTo=(item,role)=>item.type==='case'&&(role==='vic'||teamRoles[item.owner]===role);
 const staffActions=['task-accept','task-reply'];
 
-export function createManagerPilot(storage) {
+export function createManagerPilot(storage,{formal=false}={}) {
   const {sql}=storage;
   const select=(query,...values)=>[...sql.exec(query,...values)];
   const run=(query,...values)=>sql.exec(query,...values);
-  run('CREATE TABLE IF NOT EXISTS pilot_manager_records (id TEXT PRIMARY KEY, day TEXT NOT NULL, body TEXT NOT NULL)');
-  run('CREATE TABLE IF NOT EXISTS pilot_manager_receipts (id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, body TEXT NOT NULL)');
+  const recordsTable=formal?'manager_records':'pilot_manager_records';
+  const receiptsTable=formal?'manager_receipts':'pilot_manager_receipts';
+  run(`CREATE TABLE IF NOT EXISTS ${recordsTable} (id TEXT PRIMARY KEY, day TEXT NOT NULL, body TEXT NOT NULL)`);
+  run(`CREATE TABLE IF NOT EXISTS ${receiptsTable} (id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, body TEXT NOT NULL)`);
 
   const dayOf = date => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei' }).format(date);
   const localDay = () => dayOf(new Date());
@@ -116,14 +118,16 @@ export function createManagerPilot(storage) {
   }
 
   function receiptRecord(id){
-    const saved = select('SELECT body FROM pilot_manager_records WHERE id=?',id)[0];
+    const saved = select(`SELECT body FROM ${recordsTable} WHERE id=?`,id)[0];
     return saved ? JSON.parse(saved.body) : null;
   }
-  const recordsFor = day => select('SELECT body FROM pilot_manager_records WHERE day=? ORDER BY id',day)
+  const recentHandovers = day => select(`SELECT body FROM ${recordsTable} WHERE id LIKE 'handover:%' AND day<? ORDER BY id DESC LIMIT 14`,day)
     .map(row=>JSON.parse(row.body));
-  const casesFor = day => select('SELECT body FROM pilot_manager_records WHERE day<=? ORDER BY id',day)
+  const recordsFor = day => select(`SELECT body FROM ${recordsTable} WHERE day=? ORDER BY id`,day)
+    .map(row=>JSON.parse(row.body));
+  const casesFor = day => select(`SELECT body FROM ${recordsTable} WHERE day<=? ORDER BY id`,day)
     .map(row=>JSON.parse(row.body))
-    .filter(row=>row.type==='case'&&(row.day===day||row.status!=='已結案'));
+    .filter(row=>row.type==='case'&&(row.day===day||row.status!=='已結案'||(formal&&dayOf(new Date(row.updatedAt))===day)));
   const orderForCase=item=>originalOrders.get(item.orderId)||createFixture(item.day).find(order=>order.id===item.orderId);
 
   async function readOrder(order) {
@@ -169,20 +173,21 @@ export function createManagerPilot(storage) {
     return cleaned;
   }
 
-  function save(role,command){
+  function save(role,command,source){
+    const currentDay=formal?localDay():today;
     const {action,requestId,day,expectedVersion}=command??{};
     const staff=staffActions.includes(action);
     if(staff?!managerPilotStaffRoles.includes(role):!['manager','vic'].includes(role))problem(403,'目前角色無法執行這項操作。');
-    if(!uuid.test(requestId||'')||!validDay(day)||day>today||!Number.isSafeInteger(expectedVersion)||expectedVersion<0||
+    if(!uuid.test(requestId||'')||!validDay(day)||day>currentDay||!Number.isSafeInteger(expectedVersion)||expectedVersion<0||
       !['case-create','case-update','handover-save',...staffActions].includes(action)||
       ((staff||action==='case-update')&&!uuid.test(command.id||''))){
       problem(422,'請核對操作、日期和紀錄版本。');
     }
     const fingerprint=JSON.stringify({role,command});
     return storage.transactionSync(()=>{
-      const prior=select('SELECT fingerprint,body FROM pilot_manager_receipts WHERE id=?',requestId)[0];
+      const prior=select(`SELECT fingerprint,body FROM ${receiptsTable} WHERE id=?`,requestId)[0];
       if(prior){
-        if(prior.fingerprint!==fingerprint&&(role!=='manager'||prior.fingerprint!==JSON.stringify(command))){
+        if(prior.fingerprint!==fingerprint&&(formal||role!=='manager'||prior.fingerprint!==JSON.stringify(command))){
           problem(409,'同一送出編號已有不同內容，請重新讀取。');
         }
         return {...JSON.parse(prior.body),duplicate:true};
@@ -191,38 +196,39 @@ export function createManagerPilot(storage) {
       const id=action==='handover-save'?'handover:'+day:action==='case-create'?requestId:command.id;
       const previous=receiptRecord(id);
       if(staff&&(!previous||previous.day!==day||!assignedTo(previous,role)))problem(404,'找不到分配給此部門的異常。');
-      if(['case-create','handover-save'].includes(action)&&day!==today)problem(409,'日期已更新，請重新讀取今日工作。');
+      if(['case-create','handover-save'].includes(action)&&day!==currentDay)problem(409,'日期已更新，請重新讀取今日工作。');
       if((previous?.version??0)!==expectedVersion)problem(409,'這筆紀錄已更新，請重新讀取後再處理。');
-      const next=staff?saveReply(command,previous,stamp,role):action==='handover-save'?saveHandover(day,command):saveCase(day,command,previous,stamp,role);
-      const record={id,day,...next,version:expectedVersion+1,actor:role==='vic'?'Vic':staff?previous.owner:'試行廠長',
+      const next=staff?saveReply(command,previous,stamp,role):action==='handover-save'?saveHandover(day,command,source):saveCase(day,command,previous,stamp,role,source);
+      const record={id,day,...next,version:expectedVersion+1,actor:role==='vic'?'Vic':staff?previous.owner:formal?'廠長':'試行廠長',
         updatedAt:stamp,createdAt:previous?.createdAt??stamp};
-      run('INSERT INTO pilot_manager_records (id,day,body) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body',id,day,JSON.stringify(record));
+      run(`INSERT INTO ${recordsTable} (id,day,body) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body`,id,day,JSON.stringify(record));
       const receipt={requestId,record};
-      run('INSERT INTO pilot_manager_receipts (id,fingerprint,body) VALUES (?,?,?)',requestId,fingerprint,JSON.stringify(receipt));
+      run(`INSERT INTO ${receiptsTable} (id,fingerprint,body) VALUES (?,?,?)`,requestId,fingerprint,JSON.stringify(receipt));
       return receipt;
     });
   }
 
-  function saveCase(day,command,previous,stamp,role) {
+  function saveCase(day,command,previous,stamp,role,source) {
     if(!uuid.test(command.orderId||''))problem(422,'請核對原工單編號。');
     if(command.action==='case-update'&&(!previous||previous.orderId!==command.orderId||previous.day!==day||previous.status==='已結案')){
       problem(409,'請從尚未結案的原異常重新開啟。');
     }
-    const order=previous?orderForCase(previous):originalOrders.get(command.orderId);
-    if(!order||order.day!==day)problem(404,'找不到對應的原工單。');
+    const order=formal?(previous?{id:previous.orderId,number:previous.orderNumber}:source?.order):
+      previous?orderForCase(previous):originalOrders.get(command.orderId);
+    if(!order||order.id!==command.orderId||(!formal&&order.day!==day))problem(404,'找不到對應的原工單。');
     const supplyId=command.supplyId||null;
-    const supply=supplyId?supplyFor(order):null;
+    const supply=!formal&&supplyId?supplyFor(order):null;
     if((previous&&(previous.supplyId||null)!==supplyId)||(supplyId&&supply?.id!==supplyId)){
       problem(409,'供應鏈工作與原工單不符，請從原紀錄重新開啟。');
     }
     const issue=field(command.issue,240,'問題');
-    if(recordsFor(day).some(row=>row.id!==previous?.id&&row.orderId===order.id&&row.status!=='已結案'&&
+    if((formal?casesFor(localDay()):recordsFor(day)).some(row=>row.id!==previous?.id&&row.orderId===order.id&&row.status!=='已結案'&&
       (supplyId?row.supplyId===supplyId:!row.supplyId&&row.issue===issue))){
       problem(409,'這張工單已有相同的未結案異常，請在原異常更新。');
     }
     const changedOwner=!!previous&&previous.owner!==command.owner;
     const status=!previous||changedOwner?'待接手':command.status;
-    if(!(supply?[...teams,'採購']:teams).includes(command.owner)||!validDay(command.due)||command.due<day||!allowedStages.includes(status)){
+    if(!(formal||supply?[...teams,'採購']:teams).includes(command.owner)||!validDay(command.due)||command.due<day||!allowedStages.includes(status)){
       problem(422,'請選有效的接手人、期限與處理狀態。');
     }
     const evidence=field(command.evidence,240,'結案證據',status==='已結案');
@@ -257,12 +263,17 @@ export function createManagerPilot(storage) {
     ]};
   }
 
-  function saveHandover(day,command){
+  function saveHandover(day,command,source){
     const open=casesFor(day).filter(row=>row.status!=='已結案');
     const current=open.map(row=>[row.id,row.version]);
     if(JSON.stringify(current)!==JSON.stringify(command.openCases))problem(409,'未結異常剛有更新，請重新核對後再做收班確認。');
+    if(formal&&source?.day!==day)problem(409,'日期已更新，請重新讀取。');
+    const nextOrder=formal?source.nextOrder:tomorrowOrder;
+    if(formal&&JSON.stringify(command.nextOrder??null)!==JSON.stringify(nextOrder??null)){
+      problem(409,'明日首批排程已更新，請重新核對。');
+    }
     const note=field(command.note,300,'待續或明日首批說明',open.length>0);
-    return {type:'handover',note,nextOrder:tomorrowOrder.number,
+    return {type:'handover',note,nextOrder:nextOrder?.number??null,...(formal?{nextOrderId:nextOrder?.id??null,nextStartAt:nextOrder?.startAt??null}:{}),
       open:open.map(({id,orderNumber,owner,next,due,reviewAt})=>({id,orderNumber,owner,next,due,reviewAt}))};
   }
 
@@ -315,5 +326,42 @@ export function createManagerPilot(storage) {
     }
   }
 
-  return {handle};
+  function handleFormal({path,role,date,caseId,command,source}){
+    try{
+      const staff=['/tasks','/task-order','/task-reply'].includes(path);
+      if(staff?!managerPilotStaffRoles.includes(role):!['manager','vic'].includes(role)){
+        problem(403,'目前角色無法使用這個功能。');
+      }
+      const today=localDay(),tomorrow=shiftDay(today,1);
+      const sortCases=rows=>rows.sort((a,b)=>a.due.localeCompare(b.due)||a.createdAt.localeCompare(b.createdAt)||a.id.localeCompare(b.id));
+      if(path==='/today'){
+        const day=date||today;
+        if(![today,tomorrow].includes(day))problem(404,'請選擇今天或明天。');
+        if(source.day!==today)problem(409,'日期已更新，請重新讀取。');
+        return Response.json({day,dates:[today,tomorrow],synthetic:false,source:'erp',updatedAt:source.updatedAt,
+          orders:day===today?source.orders:source.tomorrowOrders,
+          cases:day===today?sortCases(casesFor(today)):[],
+          handover:receiptRecord('handover:'+day),history:day===today?recentHandovers(today):[],nextOrder:source.nextOrder});
+      }
+      if(path==='/tasks'){
+        return Response.json({day:today,synthetic:false,source:'erp',updatedAt:new Date().toISOString(),
+          cases:sortCases(casesFor(today).filter(item=>assignedTo(item,role)))});
+      }
+      if(path==='/task-order'){
+        const item=receiptRecord(caseId);
+        if(!item||!assignedTo(item,role))problem(404,'找不到分配給此部門的工單。');
+        return Response.json({orderId:item.orderId});
+      }
+      if(['/record','/task-reply'].includes(path)){
+        if(!command||staffActions.includes(command.action)!==(path==='/task-reply'))problem(422,'操作與入口不符。');
+        return Response.json(save(role,command,source));
+      }
+      problem(404,'找不到工作站功能。');
+    }catch(error){
+      if(!error.status)console.error(error.message);
+      return Response.json({error:error.status?error.message:'讀取或儲存未確認，請續接原送出。'},{status:error.status||503});
+    }
+  }
+
+  return {handle,...(formal?{handleFormal}:{})};
 }

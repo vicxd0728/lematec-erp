@@ -111,3 +111,11 @@ dialog::backdrop { background:#070d12cb; }
   .work-row,.case { padding:10px; }
   .row-actions > button { flex:1; }
 }
+
+.embedded .site-head { display:none; }
+.embedded .shell { padding:18px; }
+.embedded h1 { font-size:clamp(1.6rem,3vw,2.4rem); }
+#order-find { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:12px; }
+#order-search { flex:1; min-width:140px; color:var(--fg); background:var(--raised); border:1px solid var(--line); border-radius:7px; padding:7px 10px; }
+#more-orders { margin-top:12px; }
+[data-manager-runtime="erp"] .pilot { color:var(--accent); border-color:var(--line); }

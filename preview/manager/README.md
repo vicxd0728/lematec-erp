@@ -8,7 +8,7 @@
 
 試行程式用實際 ERP 工單程式讀取合成報工。領料、品檢及明日計畫是合成樣本。交辦及試行收班確認保存在本機暫存區的 SQLite，只有試行伺服器讀寫。(可用 `ERP_MANAGER_PILOT_DB` 指定另一個測試檔，`ERP_MANAGER_PILOT_PORT` 可指定連接埠。)
 
-ERP Pages 的 `/manager/` 與本機共用介面。正式站沿用廠長或 Vic 的 ERP 登入及既有角色密碼流程，呼叫 Worker 的 `/api/manager-pilot/`。Worker 使用獨立的 `erp-manager-pilot:v1` SQLite Durable Object，只讀取及寫入這個物件內的合成試行資料。Vic 與廠長可以交辦及收班確認。
+ERP Pages 的 `/manager/` 與主 ERP「進度中心」中的廠長工作站共用介面與 `/api/manager/`。正式工單沿用 Notion 原單和生產工作站 Durable Object。異常交辦及收班確認保存在公司的 `erp-manager:v1:<organization id>` Durable Object。試行資料留在獨立儲存，正式環境從空白紀錄起用。操作人沿用現有 ERP 角色。
 
 供應鏈區以試行加工單 ID 與原工單 ID 交辦。廠長開啟供應鏈卡片、請採購協助，採購在 `/manager/?view=tasks&role=purchase` 接手並回覆供應商交期和佐證，廠長在原案件核對。供應商回覆日期獨立於原承諾、實際回廠數量和品檢可用量。ERP 版本可用工作站的「開啟 ERP 供應鏈追蹤」進入既有正式頁。
 

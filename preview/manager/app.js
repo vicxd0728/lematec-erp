@@ -5,7 +5,11 @@ const taskMode=route.searchParams.get('view')==='tasks';
 const taskRoles={warehouse:'倉管',production:'生管',qc:'品管',purchase:'採購',vic:'Vic'};
 const requestedRole=route.searchParams.get('role');
 const worker='https://green-wave-c22f.vic-e93.workers.dev';
-const endpoint=hosted?worker+'/api/manager-pilot/':'/api/manager/';
+const endpoint=hosted?worker+'/api/manager/':'/api/manager/';
+if(hosted&&route.searchParams.get('embed')==='1'){
+  document.body.classList.add('embedded');
+  for(const id of ['sign-in-link','supply-erp','shortage-erp'])get(id).target='_top';
+}
 let token='',role='';
 if(hosted){
   try{
@@ -17,10 +21,12 @@ if(hosted){
       if(token)role=chosen;
     }
   }catch{}
+  get('runtime-label').textContent='正式 ERP';
   get('manager-view').hidden=true;
   get('vic-view').hidden=true;
   get('tasks-view').hidden=true;
   get('task-roles').hidden=true;
+  get('supply-nav').hidden=true;
   get('return-erp').hidden=false;
 }else role=taskMode?(Object.hasOwn(taskRoles,requestedRole)?requestedRole:'warehouse'):requestedRole==='vic'?'vic':'manager';
 const formalReadinessAllowed=hosted&&['manager','vic','purchase'].includes(role);
@@ -35,9 +41,9 @@ const reportTime = new Intl.DateTimeFormat('zh-TW', {
   timeZone:'Asia/Taipei', month:'numeric', day:'numeric', hour:'2-digit',minute:'2-digit',hourCycle:'h23',
 });
 const reading = reportTime.format.bind(reportTime);
-const pendingKey = 'lematec-manager-pilot-receipt:'+(hosted?'erp':'local')+':'+role;
+const pendingKey = 'lematec-manager-receipt:'+(hosted?'formal':'local')+':'+role;
 const dialog = get('detail');
-let current, filter='all', isLoading=false, pending=null, sending=false;
+let current, filter='all', isLoading=false, pending=null, sending=false, orderLimit=25;
 if(['manager','vic'].includes(role)||taskMode&&Object.hasOwn(taskRoles,role)){
   try{pending=JSON.parse(sessionStorage.getItem(pendingKey)||'null');}catch{}
 }
@@ -128,12 +134,14 @@ async function load(day=current?.day){
   loadFormalReadiness();
   if(isLoading)return;
   isLoading=true;get('refresh').disabled=true;
-  say('正在讀取試行資料…');
+  say(hosted?'正在讀取正式 ERP 資料…':'正在讀取試行資料…');
   try{
     const previous=current?.day;
     const selected=day&&day!==current?.dates?.[0]?'?date='+encodeURIComponent(day):'';
-    current=await request(taskMode?'tasks':'today'+selected);
-    if(previous!==current.day)filter='all';
+    const data=await request(taskMode?'tasks':'today'+selected);
+    if(hosted&&(data.synthetic!==false||data.source!=='erp'))throw Error('正式資料尚未接通。');
+    current=data;
+    if(previous!==current.day){filter='all';orderLimit=25;get('order-search').value='';}
     if(taskMode)renderTasks();
     else render();
     say(pending?'有一筆送出尚待確認，請續接原紀錄。':(role==='vic'?'Vic · ':'')+'資料更新 '+timestamp(current.updatedAt));
@@ -150,7 +158,7 @@ function render(){
   get('tomorrow').setAttribute('aria-pressed',String(!isToday));
   get('work-grid').hidden=false;
   const entries=[
-    ['all',isToday?'今日工單':'明日工單',current.orders.length],
+    ['all',isToday?(hosted?'未結工單':'今日工單'):'明日工單',current.orders.length],
     ['running','生產中',current.orders.filter(item=>item.erpStatus==='生產中').length],
     ['attention','待確認工單',current.orders.filter(item=>item.safety).length],
     ['cases','未結異常',openCases().length],
@@ -168,18 +176,31 @@ function render(){
     return tile;
   }));
   get('clear-filter').hidden=filter==='all';
-  const visible=current.orders.filter(order=>filter==='all'||filter==='running'&&order.erpStatus==='生產中'||
-    filter==='attention'&&order.safety);
-  visible.sort((a,b)=>a.due.localeCompare(b.due)||a.number.localeCompare(b.number));
-  get('orders').replaceChildren(...visible.map(orderRow));
-  if(!visible.length)add(get('orders'),'p','目前沒有符合的工單。','empty');
+  renderOrders();
   renderSupply();
   renderCases();
   renderHandover(isToday);
 }
 
+function renderOrders(){
+  const term=get('order-search').value.trim().toLowerCase();
+  const visible=current.orders.filter(order=>(filter==='all'||filter==='running'&&order.erpStatus==='生產中'||
+    filter==='attention'&&order.safety)&&(!term||[order.number,order.sku].some(value=>value?.toLowerCase().includes(term))));
+  visible.sort((a,b)=>(a.startAt||'').localeCompare(b.startAt||'')||
+    (a.due||'9999').localeCompare(b.due||'9999')||a.number.localeCompare(b.number));
+  get('order-find').hidden=!hosted;
+  get('more-orders').hidden=!hosted||visible.length<=orderLimit;
+  get('orders').replaceChildren(...(hosted?visible.slice(0,orderLimit):visible).map(orderRow));
+  if(!visible.length)add(get('orders'),'p','目前沒有符合的工單。','empty');
+}
+
 function renderSupply(){
   const section=get('supply-work'),list=get('supply-list');
+  if(hosted){
+    section.hidden=route.searchParams.get('embed')==='1';
+    get('supply-erp').hidden=false;
+    return;
+  }
   const rows=current.orders.filter(order=>order.supply).sort((a,b)=>a.supply.promised.localeCompare(b.supply.promised));
   const overdue=rows.filter(({supply})=>supply.received<supply.expected&&supply.promised<current.day).length;
   section.hidden=false;
@@ -231,13 +252,13 @@ function orderRow(order){
   add(top,'span',order.erpStatus,'tag '+(order.safety?'attention':order.erpStatus==='生產中'?'running':''));
   const amounts=add(article,'p','','metrics-line');
   add(amounts,'strong',order.done===null?'—':order.done+' 件');
-  add(amounts,'span',current.day===current.dates[0]?'今日完成／計畫 '+order.daily+' 件':'計畫 '+order.daily+' 件','detail');
+  add(amounts,'span',order.startAt?'預計開工 '+timestamp(order.startAt):order.daily===null?'今日目標未設定':'今日目標 '+order.daily+' 件','detail');
   if(order.done!==null&&order.daily>0){
     const bar=add(article,'progress','','bar');
     bar.max=order.daily;bar.value=Math.min(order.done,order.daily);
     bar.setAttribute('aria-label','今日已回報完成件數');
   }
-  add(article,'p',(order.safety?order.safety.request+' · ':'')+'交期 '+order.due,'detail');
+  add(article,'p',(order.safety?order.safety.request+' · ':'')+'交期 '+(order.due||'未填'),'detail');
   const crew=order.batches?.find(batch=>batch.crew)?.crew;
   if(crew)add(article,'p','現場 '+crew+' 人作業','detail');
   const sent=order.batches?.find(batch=>batch.handoffId);
@@ -312,18 +333,24 @@ function renderSupplyDetail(content,order){
   add(section,'p',job.issue,'detail');
 }
 
+function nextOrderLabel(record){
+  const number=record?record.nextOrder:current.nextOrder?.number;
+  const starts=record?record.nextStartAt:current.nextOrder?.startAt;
+  return number?'明日首批 '+number+(starts?' · '+timestamp(starts):''):'明日首批未排定';
+}
+
 function renderHandover(isToday){
   const host=get('handover'), record=current.handover;
   host.replaceChildren();
   if(!isToday){
-    add(host,'p','明日首批 '+current.nextOrder.number+' · '+current.nextOrder.target+' 件','detail');
+    add(host,'p',nextOrderLabel(),'detail');
     return;
   }
   const box=add(host,'div','','handover-result');
   if(record){
     add(box,'h3','已確認 · '+timestamp(record.updatedAt));
     add(box,'p',record.actor+' · 第 '+record.version+' 版','detail');
-    add(box,'p','確認當時未結 '+record.open.length+' 筆 · 明日首批 '+record.nextOrder,'detail');
+    add(box,'p','確認當時未結 '+record.open.length+' 筆 · '+nextOrderLabel(record),'detail');
     if(record.note)add(box,'p',record.note,'detail');
     if(record.open.length){
       const list=add(box,'ul');
@@ -331,9 +358,23 @@ function renderHandover(isToday){
     }
   }else{
     add(box,'h3','待確認');
-    add(box,'p','未結 '+openCases().length+' 筆 · 明日首批 '+current.nextOrder.number,'detail');
+    add(box,'p','未結 '+openCases().length+' 筆 · '+nextOrderLabel(),'detail');
   }
   if(editingAllowed())host.append(button(record?'更新收班確認':'收班確認',editHandover,'primary'));
+  if(current.history?.length){
+    const history=add(host,'details','','closed-group');
+    add(history,'summary','近期收班紀錄');
+    for(const entry of current.history){
+      const row=add(history,'details','','closed-group');
+      add(row,'summary',entry.day+' · '+entry.actor+' · 未結 '+entry.open.length+' 筆');
+      add(row,'p',nextOrderLabel(entry),'detail');
+      if(entry.note)add(row,'p',entry.note,'detail');
+      if(entry.open.length){
+        const items=add(row,'ul');
+        for(const item of entry.open)add(items,'li',item.orderNumber+' · '+item.owner+' · '+item.next,'detail');
+      }
+    }
+  }
 }
 
 function openDialog(title,body){
@@ -343,24 +384,29 @@ function openDialog(title,body){
 }
 async function showOrder(orderId,caseId){
   const content=node('div');
-  openDialog('ERP 原工單 · 試行',content);
+  openDialog(hosted?'ERP 原工單':'ERP 原工單 · 試行',content);
   add(content,'p','正在核對原工單…','detail');
   try{
     const order=await request((taskMode?'task-order?id='+encodeURIComponent(caseId):'order?id='+encodeURIComponent(orderId)));
     content.replaceChildren();
     if(order.supply)renderSupplyDetail(content,order);
-    if(role==='purchase')return;
+    if(role==='purchase'&&!hosted)return;
+    if(hosted&&role!=='qc'){
+      const link=add(content,'a','開啟 ERP 生產紀錄','button');
+      link.href='/workstation/?order='+encodeURIComponent(order.id)+'&history=1';
+      link.target='_blank';link.rel='noopener';
+    }
     const dl=node('dl','','details-grid');
     const shiftStatus=slot=>{
       const state=order.shiftReports?.[slot];
-      return state?.state==='confirmed'?'已回報':state?.state==='overdue'?'逾期未報':state?.state==='pending'?'待回報':'尚無本時段紀錄';
+      return ['confirmed','reported'].includes(state?.state)?'已回報':state?.state==='overdue'?'逾期未報':state?.state==='pending'?'待回報':'尚無本時段紀錄';
     };
     const hours=order.activeMs===null?'待回報':(order.activeMs/60000).toLocaleString('zh-TW',{maximumFractionDigits:1})+' 分鐘';
     for(const [key,value] of Object.entries({
       原工單:order.number,料號:order.sku,原單狀態:order.erpStatus,交期:order.due,負責部門:order.owner,
-      原單需求:order.planned+' 件',
-      正式領料樣本:order.pickingNumber||'待領料或待核對',
-      當日計畫:order.daily+' 件',當日報工:order.done===null?'待回報':order.done+' 件',
+      原單需求:order.planned==null?'待核對':order.planned+' 件',
+      正式領料:order.pickingNumber||'請核對原單的領料紀錄',
+      當日計畫:order.daily==null?'未設定':order.daily+' 件',當日報工:order.done===null?'待回報':order.done+' 件',
       累計報工:order.cumulative===null?'待回報':order.cumulative+' 件',有效工時:hours,
       上午回報:shiftStatus('am'),下午回報:shiftStatus('pm'),原單ID:order.id,
     })){
@@ -372,7 +418,7 @@ async function showOrder(orderId,caseId){
       add(block,'h3',order.safety.label);
       add(block,'p',order.safety.source+' · '+order.safety.request,'detail');
       for(const material of order.safety.materials??[]){
-        add(block,'p',material.sku+' · 需求 '+material.required+' 件 · 已發 '+material.issued+' 件 · 尚缺 '+material.remaining+' 件','detail');
+        add(block,'p',hosted?material.code+' · 需求 '+material.needed+' 件 · 在庫 '+material.stock+' 件 · 尚缺 '+material.missing+' 件':material.sku+' · 需求 '+material.required+' 件 · 已發 '+material.issued+' 件 · 尚缺 '+material.remaining+' 件','detail');
       }
     }
     for(const batch of order.batches??[]){
@@ -392,7 +438,7 @@ function editCase(order,item,job=null){
   const fields=form.elements;
   fields.orderNumber.value=order.number;
   const supplyId=item?item.supplyId:job?.id;
-  if(supplyId)fields.owner.add(node('option','採購'));
+  if(hosted||supplyId)fields.owner.add(node('option','採購'));
   fields.issue.value=item?.issue??(supplyId?job?.issue:order.safety?.request)??'';
   fields.owner.value=item?.owner??(supplyId?'採購':order.owner);
   fields.due.value=item?.due??current.day;
@@ -445,7 +491,7 @@ function replyToCase(item){
 function editHandover(){
   if(!editingAllowed())return;
   const form=node('form','','form'), record=current.handover, open=openCases();
-  add(form,'p','未結異常 '+open.length+' 筆 · 明日首批 '+current.nextOrder.number,'detail');
+  add(form,'p','未結異常 '+open.length+' 筆 · '+nextOrderLabel(),'detail');
   if(open.length){
     const list=add(form,'ul');
     for(const item of open)add(list,'li',item.orderNumber+' · '+item.owner+' · '+item.next);
@@ -459,7 +505,7 @@ function editHandover(){
   form.addEventListener('submit',event=>{
     event.preventDefault();
     send({action:'handover-save',requestId:crypto.randomUUID(),day:current.day,expectedVersion:record?.version??0,
-      note:input.value,openCases:open.map(item=>[item.id,item.version]).sort(([a],[b])=>a.localeCompare(b))},form);
+      note:input.value,...(hosted?{nextOrder:current.nextOrder}:{}),openCases:open.map(item=>[item.id,item.version]).sort(([a],[b])=>a.localeCompare(b))},form);
   });
   openDialog('收班確認',form);
 }
@@ -501,6 +547,8 @@ async function send(payload,form){
   }
 }
 
+get('order-search').addEventListener('input',()=>{orderLimit=25;renderOrders();});
+get('more-orders').addEventListener('click',()=>{orderLimit+=25;renderOrders();});
 get('close-dialog').addEventListener('click',()=>dialog.close());
 get('refresh').addEventListener('click',()=>load());
 get('today').addEventListener('click',()=>{if(current)load(current.dates[0]);});

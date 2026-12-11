@@ -91,6 +91,7 @@ jobs:
           if manager.count(marker) != 1:
               raise SystemExit('Manager pilot runtime marker missing or duplicated')
           manager = manager.replace(marker, f'data-manager-runtime="erp" data-manager-build="{version}"')
+          manager = manager.replace('試行 · 合成資料', '正式 ERP').replace('正在讀取試行資料…', '正在讀取正式 ERP 資料…')
           manager = manager.replace('./app.js"', f'./app.js?build={version}"').replace('./style.css"', f'./style.css?build={version}"')
           manager_path.write_text(manager, encoding='utf-8', newline='\n')
           print(f'Standalone floor version: {floor_versions[0]}')
@@ -209,13 +210,13 @@ jobs:
                       and '/api/workstation/' in workstation_script
                       and 'renderCheckpoints' in workstation_script and 'renderQc' in workstation_script
                       and manager == expected_manager and 'data-manager-runtime="erp"' in manager
-                      and 'id="return-erp"' in manager and '試行 · 合成資料' in manager
-                      and '/api/manager-pilot/' in manager_script and 'X-ERP-Role' in manager_script):
-                      print('Standalone floor and isolated manager pilot entries verified for ' + build_version)
+                      and 'id="return-erp"' in manager and '正式 ERP' in manager
+                      and '/api/manager/' in manager_script and 'X-ERP-Role' in manager_script):
+                      print('Standalone floor and formal manager entries verified for ' + build_version)
                       break
               except (OSError, UnicodeError):
                   pass
               time.sleep(4)
           else:
-              raise SystemExit('Could not verify the standalone floor and manager pilot entries')
+              raise SystemExit('Could not verify the standalone floor and formal manager entries')
           PY

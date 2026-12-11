@@ -18,7 +18,7 @@
         <a href="/manager/?view=tasks&amp;role=warehouse" id="tasks-view">ERP 接手</a>
         <a href="/" id="return-erp" hidden>返回 ERP</a>
       </nav>
-      <span class="pilot">試行 · 合成資料</span>
+      <span id="runtime-label" class="pilot">試行 · 合成資料</span>
     </div>
   </header>
   <section class="shell" id="sign-in" aria-labelledby="sign-in-title" hidden>
@@ -61,7 +61,7 @@
       <div id="tasks" class="rows"></div>
     </section>
     <nav class="section-nav" aria-label="跳至工作區塊">
-      <a href="#supply-title">供應鏈</a><a href="#orders-title">工單</a><a href="#cases-title">異常交辦</a><a href="#handover-title">收班確認</a>
+      <a id="supply-nav" href="#supply-title">供應鏈</a><a href="#orders-title">工單</a><a href="#cases-title">異常交辦</a><a href="#handover-title">收班確認</a>
     </nav>
     <section class="panel supply-work" id="supply-work" aria-labelledby="supply-title" hidden>
       <header class="panel-head">
@@ -75,7 +75,9 @@
         <header class="panel-head"><div><h2 id="orders-title">工單進度</h2><p>計畫與實績沿用工單來源</p></div>
           <button type="button" class="button subtle" id="clear-filter" hidden>顯示全部</button>
         </header>
+        <label id="order-find" hidden>搜尋工單<input id="order-search" type="search" placeholder="輸入單號或料號"></label>
         <div id="orders" class="rows"></div>
+        <button type="button" class="button" id="more-orders" hidden>顯示更多工單</button>
       </section>
       <div class="sidebar">
         <section class="panel" aria-labelledby="cases-title">

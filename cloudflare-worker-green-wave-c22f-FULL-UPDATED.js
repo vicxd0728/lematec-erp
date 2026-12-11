@@ -14,6 +14,7 @@ export default {
       'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-ERP-Role',
     };
     const url = new URL(request.url);
+    if(url.pathname.startsWith('/api/manager/'))return erpManagerWorkspace(request,env,cors,url);
     if(url.pathname.startsWith('/api/manager-pilot/'))return erpManagerPilot(request,env,cors,url);
     if(url.pathname==='/api/orders/readiness'&&request.method==='GET')return erpOrderReadiness(request,env,cors);
     if (request.method === 'OPTIONS') return new Response(null, { headers: cors });
@@ -577,6 +578,11 @@ export class ProductionScheduleGuard {
     const url=new URL(request.url);
     if(url.pathname==='/workstation')return workstationStorage(request,this.storage);
     if(url.pathname==='/staff-outings')return staffOutingsStorage(request,this.storage);
+    if(url.pathname==='/manager'){
+      this.managerWorkspace??=createManagerPilot({sql:this.storage.sql,
+        transactionSync:callback=>this.storage.transactionSync(callback)},{formal:true});
+      return this.managerWorkspace.handleFormal(await request.json());
+    }
     if(url.pathname.startsWith('/manager-pilot/')){
       this.managerPilot??=createManagerPilot({sql:this.storage.sql,transactionSync:callback=>this.storage.transactionSync(callback)});
       const route=new URL(url.pathname.slice('/manager-pilot'.length)+url.search,'https://manager-pilot.internal');
@@ -915,6 +921,117 @@ async function workstationAdvanceOrder(token,order,from,to,{trackStart=false}={}
   const saved=await corderRecoveryNotion(token,order.id,{'狀態':{select:{name:to}}});
   if(workstationCandidate(saved)?.erpStatus!==to)throw Error('原訂單狀態寫入待確認');
   return to;
+}
+
+const managerWorkDay=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Taipei'});
+const managerOrderOwners={assembly:'組立',domestic:'生管',overseas:'生管',other:'廠長'};
+const managerOrderLabels={assembly:'組立單',domestic:'國內訂單',overseas:'國外訂單',other:'ERP 訂單'};
+
+function managerOrder(order,{daily,progress,readiness,shiftReports,pickingNumber,orderWork}={}){
+  const safety=readiness?.state==='shortage'?{key:'missing',label:'缺料待補',request:readiness.lines.map(line=>line.code+' 缺 '+line.missing).join('、'),
+    source:'正式庫存與 BOM',materials:readiness.lines}:readiness&&['review','issued_pending_sync'].includes(readiness.state)?
+    {key:'review',label:'領料待核對',request:readiness.reason,source:'正式領料'}:
+    ['待檢驗','待品檢'].includes(order.erpStatus)?{key:'qc',label:order.erpStatus,request:'請核對原單的檢驗進度',source:'正式工單'}:null;
+  return {id:order.id,number:order.number,sku:order.sku,kind:order.kind,erpStatus:order.erpStatus,due:order.due,planned:order.planned,
+    owner:managerOrderOwners[order.kind],label:managerOrderLabels[order.kind],daily:daily?.target??null,
+    done:daily&&(daily.quantity!==0||daily.activeMs>0||Object.values(shiftReports||{}).some(shift=>shift.confirmed>0))?daily.quantity:null,cumulative:progress?.quantity??orderWork?.progress?.quantity??null,
+    activeMs:progress?.activeMs??null,shiftReports,pickingNumber,safety};
+}
+
+async function erpManagerWorkspace(request,env,cors,url){
+  const site='https://lematec-erp.pages.dev';
+  const origin=request.headers.get('Origin');
+  const headers={...cors,'Access-Control-Allow-Origin':site,'Cache-Control':'no-store'};
+  const reply=(body,status=200)=>Response.json(body,{status,headers});
+  if(origin&&origin!==site)return reply({error:'請從正式 ERP 開啟工作站。'},403);
+  if(request.method==='OPTIONS')return new Response(null,{status:204,headers});
+  const path=url.pathname.slice('/api/manager'.length);
+  const expected={'/session':'GET','/today':'GET','/order':'GET','/record':'POST','/tasks':'GET','/task-order':'GET','/task-reply':'POST'}[path];
+  if(!expected)return reply({error:'找不到工作站功能。'},404);
+  if(request.method!==expected)return reply({error:'此操作不支援該方法。'},405);
+  if(!(await erpClientAuthorized(request)))return reply({error:'請先登入 ERP。'},401);
+  const role=cleanText(request.headers.get('X-ERP-Role')).toLowerCase();
+  const staff=['/tasks','/task-order','/task-reply'].includes(path);
+  if(!(staff?managerPilotStaffRoles:['manager','vic']).includes(role))return reply({error:'目前角色無法使用這個功能。'},403);
+  if(path==='/session')return reply({role,synthetic:false,source:'erp'});
+  let command;
+  if(expected==='POST'){
+    if(!/^application\/json(?:;|$)/i.test(request.headers.get('Content-Type')||''))return reply({error:'請送出 JSON 操作。'},415);
+    if(Number(request.headers.get('Content-Length'))>8192)return reply({error:'輸入內容過長。'},413);
+    const raw=await request.text();
+    if(new TextEncoder().encode(raw).length>8192)return reply({error:'輸入內容過長。'},413);
+    try{command=JSON.parse(raw);}catch{return reply({error:'無法讀取輸入內容。'},400);}
+    if(!command||typeof command!=='object'||Array.isArray(command))return reply({error:'操作格式不符。'},422);
+  }
+  try{
+    const context=await getSupabaseInventoryContext(env);
+    const {organization}=context;
+    const binding=env.PRODUCTION_SCHEDULE_GUARD;
+    const formal=binding.get(binding.idFromName('erp-manager:v1:'+organization.id));
+    const production=binding.get(binding.idFromName('erp-workstation:v1:'+organization.id));
+    const token=erpBearerToken(request);
+    const store=async payload=>{
+      const response=await production.fetch('https://erp-internal/workstation',{method:'POST',body:JSON.stringify({...payload,actorRole:role})});
+      if(!response.ok)throw Error('正式報工暫時無法讀取');
+      return response.json();
+    };
+    const call=({source,caseId}={})=>formal.fetch('https://erp-internal/manager',{method:'POST',
+      body:JSON.stringify({path,role,command,source,caseId,date:url.searchParams.get('date')})});
+    const original=async id=>{
+      if(!workstationId.test(id||''))return null;
+      try{
+        const order=workstationCandidate(await corderRecoveryNotion(token,id));
+        return order?.id===id?order:null;
+      }catch(error){
+        if(error.notionStatus===404)return null;
+        throw error;
+      }
+    };
+    if(path==='/order'||path==='/task-order'){
+      let id=url.searchParams.get('id');
+      if(staff){
+        const response=await call({caseId:id});
+        if(!response.ok)return withProxyHeaders(response,headers,'BYPASS');
+        id=(await response.json()).orderId;
+      }
+      const order=await original(id);
+      if(!order)return reply({error:'找不到 ERP 原工單。'},404);
+      const [summary,source,checks,manual]=await Promise.all([
+        store({kind:'order-summary',source:{id,erpStatus:order.erpStatus}}),
+        workstationSource(env,organization.id,order).catch(()=>null),
+        ['待領料','待排程'].includes(order.erpStatus)?readOrderReadiness(env,context,[order]).catch(()=>[]):[],
+        store({kind:'list',ids:[id],includeOrderWork:true}),
+      ]);
+      return reply(managerOrder(order,{daily:summary.daily,progress:summary.hasActivity?summary.total:null,
+        shiftReports:summary.shiftReports,pickingNumber:source?.pickingNumber,readiness:checks[0],orderWork:manual.orderWork?.[id]}));
+    }
+    let source;
+    if(path==='/today'||command?.action==='handover-save'){
+      const orders=await workstationOrderPages(token);
+      const [floor,checks]=await Promise.all([
+        store({kind:'list',ids:orders.map(order=>order.id),erpPlanning:true,includeOrderWork:true}),
+        path==='/today'?readOrderReadiness(env,context,orders).catch(()=>null):[],
+      ]);
+      const day=floor.period.day;
+      const tomorrow=new Date(Date.parse(day+'T00:00:00Z')+86400000).toISOString().slice(0,10);
+      const readiness=new Map((checks||[]).map(row=>[row.id,row]));
+      const rows=orders.map(order=>managerOrder(order,{daily:floor.daily[order.id],progress:floor.totals[order.id],
+        orderWork:floor.orderWork[order.id],readiness:readiness.get(order.id)}));
+      const tomorrowOrders=rows.flatMap(row=>{
+        const startAt=floor.orderWork[row.id]?.plan?.startAt;
+        return workstationFloorStatus(row.erpStatus)&&startAt&&managerWorkDay.format(new Date(startAt))===tomorrow?
+          [{...row,startAt,daily:null,done:null}]:[];
+      }).sort((a,b)=>a.startAt.localeCompare(b.startAt)||a.id.localeCompare(b.id));
+      const first=tomorrowOrders[0];
+      source={day,updatedAt:new Date().toISOString(),orders:rows,tomorrowOrders,
+        nextOrder:first?{id:first.id,number:first.number,startAt:first.startAt}:null};
+    }else if(path==='/record'&&command?.action==='case-create'){
+      source={order:await original(command.orderId)};
+    }
+    return withProxyHeaders(await call({source}),headers,'BYPASS');
+  }catch{
+    return reply({error:'正式工單或工作站紀錄暫時無法確認，請重新讀取或續接原送出。'},503);
+  }
 }
 
 async function erpManagerPilot(request,env,cors,url) {

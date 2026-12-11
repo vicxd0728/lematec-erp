@@ -261,3 +261,73 @@ test('older clients, disallowed roles and wrong source pages never patch Notion'
   await status(state.submit('甲班'),404,'schedule_source_unavailable');
   assert.equal(state.writes,0);
 });
+
+test('formal manager records follow one original order across team reply, closure and handover',async t=>{
+  const {DatabaseSync}=require('node:sqlite');
+  const {randomUUID}=require('node:crypto');
+  const {ProductionScheduleGuard}=await import('../cloudflare-worker-green-wave-c22f-FULL-UPDATED.js');
+  const database=new DatabaseSync(':memory:');
+  t.after(()=>database.close());
+  const storage={
+    sql:{exec(query,...args){
+      const statement=database.prepare(query);
+      return /^SELECT\b/i.test(query)?statement.all(...args):statement.run(...args);
+    }},
+    transactionSync(callback){
+      database.exec('BEGIN');
+      try{const value=callback();database.exec('COMMIT');return value;}
+      catch(error){database.exec('ROLLBACK');throw error;}
+    },
+  };
+  let guard=new ProductionScheduleGuard({storage});
+  const day=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Taipei'}).format(new Date());
+  const order={id:randomUUID(),number:'FORMAL-FIXTURE-001',erpStatus:'待領料'};
+  const nextOrder={id:randomUUID(),number:'FORMAL-FIXTURE-002',startAt:'2026-12-12T00:00:00.000Z'};
+  const source={day,orders:[order],tomorrowOrders:[],nextOrder,updatedAt:new Date().toISOString()};
+  async function call(path,role='manager',fields={},status=200){
+    const result=await guard.fetch(new Request('https://internal.invalid/manager',{method:'POST',
+      body:JSON.stringify({path,role,source,...fields})}));
+    const data=await result.json();
+    assert.equal(result.status,status,JSON.stringify(data));
+    return data;
+  }
+  const before=await call('/today');
+  assert.deepEqual(before.orders,[order]);
+  assert.deepEqual(before.cases,[]);
+  assert.equal(before.handover,null);
+  const create={action:'case-create',day,expectedVersion:0,requestId:randomUUID(),orderId:order.id,
+    issue:'原單缺料',owner:'採購',due:day,next:'核對供應商'};
+  await call('/record','manager',{command:create,source:{order:null}},404);
+  const {record}=await call('/record','manager',{command:create,source:{order}});
+  assert.equal(record.actor,'廠長');
+  assert.equal((await call('/record','manager',{command:create,source:{order:null}})).duplicate,true);
+  assert.deepEqual((await call('/tasks','purchase')).cases,[record]);
+  assert.deepEqual((await call('/tasks','warehouse')).cases,[]);
+  await call('/task-order','warehouse',{caseId:record.id},404);
+  assert.equal((await call('/task-order','purchase',{caseId:record.id})).orderId,order.id);
+  const accept={action:'task-accept',day,id:record.id,requestId:randomUUID(),expectedVersion:1};
+  await call('/task-reply','warehouse',{command:accept},404);
+  assert.equal((await call('/task-reply','purchase',{command:accept})).record.status,'處理中');
+  const reply={...accept,action:'task-reply',requestId:randomUUID(),expectedVersion:2,text:'已回覆交期'};
+  const replied=(await call('/task-reply','purchase',{command:reply})).record;
+  assert.equal(replied.status,'待驗證');
+  const handover={action:'handover-save',day,requestId:randomUUID(),expectedVersion:0,
+    note:'隔日追蹤採購回覆',openCases:[[record.id,1]],nextOrder};
+  await call('/record','manager',{command:handover},409);
+  handover.openCases=[[record.id,replied.version]];
+  await call('/record','manager',{command:{...handover,nextOrder:null}},409);
+  const saved=(await call('/record','manager',{command:handover})).record;
+  assert.equal(saved.nextOrderId,nextOrder.id);
+  assert.deepEqual(saved.open.map(item=>item.id),[record.id]);
+  guard=new ProductionScheduleGuard({storage});
+  const readback=await call('/today','vic');
+  assert.deepEqual(readback.handover,saved);
+  assert.deepEqual(readback.cases,[replied]);
+  assert.equal((await call('/record','manager',{command:handover})).duplicate,true);
+  const close={...create,action:'case-update',id:record.id,requestId:randomUUID(),expectedVersion:3,
+    status:'已結案',evidence:'已核對正式領料憑證'};
+  assert.equal((await call('/record','manager',{command:close})).record.status,'已結案');
+  assert.equal((await call('/tasks','purchase')).cases[0].status,'已結案');
+  assert.deepEqual((await call('/today')).handover,saved);
+  assert.deepEqual(database.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'pilot_%'").all(),[]);
+});

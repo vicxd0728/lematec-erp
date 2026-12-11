@@ -126,6 +126,53 @@ def main():
         ):
             raise RuntimeError("Embedded ERP production list could not read original orders")
         print(f"Embedded ERP production list read confirmed: {len(planning_orders)} orders", flush=True)
+        manager_url = "https://green-wave-c22f.vic-e93.workers.dev/api/manager/"
+
+        def read_manager(path, role=None, status=200):
+            manager_headers = {"User-Agent": user_agent, "Origin": "https://lematec-erp.pages.dev"}
+            if role:
+                manager_headers.update({"Authorization": f"Bearer {token}", "X-ERP-Role": role})
+            try:
+                with urlopen(Request(manager_url + path, headers=manager_headers), timeout=45) as response:
+                    if response.status != status:
+                        raise RuntimeError("Unexpected formal manager response")
+                    return json.load(response)
+            except HTTPError as error:
+                if error.code != status:
+                    raise RuntimeError(f"Formal manager expected HTTP {status}, got {error.code}") from None
+                return None
+
+        read_manager("session", status=401)
+        read_manager("session", "viewer", 403)
+        read_manager("today", "purchase", 403)
+        manager = read_manager("today", "manager")
+        vic = read_manager("today", "vic")
+        fields = ("id", "number", "sku", "erpStatus", "due", "planned")
+
+        def original_rows(rows):
+            return {row["id"]: tuple(row[key] for key in fields) for row in rows}
+
+        if (manager.get("source") != "erp" or manager.get("synthetic") is not False or
+                original_rows(manager["orders"]) != original_rows(planning_orders) or
+                original_rows(vic["orders"]) != original_rows(manager["orders"]) or
+                any(manager[key] != vic[key] for key in ("day", "cases", "handover", "nextOrder", "history"))):
+            raise RuntimeError("Manager workspace did not match the shared official ERP source")
+        if manager["orders"]:
+            order = manager["orders"][0]
+            detail = read_manager("order?" + urlencode({"id": order["id"]}), "manager")
+            if any(detail[key] != order[key] for key in fields):
+                raise RuntimeError("Formal manager order details did not match the original order")
+        role_owners = {"warehouse": {"物料倉", "包材倉"}, "purchase": {"採購"},
+                       "production": {"生管", "組立"}, "qc": {"品管"}}
+        for role, owners in role_owners.items():
+            inbox = read_manager("tasks", role)
+            if (inbox.get("source") != "erp" or inbox.get("synthetic") is not False or
+                    {case["id"]: case for case in inbox["cases"]} !=
+                    {case["id"]: case for case in manager["cases"] if case["owner"] in owners}):
+                raise RuntimeError("Formal department inbox did not match manager records")
+        print(f"Formal manager and main ERP: {len(manager['orders'])} original orders, "
+              f"{len(manager['cases'])} shared cases, handover "
+              f"{'recorded' if manager['handover'] else 'pending'}; four department inboxes match", flush=True)
         production_headers = {**floor_headers, "X-ERP-Role": "production"}
         with urlopen(Request(workstation + "access?view=floor", headers=production_headers), timeout=30) as response:
             if json.load(response).get("signedIn") is not True:
