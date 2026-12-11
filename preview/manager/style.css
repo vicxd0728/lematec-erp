@@ -66,6 +66,8 @@ a.button { display:inline-flex; align-items:center; text-decoration:none; }
 .row-actions,.case .button,.handover-result+.button { margin-top:9px; }
 .case h3+ p,.case .detail,.handover-result p+p { margin-top:5px; }
 .case.closed { opacity:.86; }
+.case-overdue { color:var(--danger); font-size:.86rem; font-weight:700; }
+.readiness-note { margin:-4px 0 10px; }
 .closed-group { margin-top:5px; }
 .closed-group summary { cursor:pointer; color:var(--muted); }
 .closed-group .case { margin-top:7px; }

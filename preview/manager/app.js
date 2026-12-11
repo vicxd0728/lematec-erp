@@ -100,6 +100,9 @@ async function request(path,body){
 }
 function editingAllowed(){return ['manager','vic'].includes(role)&&current?.day===current?.dates[0]&&!pending;}
 const openCases=()=>current.cases.filter(item=>item.status!=='已結案');
+const caseOverdue=item=>item.status!=='已結案'&&/^\d{4}-\d{2}-\d{2}$/.test(item.due||'')&&item.due<(current.dates?.[0]||current.day);
+const sortedCases=items=>[...items].sort((a,b)=>Number(caseOverdue(b))-Number(caseOverdue(a))||
+  (a.due||'9999').localeCompare(b.due||'9999')||String(a.orderNumber||'').localeCompare(String(b.orderNumber||'')));
 const timestamp=value=>reading(new Date(value));
 let formalReadinessBusy=false;
 let shortageRows=null, shortageLimit=10;
@@ -249,7 +252,7 @@ function renderTasks(){
   get('day-label').textContent=current.day+' · '+taskRoles[role];
   get('task-work').hidden=false;
   const host=get('tasks');
-  const active=openCases();
+  const active=sortedCases(openCases());
   get('task-count').textContent=active.length+' 筆未結案 · 依處理期限排列';
   host.replaceChildren(...active.map(caseCard));
   if(!active.length)add(host,'p','目前沒有分配給本部門的未結異常。','empty');
@@ -270,8 +273,10 @@ function orderRow(order){
   add(identity,'p',order.label+' · '+order.owner,'detail');
   add(top,'span',order.erpStatus,'tag '+(order.safety?'attention':order.erpStatus==='生產中'?'running':''));
   const amounts=add(article,'p','','metrics-line');
-  add(amounts,'strong',order.done===null?'—':order.done+' 件');
-  add(amounts,'span',order.startAt?'預計開工 '+timestamp(order.startAt):order.daily===null?'今日目標未設定':'今日目標 '+order.daily+' 件','detail');
+  add(amounts,'strong',order.done==null?'今日回報：尚無紀錄':'今日回報：'+order.done+' 件');
+  add(amounts,'span',order.planned==null?'訂單需求：待核對':'訂單需求：'+order.planned+' 件','detail');
+  add(amounts,'span',order.cumulative==null?'累計報工：尚無紀錄':'累計報工：'+order.cumulative+' 件','detail');
+  add(article,'p',order.startAt?'預計開工 '+timestamp(order.startAt):order.daily==null?'今日目標未設定':'今日目標 '+order.daily+' 件','detail');
   if(order.done!==null&&order.daily>0){
     const bar=add(article,'progress','','bar');
     bar.max=order.daily;bar.value=Math.min(order.done,order.daily);
@@ -290,8 +295,9 @@ function orderRow(order){
 
 function renderCases(){
   const host=get('cases');
-  const open=openCases();
-  get('case-count').textContent=open.length+' 筆未結案';
+  const open=sortedCases(openCases());
+  const overdue=open.filter(caseOverdue).length;
+  get('case-count').textContent=open.length+' 筆未結案'+(overdue?' · '+overdue+' 筆已逾處理期限':'');
   host.replaceChildren();
   if(!open.length)add(host,'p','目前沒有未結異常。','empty');
   for(const item of open)host.append(caseCard(item));
@@ -310,6 +316,7 @@ function caseCard(item){
   const top=add(card,'div','','row-top');
   add(top,'h3',item.orderNumber);
   add(top,'span',item.status,'tag '+(item.status==='已結案'?'running':'attention'));
+  if(caseOverdue(item))add(card,'p','處理期限已過，請追蹤接手部門。','case-overdue');
   add(card,'p',item.issue);
   if(item.supplyNumber)add(card,'p','供應鏈 '+item.supplyNumber+' · 廠長主責','detail');
   add(card,'p',item.owner+' · '+item.due+' 前處理','detail');
