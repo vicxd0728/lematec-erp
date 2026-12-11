@@ -8,7 +8,7 @@ const {spawn}=require('node:child_process'),path=require('node:path'),os=require
  const orders=base.orders.slice(0,2);if(orders.length!==2)throw Error('synthetic orders absent');
  const browser=await chromium.launch({headless:true,...(process.env.QA_BROWSER_PATH?{executablePath:process.env.QA_BROWSER_PATH}:{})});
  try{for(const width of [1440,390]){
-  const page=await browser.newPage({viewport:{width,height:900}});let writes=0;
+  const page=await browser.newPage({viewport:{width,height:900}});let writes=0,lost=false,unlinkOperation=null;
   let job={id:'00000000-0000-4000-8000-000000000900',material_sku:'QA-PART',status:'加工中',work_number:'QA-JOB',quantity:50,steps:[{type:'加工',supplier:'QA 廠'}],current_step:0,due_date:'2026-12-31',version:1,events:[]};
   let needs=[12,15];
   await page.addInitScript(()=>{localStorage.setItem('lt','test');localStorage.setItem('lr','vic');sessionStorage.setItem('lematec_admin_pin_verified_vic','1');});
@@ -18,9 +18,12 @@ const {spawn}=require('node:child_process'),path=require('node:path'),os=require
    if(u.pathname==='/api/supply/jobs')return r.fulfill({json:{ok:true,rows:[job]}});
    if(u.pathname==='/api/supply/write'){
     const req=r.request().postDataJSON();writes++;
-    if(!job.events.some(e=>e.detail.order_id===req.order_id)){
-     const i=orders.findIndex(o=>o.id===req.order_id);job.events.push({event_id:req.operation_id,action:'link_shortage_order',detail:{order_id:req.order_id,material_sku:'QA-PART',needed:needs[i],missing:needs[i]}});job.related_order||=req.order_id;job.version++;
+    if(!job.events.some(e=>e.event_id===req.operation_id)){
+     const i=orders.findIndex(o=>o.id===req.order_id);job.events.push({event_id:req.operation_id,action:req.action,detail:{order_id:req.order_id,material_sku:'QA-PART',needed:needs[i],missing:needs[i],reason:req.reason}});
+     if(req.action==='unlink_shortage_order'&&job.related_order===req.order_id)job.related_order=orders[1].id;
+     if(req.action==='link_shortage_order')job.related_order||=req.order_id;job.version++;
     }
+    if(req.action==='unlink_shortage_order'){if(unlinkOperation&&unlinkOperation!==req.operation_id)throw Error('retry changed operation');unlinkOperation=req.operation_id;if(!lost){lost=true;return r.abort('failed');}}
     return r.fulfill({json:{ok:true,row:job}});
    }
    if(u.pathname==='/api/orders/readiness')return r.fulfill({json:{source:'notion+supabase',readAt:new Date().toISOString(),rows:orders.map((o,i)=>({id:o.id,number:o.number,erpStatus:'待領料',state:'shortage',due:'2026-12-20',lines:[{code:'QA-PART',needed:needs[i],stock:0,missing:needs[i]}]}))}});
@@ -31,7 +34,13 @@ const {spawn}=require('node:child_process'),path=require('node:path'),os=require
   const panel=page.locator('#supply-list');await panel.getByText(/目前需求 12、缺 12/).waitFor();await panel.getByText(/目前需求 15、缺 15/).waitFor();
   if(await panel.locator('article').count()!==1||writes!==2||job.events.length!==2)throw Error('job or association duplicated');
   needs=[20,15];await page.locator('#refresh').click();await panel.getByText(/目前需求 20、缺 20/).waitFor();
+  let card=page.locator('#formal-readiness-items article').first();await card.getByRole('button',{name:'解除關聯 QA-JOB'}).click();
+  await page.locator('#dialog-body').getByRole('button',{name:'確認解除關聯'}).click();await page.getByText('請填寫解除原因後再確認。').waitFor();if(writes!==2)throw Error('empty reason sent');
+  await page.locator('#dialog-body textarea').fill('選錯工作單');await page.locator('#dialog-body').getByRole('button',{name:'確認解除關聯'}).click();await page.getByText(/結果尚未確認/).waitFor();
+  await page.getByRole('button',{name:'續接原關聯'}).click();await page.getByText(/已記錄解除關聯/).waitFor();
+  await card.getByRole('button',{name:'確認關聯 QA-JOB'}).waitFor();await panel.getByText(/目前需求 15、缺 15/).waitFor();
+  if(await panel.getByText(/目前需求 20、缺 20/).count()!==0||job.events.length!==3||writes!==4)throw Error('unlink affected other order or duplicated event');
   if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth))throw Error('horizontal overflow');
-  console.log(JSON.stringify({width,orders:2,oneJob:true,currentDemandUpdates:true,writes,stockWrites:0}));await page.close();
+  console.log(JSON.stringify({width,orders:2,oneJob:true,currentDemandUpdates:true,unlinkRetry:true,reasonRequired:true,otherOrderPreserved:true,writes,stockWrites:0}));await page.close();
  }}finally{await browser.close();server.kill();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

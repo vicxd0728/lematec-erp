@@ -619,6 +619,18 @@ test('order-linked supply empty state distinguishes hidden archived work from no
   assert.match(rendered,/此訂單未找到關聯外包工作/);
 });
 
+test('supply order history respects removal and later relink without removing other order',()=>{
+  const ctx=setup(),a='00000000-0000-4000-8000-000000000811',b='00000000-0000-4000-8000-000000000812';
+  const job={related_order:b,material_sku:'QA-PART',events:[
+    {action:'link_shortage_order',detail:{order_id:a,material_sku:'QA-PART'}},
+    {action:'link_shortage_order',detail:{order_id:b,material_sku:'QA-PART'}},
+    {action:'unlink_shortage_order',detail:{order_id:a,reason:'選錯工作單'}}]};
+  assert.equal(ctx.supplyHasOrder(job,a),false);assert.equal(ctx.supplyHasOrder(job,b),true);
+  assert.equal(ctx.supplyEventLabel(job.events[2]),'解除缺料訂單關聯');
+  job.events.push({action:'link_shortage_order',detail:{order_id:a,material_sku:'QA-PART'}});
+  assert.equal(ctx.supplyHasOrder(job,a),true);assert.equal(ctx.supplyOrderLinks(job).length,2);
+});
+
 test('original production schedule remains available in its own view', () => {
   const ctx = setup();
   vm.runInContext("progressCenterView='legacy'", ctx);

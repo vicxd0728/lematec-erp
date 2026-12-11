@@ -107,7 +107,7 @@ function harness({notionTypes=[],notionSuppliers=[],notionFails=false}={}){
     return {status:response.status,data:await response.json()};
   };
   const receiptStatus=async(id,role='manager')=>{const response=await ctx.erpSupplyReceiptStatus(new Request('https://erp.test/api/supply/receipt-status?job_id='+id,{headers:{'X-ERP-Role':role}}),{},{});return {status:response.status,data:await response.json()};};
-  return {call,catalog,list,receiptStatus,jobs,suppliers,templates,workTypes,materials,receipts,inboundItems,materialRows,transactions,inventoryWrites,assess:ctx.supplyReceiptAssessment};
+  return {call,catalog,list,receiptStatus,jobs,suppliers,templates,workTypes,materials,receipts,inboundItems,materialRows,transactions,inventoryWrites,assess:ctx.supplyReceiptAssessment,links:ctx.supplyLinkedOrders};
 }
 
 test('supply receipt endpoint reads exact receipt and inventory proof without mutating stock',async()=>{
@@ -178,6 +178,27 @@ test('multiple order links preserve original, deduplicate and reject stale retri
   assert.equal(response.status,409);assert.equal(h.jobs.get(id).events.length,2);
   const other=op(806);h.jobs.set(other,{id:other,material_sku:'WRONG',status:'加工中',version:1,events:[],steps:[]});
   response=await h.call({...cmd,job_id:other,operation_id:op(807)});assert.equal(response.status,400);
+  assert.equal(h.inventoryWrites.length,0);
+});
+
+test('unlink records reason, keeps other orders, supports lost receipt and relink without inventory writes',async()=>{
+  const h=harness(),id=op(840),a=op(841),b=op(842);h.materials.add('QA-PART');
+  h.jobs.set(id,{id,material_sku:'QA-PART',status:'加工中',version:1,events:[],steps:[]});
+  const link=(order_id,operation_id,expected_version)=>({action:'link_shortage_order',job_id:id,order_id,operation_id,expected_version});
+  assert.equal((await h.call(link(a,op(843),1))).status,200);
+  assert.equal((await h.call(link(b,op(844),2))).status,200);
+  const remove={action:'unlink_shortage_order',job_id:id,order_id:a,operation_id:op(845),expected_version:3,reason:'選錯工作單'};
+  assert.equal((await h.call(remove,{},'warehouse')).status,403);
+  assert.equal((await h.call({...remove,reason:''})).status,400);
+  let result=await h.call(remove,{},'manager');assert.equal(result.status,200);
+  assert.equal(h.jobs.get(id).related_order,b);assert.deepEqual(Array.from(h.links(h.jobs.get(id)),x=>x.order_id),[b]);
+  assert.equal(h.jobs.get(id).events[2].detail.reason,'選錯工作單');
+  result=await h.call(remove,{},'manager');assert.equal(result.data.existing,true);assert.equal(h.jobs.get(id).events.length,3);
+  assert.equal((await h.call({...remove,operation_id:op(846),expected_version:3})).status,409);
+  assert.equal((await h.call(link(a,op(847),4))).status,200);
+  assert.equal(h.links(h.jobs.get(id)).length,2);assert.equal(h.inventoryWrites.length,0);
+  const last={...remove,order_id:b,operation_id:op(848),expected_version:5};assert.equal((await h.call(last)).status,200);
+  assert.deepEqual(Array.from(h.links(h.jobs.get(id)),x=>x.order_id),[a]);
   assert.equal(h.inventoryWrites.length,0);
 });
 

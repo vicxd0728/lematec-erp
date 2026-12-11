@@ -5343,7 +5343,8 @@ function supplyLinkedOrders(job) {
   if (ERP_SUPPLY_ID.test(cleanText(job.related_order))) found.set(canonicalNotionId(job.related_order),{order_id:job.related_order});
   for (const event of Array.isArray(job.events)?job.events:[]) {
     const detail=event?.detail||{};
-    if(event?.action!=='link_shortage_order'||!ERP_SUPPLY_ID.test(cleanText(detail.order_id))) continue;
+    if(!['link_shortage_order','unlink_shortage_order'].includes(event?.action)||!ERP_SUPPLY_ID.test(cleanText(detail.order_id))) continue;
+    if(event.action==='unlink_shortage_order'){found.delete(canonicalNotionId(detail.order_id));continue;}
     if(detail.material_sku&&cleanSku(detail.material_sku)!==cleanSku(job.material_sku)) continue;
     found.set(canonicalNotionId(detail.order_id),{order_id:detail.order_id,needed:detail.needed,missing:detail.missing,recorded_at:event.recorded_at});
   }
@@ -5600,6 +5601,15 @@ async function erpSupplyWrite(request, env, cors) {
       if (readiness?.state!=='shortage'||!line||!(Number(line.needed)>0)||!(Number(line.missing)>0)) return resp400(cors,'此工作料號不是原訂單目前確認的缺料，請重新核對');
       if(!current.related_order) changes.related_order=order.id;
       detail={order_id:order.id,material_sku:current.material_sku,needed:Number(line.needed),missing:Number(line.missing),readiness:'shortage',note:'僅追蹤關聯，不預留或異動庫存'};
+    } else if (action==='unlink_shortage_order') {
+      if (!['vic','manager','purchase'].includes(role)) return new Response(JSON.stringify({error:'只有廠長、採購或 Vic 可解除缺料關聯'}),{status:403,headers:jh(cors)});
+      const orderId=supplyText(body?.order_id,40),reason=supplyText(body?.reason,500);
+      if(!ERP_SUPPLY_ID.test(orderId)) return resp400(cors,'原訂單 ID 無效');
+      if(!reason) return resp400(cors,'請填寫解除原因');
+      const links=supplyLinkedOrders(current),matched=links.find(link=>canonicalNotionId(link.order_id)===canonicalNotionId(orderId));
+      if(!matched) return supplyConflict(cors,'此關聯已不存在或已有變更，請重新讀取');
+      if(canonicalNotionId(current.related_order)===canonicalNotionId(orderId)) changes.related_order=links.find(link=>canonicalNotionId(link.order_id)!==canonicalNotionId(orderId))?.order_id||null;
+      detail={order_id:matched.order_id,material_sku:current.material_sku,reason,previous:matched,note:'僅解除追蹤關係，未異動訂單、工作單流程或庫存'};
     } else if (action==='edit') {
       const editableStep=['待送出','加工中'].includes(current.status);
       if (!editableStep&&!['待決定','已結案'].includes(current.status)) return resp400(cors,'此工作已進入正式入料流程，不能再修改');
