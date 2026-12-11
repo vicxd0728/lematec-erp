@@ -121,6 +121,7 @@ dialog::backdrop { background:#070d12cb; }
 #order-search { flex:1; min-width:140px; color:var(--fg); background:var(--raised); border:1px solid var(--line); border-radius:7px; padding:7px 10px; }
 .find-row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:12px 0 6px; }
 .find-row input { flex:1; min-width:140px; min-height:44px; color:var(--fg); background:var(--raised); border:1px solid var(--line); border-radius:7px; padding:7px 10px; }
+.find-row select { flex:1; min-width:140px; min-height:44px; color:var(--fg); background:var(--raised); border:1px solid var(--line); border-radius:7px; padding:7px 10px; }
 #shortage-count { margin-bottom:8px; }
 #more-shortages { margin-top:10px; }
 #more-orders { margin-top:12px; }
