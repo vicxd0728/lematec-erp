@@ -79,9 +79,13 @@ jobs:
           path.write_text(source.replace(marker, f'<span class="topbar-version" data-erp-version>{version}</span>'), encoding='utf-8', newline='\n')
           floor_path = Path('_publish/workstation/index.html')
           floor = floor_path.read_text(encoding='utf-8')
-          floor_versions = re.findall(r'<span class="version" data-floor-version>(V\.[1-9][0-9]*)</span>', floor)
+          floor_versions = re.findall(r'<span data-floor-version>(V\.[1-9][0-9]*)</span>', floor)
           if len(floor_versions) != 1:
               raise SystemExit('Standalone floor version missing, invalid or duplicated')
+          floor_marker = '<span data-floor-build>ERP V.LOCAL</span>'
+          if floor.count(floor_marker) != 1:
+              raise SystemExit('Standalone floor build marker missing or duplicated')
+          floor = floor.replace(floor_marker, f'<span data-floor-build>ERP {version}</span>')
           for asset in ('erp-workstation.js', 'erp-workstation-floor.js'):
               floor = floor.replace(f'src="/{asset}"', f'src="/{asset}?build={version}"')
           floor_path.write_text(floor, encoding='utf-8', newline='\n')
@@ -91,6 +95,10 @@ jobs:
           if manager.count(marker) != 1:
               raise SystemExit('Manager pilot runtime marker missing or duplicated')
           manager = manager.replace(marker, f'data-manager-runtime="erp" data-manager-build="{version}"')
+          manager_marker = '<span class="build-version" data-manager-version>ERP V.LOCAL</span>'
+          if manager.count(manager_marker) != 1:
+              raise SystemExit('Manager visible build marker missing or duplicated')
+          manager = manager.replace(manager_marker, f'<span class="build-version" data-manager-version>ERP {version}</span>')
           manager = manager.replace('試行 · 合成資料', '正式 ERP').replace('正在讀取試行資料…', '正在讀取正式 ERP 資料…')
           manager = manager.replace('./app.js"', f'./app.js?build={version}"').replace('./style.css"', f'./style.css?build={version}"')
           manager_path.write_text(manager, encoding='utf-8', newline='\n')
@@ -210,6 +218,8 @@ jobs:
                       and '/api/workstation/' in workstation_script
                       and 'renderCheckpoints' in workstation_script and 'renderQc' in workstation_script
                       and manager == expected_manager and 'data-manager-runtime="erp"' in manager
+                      and f'data-floor-build>ERP {build_version}</span>' in home
+                      and f'data-manager-version>ERP {build_version}</span>' in manager
                       and 'id="return-erp"' in manager and '正式 ERP' in manager
                       and '/api/manager/' in manager_script and 'X-ERP-Role' in manager_script):
                       print('Standalone floor and formal manager entries verified for ' + build_version)

@@ -23,6 +23,7 @@ h3 { font-size:1.02rem; }
 .head-inner { min-height:64px; display:flex; align-items:center; gap:22px; flex-wrap:wrap; }
 .brand { color:var(--fg); font-weight:800; letter-spacing:.12em; text-decoration:none; }
 .brand small { color:var(--accent); }
+.build-version { color:var(--muted); font-size:.78rem; white-space:nowrap; }
 .head-inner nav { display:flex; gap:2px; }
 .head-inner nav a { min-height:44px; display:grid; place-items:center; padding:0 10px; text-decoration:none; border-bottom:2px solid transparent; color:var(--muted); }
 .head-inner a[aria-current] { border-color:var(--accent); color:var(--fg); }
