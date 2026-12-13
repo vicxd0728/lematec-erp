@@ -1186,6 +1186,7 @@ function atomicWorkstation(sql,payload,now) {
 }
 
 export async function workstationStorage(request,storage) {
+  let committed=false;
   try {
     const payload=await request.json();
     const activation=payload.actorRole==='floor-invite'&&payload.kind==='access-activate';
@@ -1198,10 +1199,12 @@ export async function workstationStorage(request,storage) {
       await runWorkstationClocks(storage);
     }
     const result=storage.transactionSync(()=>atomicWorkstation(storage.sql,payload,Date.now()));
+    committed=true;
     if(payload.kind==='event')await runWorkstationClocks(storage);
     return Response.json(result);
   } catch (error) {
-    return Response.json({error:error.status?error.message:'生產回報服務暫未確認。請重新讀取或續接原操作。'},
+    return Response.json({error:error.status?error.message:'生產回報服務暫未確認。請重新讀取或續接原操作。',
+      code:error.status&&!committed?'workstation_rejected_before_write':'workstation_result_unknown'},
       {status:error.status||500});
   }
 }

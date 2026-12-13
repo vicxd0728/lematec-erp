@@ -48,3 +48,14 @@ test('a proven pre-write rejection releases the order for a different operation'
   assert.equal((await gate.run({key:'QA-NEXT',signature:'NEXT',execute:async()=>{writes++;return {state:'confirmed'};}})).state,'confirmed');
   assert.equal(writes,1);
 });
+
+test('a crash after writing a confirmed receipt does not strand the next operation',async()=>{
+  const {gate,storage}=await fixture();let loseDelete=true,writes=0;
+  const originalDelete=storage.delete;
+  storage.delete=async key=>{if(key==='pending'&&loseDelete){loseDelete=false;throw Error('synthetic crash');}return originalDelete(key);};
+  const saved={key:'QA-EDIT',signature:'EDIT',cacheResult:true,execute:async()=>{writes++;return {state:'confirmed',value:'receipt'};}};
+  await assert.rejects(()=>gate.run(saved));
+  assert.equal((await gate.run(saved)).replayed,true);
+  assert.equal((await gate.run({key:'QA-NEXT',signature:'NEXT',execute:async()=>({state:'confirmed'})})).state,'confirmed');
+  assert.equal(writes,1);
+});

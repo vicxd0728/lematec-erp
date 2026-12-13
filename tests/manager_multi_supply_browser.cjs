@@ -27,11 +27,15 @@ const {spawn}=require('node:child_process'),path=require('node:path'),os=require
     return r.fulfill({json:{ok:true,row:job}});
    }
    if(u.pathname==='/api/orders/readiness')return r.fulfill({json:{source:'notion+supabase',readAt:new Date().toISOString(),rows:orders.map((o,i)=>({id:o.id,number:o.number,erpStatus:'待領料',state:'shortage',due:'2026-12-20',lines:[{code:'QA-PART',needed:needs[i],stock:0,missing:needs[i]}]}))}});
-   const response=await fetch(origin+u.pathname+u.search,{headers:{'X-ERP-Pilot-Role':'vic'}});const body=await response.json();if(u.pathname.endsWith('/today')){body.source='erp';body.synthetic=false;body.orders[0].batches=[{batch:1,crew:3},{batch:2,handoffId:'qa-receipt',handoffQuantity:5}];}return r.fulfill({status:response.status,json:body});
+   const response=await fetch(origin+u.pathname+u.search,{headers:{'X-ERP-Pilot-Role':'vic'}});const body=await response.json();if(u.pathname.endsWith('/today')){body.source='erp';body.synthetic=false;body.orders[0].number=null;delete body.orders[0].done;body.orders[0].daily=10;body.orders[0].batches=[{batch:1,crew:3},{batch:2,handoffId:'qa-receipt',handoffQuantity:5},{batch:3,handoffId:'qa-incomplete'}];}return r.fulfill({status:response.status,json:body});
   });
   await page.goto(url);await page.getByText('待領料 2 筆',{exact:false}).waitFor();await page.locator('#formal-readiness summary').click();
   await page.locator('#orders').getByText('批次 1 · 現場 3 人作業').waitFor();
   await page.locator('#orders').getByText('批次 2 · 已送檢 5 件').waitFor();
+  await page.locator('#orders').getByText('批次 3 · 送檢數量待核對').waitFor();
+  const incomplete=page.locator('#orders article').filter({hasText:'訂單號待核對'});
+  await incomplete.getByText('今日回報：尚無紀錄').waitFor();
+  if(await incomplete.locator('progress').count())throw Error('missing report displayed as progress');
   for(let i=0;i<2;i++){
    const card=page.locator('#formal-readiness-items article').nth(i);await card.getByRole('button',{name:'確認關聯 QA-JOB'}).click();
    if(i===0){

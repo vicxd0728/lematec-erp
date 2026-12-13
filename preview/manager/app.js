@@ -331,8 +331,8 @@ function renderOrders(){
   const status=get('order-status-filter').value;
   const visible=current.orders.filter(order=>(filter==='all'||filter==='running'&&order.erpStatus==='生產中'||
     filter==='attention'&&order.safety||filter==='overdue'&&isOverdue(order))&&(!status||order.erpStatus===status)&&(!term||[order.number,order.sku].some(value=>value?.toLowerCase().includes(term))));
-  visible.sort((a,b)=>(a.startAt||'').localeCompare(b.startAt||'')||
-    (a.due||'9999').localeCompare(b.due||'9999')||a.number.localeCompare(b.number));
+  visible.sort((a,b)=>(a.startAt||'9999').localeCompare(b.startAt||'9999')||
+    (a.due||'9999').localeCompare(b.due||'9999')||(a.number||'').localeCompare(b.number||''));
   get('order-find').hidden=!hosted;
   get('order-result-count').textContent=(filter==='overdue'?'逾期訂單':filter==='attention'?'待確認工單':filter==='running'?'生產中':'工單')+(status?' · '+status:'')+' · 符合 '+visible.length+' 筆';
   get('more-orders').hidden=!hosted||visible.length<=orderLimit;
@@ -374,8 +374,9 @@ function renderSupply(){
     }
     return;
   }
-  const rows=current.orders.filter(order=>order.supply).sort((a,b)=>a.supply.promised.localeCompare(b.supply.promised));
-  const overdue=rows.filter(({supply})=>supply.received<supply.expected&&supply.promised<current.day).length;
+  const rows=current.orders.filter(order=>order.supply).sort((a,b)=>(a.supply.promised||'9999').localeCompare(b.supply.promised||'9999'));
+  const supplyLate=job=>job.received!=null&&job.expected!=null&&job.promised&&job.received<job.expected&&job.promised<current.day;
+  const overdue=rows.filter(({supply})=>supplyLate(supply)).length;
   section.hidden=false;
   get('supply-erp').hidden=!hosted;
   get('supply-count').textContent='廠長主責 · 採購協助 · '+rows.length+' 筆追蹤 · '+overdue+' 筆回廠逾期';
@@ -385,12 +386,12 @@ function renderSupply(){
     const job=order.supply;
     const card=add(list,'article','','case');
     const top=add(card,'div','','row-top');
-    const late=job.received<job.expected&&job.promised<current.day;
+    const late=supplyLate(job);
     add(top,'h3',job.workNumber+' · '+job.sku);
     add(top,'span',late?'回廠逾期':job.stage,'tag attention');
     add(card,'p',job.supplier+' · '+order.number,'detail');
     add(card,'p','承諾回廠 '+job.promised+' · 生產需求 '+job.needBy,'detail');
-    add(card,'p','應回 '+job.expected+' 件 · 已回 '+job.received+' 件 · '+(job.available===null?'可用量待確認':'可用 '+job.available+' 件'),'detail');
+    add(card,'p','應回 '+(job.expected==null?'待確認':job.expected+' 件')+' · 已回 '+(job.received==null?'待確認':job.received+' 件')+' · '+(job.available==null?'可用量待確認':'可用 '+job.available+' 件'),'detail');
     const controls=add(card,'div','','row-actions');
     controls.append(button('查看供應鏈詳情',()=>showOrder(order.id)));
     const existing=openCases().find(item=>item.supplyId===job.id);
@@ -420,7 +421,7 @@ function orderRow(order){
   article.dataset.order=order.id;
   const top=add(article,'div','','row-top');
   const identity=add(top,'div');
-  add(identity,'h3',order.number+' · '+(order.sku||'料號待核對'));
+  add(identity,'h3',(order.number||'訂單號待核對')+' · '+(order.sku||'料號待核對'));
   add(identity,'p',order.label+' · '+order.owner,'detail');
   add(top,'span',order.erpStatus,'tag '+(order.safety?'attention':order.erpStatus==='生產中'?'running':''));
   if(order.erpStatus==='待領料'&&shortageRows?.some(row=>row.id===order.id))add(article,'p','待領料 · 已確認缺料，請查看缺料明細。','case-overdue');
@@ -429,7 +430,7 @@ function orderRow(order){
   add(amounts,'span',order.planned==null?'訂單需求：待核對':'訂單需求：'+order.planned+' 件','detail');
   add(amounts,'span',order.cumulative==null?'累計報工：尚無紀錄':'累計報工：'+order.cumulative+' 件','detail');
   add(article,'p',order.startAt?'預計開工 '+timestamp(order.startAt):order.daily==null?'今日目標未設定':'今日目標 '+order.daily+' 件','detail');
-  if(order.done!==null&&order.daily>0){
+  if(order.done!=null&&order.daily>0){
     const bar=add(article,'progress','','bar');
     bar.max=order.daily;bar.value=Math.min(order.done,order.daily);
     bar.setAttribute('aria-label','今日已回報完成件數');
@@ -437,7 +438,7 @@ function orderRow(order){
   add(article,'p',(order.safety?order.safety.request+' · ':'')+'交期 '+(order.due||'未填')+(isOverdue(order)?' · 已逾期':''),'detail');
   for(const batch of order.batches||[]){
     if(batch.crew)add(article,'p','批次 '+batch.batch+' · 現場 '+batch.crew+' 人作業','detail');
-    if(batch.handoffId)add(article,'p','批次 '+batch.batch+' · 已送檢 '+batch.handoffQuantity+' 件','detail');
+    if(batch.handoffId)add(article,'p','批次 '+batch.batch+' · '+(batch.handoffQuantity==null?'送檢數量待核對':'已送檢 '+batch.handoffQuantity+' 件'),'detail');
   }
   const actions=add(article,'div','','row-actions');
   actions.append(button('查看原單',()=>showOrder(order.id)));

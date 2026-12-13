@@ -1377,18 +1377,18 @@ async function erpWorkstation(request,env,cors,url,orderGuarded=false) {
     }
     const issue=await workstationSource(env,organization.id,order);
     if(markIssued){
-      if(!issue.issueConfirmed)return reply({error:issue.block||'領料憑證待核對。'},409);
+      if(!issue.issueConfirmed)return reply({error:issue.block||'領料憑證待核對。',code:'order_rejected_before_write'},409);
       orderMayHaveWritten=true;
       const erpStatus=await workstationAdvanceOrder(notionToken,order,'待領料','待排程');
-      if(!['待排程','生產中'].includes(erpStatus))return reply({error:'原單狀態已改變，請核對領料回執。'},409);
+      if(!['待排程','生產中'].includes(erpStatus))return reply({error:'原單狀態已改變，請核對領料回執。',code:'order_rejected_before_write'},409);
       return reply({ok:true,erpStatus});
     }
     if(markStarted){
       if(!issue.writable||!['待排程','生產中'].includes(order.erpStatus)){
-        return reply({error:issue.block||'須先確認正式領料才可開始生產。'},409);
+        return reply({error:issue.block||'須先確認正式領料才可開始生產。',code:'order_rejected_before_write'},409);
       }
       orderMayHaveWritten=true;
-      if(await workstationAdvanceOrder(notionToken,order,'待排程','生產中')!=='生產中')return reply({error:'原單狀態已改變，請重新讀取。'},409);
+      if(await workstationAdvanceOrder(notionToken,order,'待排程','生產中')!=='生產中')return reply({error:'原單狀態已改變，請重新讀取。',code:'order_rejected_before_write'},409);
       return reply({ok:true,erpStatus:'生產中'});
     }
     const source=customerProduction?{...issue,customerProduction:true,pickingId:null,formalIssue:issue.writable,
@@ -1435,6 +1435,9 @@ async function erpWorkstation(request,env,cors,url,orderGuarded=false) {
           startConflict:settled.data},409);
       }
     }
+    // Workstation storage rolls back the submitted event on a 409. A normal
+    // validation conflict must not strand this order in the unknown fence.
+    if(status===409&&command?.type==='start'&&data?.code==='workstation_rejected_before_write')return reply({...data,code:'order_rejected_before_write'},status);
     return reply(status===200?{...data,source}:data,status);
   }catch{
     if(list)return reply({error:'暫時無法讀取生產訂單。請按「重新讀取」。'},503);

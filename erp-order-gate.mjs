@@ -1,6 +1,5 @@
-// Candidate per-order gate. The caller must route every mutating path for the
-// same original order through the same durable object; this module alone is
-// not a production integration and cannot serialize direct Notion edits.
+// ERP per-order gate. Covered mutation paths share the same durable object;
+// direct Notion edits do not pass through this guard.
 export class OrderGate {
   constructor(storage){this.storage=storage;this.busy=false;}
   async run({key,signature,execute,reconcile,cacheResult=false}){
@@ -15,6 +14,10 @@ export class OrderGate {
       const receipt=cacheResult?await this.storage.get('receipt:'+key):null;
       if(receipt){
         if(receipt.signature!==signature)return {state:'conflict'};
+        // A crash between recording the receipt and clearing its own pending
+        // marker must not block later, unrelated operations on this order.
+        const pending=await this.storage.get('pending');
+        if(pending?.key===key&&pending.signature===signature)await this.storage.delete('pending');
         return {state:'confirmed',replayed:true,value:receipt.value};
       }
       const prior=await this.storage.get('pending');

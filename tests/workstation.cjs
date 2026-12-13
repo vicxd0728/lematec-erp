@@ -96,6 +96,20 @@ test('an accepted start with a changed original order is paused once and retains
   await send({...conflict,actorRole:'manager'},409);
 });
 
+test('post-commit alarm error never claims the accepted start was rejected before writing',async t=>{
+  const {source,command,send,db,storage}=await fixture();
+  t.after(()=>db.close());
+  const batch=randomUUID();
+  await send({command:command('dispatch',batch,0,0,0,{requestId:batch,batchQuantity:10})});
+  storage.setAlarm=async()=>{throw Object.assign(Error('synthetic alarm failure'),{status:409});};
+  const start=command('start',batch,1,10,0,{crewSize:2});
+  const result=await send({command:start},409);
+  assert.equal(result.code,'workstation_result_unknown');
+  const events=db.prepare('SELECT body FROM floor_events WHERE batch_id=? ORDER BY sequence').all(batch).map(row=>JSON.parse(row.body));
+  assert.equal(events.filter(event=>event.type==='start').length,1);
+  assert.equal(events.at(-1).requestId,start.requestId);
+});
+
 test('manager batch summary follows the exact order and never exposes events to other roles',async t=>{
   const {source,command,send,db}=await fixture();
   t.after(()=>db.close());
