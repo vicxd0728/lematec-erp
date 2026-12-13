@@ -11,7 +11,7 @@ create table if not exists public.erp_supply_operation_ids (
   recorded_at timestamptz not null default now()
 );
 alter table public.erp_supply_operation_ids enable row level security;
-revoke all on public.erp_supply_operation_ids from public, anon, authenticated;
+revoke all on public.erp_supply_operation_ids from public, anon, authenticated, service_role;
 
 do $$
 begin
@@ -42,9 +42,11 @@ end $$;
 
 create or replace function public.erp_supply_guard_operation_ids()
 returns trigger language plpgsql security definer set search_path = '' as $$
-declare item jsonb; pos integer; old_count integer:=0; claimed record;
+declare item jsonb; pos integer; old_count integer:=0; inserted_count integer; claimed record;
 begin
+  if new.events is null or jsonb_typeof(new.events)<>'array' then raise exception 'SUPPLY_OPERATION_ID_INVALID'; end if;
   if tg_op='UPDATE' then
+    if old.events is null or jsonb_typeof(old.events)<>'array' then raise exception 'SUPPLY_HISTORY_IMMUTABLE'; end if;
     if (new.id,new.organization_id) is distinct from (old.id,old.organization_id) then raise exception 'SUPPLY_JOB_ID_IMMUTABLE'; end if;
     old_count:=jsonb_array_length(old.events);
     if jsonb_array_length(new.events)<old_count then raise exception 'SUPPLY_HISTORY_IMMUTABLE'; end if;
@@ -67,9 +69,13 @@ begin
       insert into public.erp_supply_operation_ids(operation_id,organization_id,job_id,action,request_hash)
       values((item->>'event_id')::uuid,new.organization_id,new.id,coalesce(item->>'action',''),item->>'request_hash')
       on conflict(operation_id) do nothing;
+      get diagnostics inserted_count = row_count;
       select organization_id,job_id,action,request_hash into claimed from public.erp_supply_operation_ids where operation_id=(item->>'event_id')::uuid;
       if (claimed.organization_id,claimed.job_id,claimed.action,claimed.request_hash) is distinct from
          (new.organization_id,new.id,coalesce(item->>'action',''),item->>'request_hash') then
+        raise exception 'SUPPLY_OPERATION_ID_CONFLICT';
+      end if;
+      if tg_op='INSERT' and inserted_count=0 and not exists(select 1 from public.erp_supply_jobs where id=new.id and organization_id=new.organization_id) then
         raise exception 'SUPPLY_OPERATION_ID_CONFLICT';
       end if;
       -- Repeating an existing event inside a job history is never a new operation.

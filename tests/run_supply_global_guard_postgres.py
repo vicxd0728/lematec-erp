@@ -31,6 +31,7 @@ with psycopg.connect(dsn,autocommit=True) as db:
     assert db.execute("select to_regclass('public.inventory_balances') is null").fetchone()[0]
     assert db.execute("select relrowsecurity from pg_class where oid='public.erp_supply_operation_ids'::regclass").fetchone()[0]
     assert not db.execute("select has_table_privilege('anon','public.erp_supply_operation_ids','select')").fetchone()[0]
+    assert not db.execute("select has_table_privilege('service_role','public.erp_supply_operation_ids','select')").fetchone()[0]
     try:
         db.execute('update public.erp_supply_jobs set events=events || %s::jsonb where id=%s',(json.dumps([event(first)]),b))
         raise AssertionError('legacy duplicate must fail')
@@ -41,6 +42,11 @@ with psycopg.connect(dsn,autocommit=True) as db:
         raise AssertionError('history rewrite must fail')
     except psycopg.Error as exc:
         assert 'SUPPLY_HISTORY_IMMUTABLE' in str(exc)
+    try:
+        db.execute('update public.erp_supply_jobs set events=null where id=%s',(a,))
+        raise AssertionError('null history must fail')
+    except psycopg.Error as exc:
+        assert 'SUPPLY_OPERATION_ID_INVALID' in str(exc)
 
 barrier=Barrier(2)
 def race(job):
@@ -60,4 +66,10 @@ with psycopg.connect(dsn,autocommit=True) as db:
     assert db.execute("select count(*) from public.erp_supply_jobs j cross join lateral jsonb_array_elements(j.events) e where e->>'event_id'=%s",(shared,)).fetchone()[0]==1
     loser=a if result[0]=='conflict' else b
     assert db.execute('select jsonb_array_length(events) from public.erp_supply_jobs where id=%s',(loser,)).fetchone()[0]==(1 if loser==a else 0)
+    db.execute('delete from public.erp_supply_jobs where id=%s',(a,))
+    try:
+        db.execute('insert into public.erp_supply_jobs(id,organization_id,work_number,title,steps,events) values(%s,%s,%s,%s,%s::jsonb,%s::jsonb)',(a,org,'QA-A','QA-A','[{}]',json.dumps([event(first)])))
+        raise AssertionError('deleted job must not free operation id')
+    except psycopg.Error as exc:
+        assert 'SUPPLY_OPERATION_ID_CONFLICT' in str(exc)
     print('isolated PostgreSQL: legacy backfill, repeat migration, RLS, immutable history, cross-job race: PASS; no inventory tables')
