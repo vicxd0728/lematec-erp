@@ -9,6 +9,7 @@ const style=html.match(/<style>[\s\S]*?<\/style>/)[0];
 const picker=cut('const THEMES=','const ADMIN_ROLE_PIN_KEY=');
 const functions=[cut('const CORDER_IMPORT_RESULT_KEY=','async function applyCorderImportPreflight('),cut('function getOrderFilters(','function getCorderSearchDraft('),cut('function updateOrderFilter(','function searchIncludesAll('),
 cut('function renderOpsBoard(){','let _healthReport='),
+cut('function dashboardInventoryRows()','function dashboardTodoItems()'),
 cut('function corderSelectionIds(','function renderCorders(){'),cut('function renderCorders(){','function pickShortageMaterialMatch('),
 cut('function inventoryReportState(){','function renderInventory(){'),
 cut('function getInventoryFilterState(','function openSelectedSafetyStockBatch('),cut('function inventoryVisualStatus(','function renderInventoryStockVisual('),
@@ -29,6 +30,7 @@ const setup=`let CURRENT_TAB='orders';const ROLE='warehouse',SORT={},boms=[],ROL
 const mats=Array.from({length:40},(_,i)=>({id:'mat-'+i,notionId:'mirror-'+i,code:'Y-QA-'+String(i+1).padStart(3,'0'),name:'隔離測試零件'+(i+1),type:'零件',stock:i===1?null:i===0?0:100+i,safe:10}));
 const orders=[{id:'order-1',no:'QA-ORDER-001',productId:'mat-0',matCode:'Y-QA-001',product:'隔離測試產品',customer:'測試客戶',orderType:'國內',created:'2026-11-03',deadline:'2026-11-10',status:'待出貨',qty:100},{id:'order-2',no:'QA-ORDER-002',productId:'mat-2',customer:'測試客戶',orderType:'國內',created:'2026-11-01',status:'生產中',qty:2}];
 const inbounds=[],leaves=[],notes=[{id:'note-1'}],noteNeedsMyAction=()=>true,loginRoleLabel=()=> '倉庫';
+Object.assign(window,{_coreLoaded:true,_notesLoaded:true,_inboundsLoaded:true,_cordersLoaded:true,_leavesLoaded:true});
 const CORDER_SEQUENCE_STATE={next_number:17000},DATA_LOAD_MODE={corders:'recent'},DATA_LOAD_DAYS={corders:30},FIRST_LOAD_DAYS=30;
 window._cordersLoaded=true;window.corders=[{id:'qa-co-1',no:'SHPTW-QA-001',matCode:'S-QA-001',matName:'隔離測試品項',matId:'qa-s-1',qty:1,status:'出貨中',buyer:'隔離測試買家',shipMethod:'測試物流',created:'2026-11-04'},{id:'qa-co-2',no:'SHPTW-QA-002',matCode:'S-QA-002',matId:'qa-s-2',qty:2,status:'已完成',buyer:'隔離測試買家',shipMethod:'測試物流',created:'2026-11-03'}];
 const getCorderSearchDraft=()=>window._CO_Q||'',nextCorderInternalNo=()=> 'SHPTW17000',corderSequenceReady=()=>true,limitedDataHint=()=>'<div class="source-strip">隔離合成 C端訂單 · 未連正式API</div>',corderReturnStatusColor=()=>({bg:'var(--bg3)',fg:'var(--text)'}),taipeiDateKey=()=> '2026-11-04';

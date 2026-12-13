@@ -7,6 +7,25 @@ const materials = '43d801b4-a787-4101-bd12-d8b8199385c7';
 const employeeDb = '55e54d96-4c08-48a5-b3b7-7ede813abe15';
 const title = name => ({properties: {員工姓名: {title: [{plain_text: name}]}}});
 
+test('production can clock outings without acquiring generic note or upload rights; viewer remains read only', async t => {
+  const {default: worker} = await import('../cloudflare-worker-green-wave-c22f-FULL-UPDATED.js');
+  let calls=0;
+  t.mock.method(globalThis,'fetch',async()=>{ calls++; throw Error('unexpected upstream request'); });
+  for(const role of ['viewer','production']){
+    const form=new FormData();
+    form.set('action','notionFileUpload');
+    form.set('token','synthetic');
+    form.set('role',role);
+    const headers={'X-ERP-Role':role};
+    const upload=await worker.fetch(new Request('https://example.test/',{method:'POST',headers,body:form}),{});
+    assert.equal(upload.status,403);
+    const body=JSON.stringify({role,token:'synthetic',method:'PATCH',endpoint:'pages/'+randomUUID(),body:{properties:{}}});
+    const edit=await worker.fetch(new Request('https://example.test/',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body}),{});
+    assert.equal(edit.status,403);
+  }
+  assert.equal(calls,0);
+});
+
 test('authenticated staff can use the leave roster and share one replay-safe outing per person', async t => {
   const {default: worker, ProductionScheduleGuard} = await import('../cloudflare-worker-green-wave-c22f-FULL-UPDATED.js');
   const db = new DatabaseSync(':memory:');
@@ -58,6 +77,14 @@ test('authenticated staff can use the leave roster and share one replay-safe out
   assert.deepEqual(new Set((await roster.json()).employees), new Set(['王同事', '李同事']));
   assert.equal((await call('?day=2026-02-30')).status, 400);
   const start = {type: 'start', id: randomUUID(), employee: '王同事', destination: '客戶拜訪'};
+  for(const role of ['vic','manager','sales','warehouse','qc','purchase','production','viewer','ai']){
+    assert.equal((await call('/roster', null, role)).status, role==='ai'?403:200, role);
+    assert.equal((await call('',null,role)).status, role==='ai'?403:200, role);
+    if(['ai','viewer'].includes(role)){
+      assert.equal((await call('',start,role)).status,403);
+      assert.equal((await call('',{type:'return',id:start.id},role)).status,403);
+    }
+  }
   assert.equal((await call('', start, 'viewer')).status, 403);
   assert.equal((await call('', {...start, employee: '手動輸入'})).status, 409);
   assert.equal((await call('', {...start, destination: ' '})).status, 400);

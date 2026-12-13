@@ -1503,7 +1503,17 @@ td{font-size:16px;padding:16px 17px;}
 .staff-outing-form{display:grid;grid-template-columns:minmax(130px,1fr) minmax(160px,2fr) auto;align-items:end;gap:10px;margin:12px 0;}
 .staff-outings label{display:grid;gap:4px;font-size:.83rem;}
 .staff-outings .inp{min-width:0;width:100%;min-height:40px;}
-.staff-outings .btn{min-height:40px;white-space:nowrap;}
+.staff-outings .btn,.staff-outings .inp{min-height:44px;}
+.staff-outings .btn{white-space:nowrap;}
+.staff-outing-presets{grid-column:2/-1;display:flex;flex-wrap:wrap;gap:6px;}
+@media(min-width:721px){.staff-outing-form [type=submit]{grid-column:3;grid-row:1;}}
+.staff-outing-presets .btn{padding:6px 12px;}
+html .staff-outings .staff-outing-presets [aria-pressed=true]{color:var(--cyan2)!important;border-color:currentColor!important;box-shadow:inset 0 -3px currentColor!important;}
+.module-tabs.leave-with-outings{grid-template-columns:repeat(4,minmax(0,1fr));}
+@media(max-width:640px){.module-tabs.leave-with-outings{grid-template-columns:repeat(2,minmax(0,1fr));}}
+.staff-outings [data-outing-status]:empty{display:none;}
+.staff-outings [data-outing-status]{padding:8px 0;color:var(--text);}
+.staff-outing-list [data-outing-return]{flex-shrink:0;}
 .staff-outing-list{list-style:none;padding:0;margin:0 0 10px;}
 .staff-outing-list li{border-top:1px solid var(--border);padding:8px 0;display:flex;align-items:center;justify-content:space-between;gap:10px;overflow-wrap:anywhere;}
 .staff-outing-list li>div{min-width:0;}
@@ -1515,7 +1525,12 @@ td{font-size:16px;padding:16px 17px;}
 .staff-outing-calendar{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;text-align:center;max-width:620px;}
 .staff-outing-calendar .btn{display:grid;place-items:center;min-width:0;min-height:44px;padding:3px 0;font-size:.83rem;}
 .staff-outing-calendar small{color:var(--text2);font-size:.69rem;}
-@media(max-width:540px){.staff-outing-form{grid-template-columns:1fr;}}
+@media(max-width:720px){
+  .staff-outing-form{grid-template-columns:minmax(0,1fr);}
+  .staff-outing-presets{grid-column:1;grid-row:3;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));}
+  .staff-outing-presets .btn{padding:5px 0;font-size:14px;}
+  .staff-outing-form .inp{font-size:16px;}
+}
 .ops-hero{display:grid;grid-template-columns:1fr auto;align-items:center;gap:18px;min-height:118px;padding:20px 26px;border-radius:20px;background:
   var(--bg2);
   border:1px solid rgba(34,211,238,.22);box-shadow:inset 0 1px 0 rgba(255,255,255,.06),0 18px 45px rgba(0,0,0,.18);}
@@ -9889,6 +9904,7 @@ function todayStr(){return taipeiDateKey(new Date());}
 
 const staffOutingsPanels={};
 function resetStaffOutings(){
+  if(window._LEAVE_SUB==='outings')window._LEAVE_SUB='record';
   for(const tab of Object.keys(staffOutingsPanels)){
     staffOutingsPanels[tab].remove();
     delete staffOutingsPanels[tab];
@@ -9932,14 +9948,17 @@ function createStaffOutingsPanel(tab){
     <h2>人員外出</h2>
     ${canWrite?`<form class="staff-outing-form">
       <label>姓名<select class="inp" required disabled><option value="">載入姓名中…</option></select></label>
-      <label>去向<input class="inp" required maxlength="80" placeholder="例如：客戶拜訪、銀行"></label>
-      <button class="btn btn-cyan" type="submit" disabled>外出</button>
+      <label>去向<input class="inp" required maxlength="80" placeholder="點選下方去向，或自行輸入"></label>
+      <div class="staff-outing-presets" role="group" aria-label="常用去向">
+        ${['送貨','取貨','銀行','拜訪'].map(place=>`<button type="button" class="btn btn-ghost" data-place="${place}" aria-pressed="false">${place}</button>`).join('')}
+      </div>
+      <button class="btn btn-blue" type="submit" disabled>登記外出</button>
     </form>`:''}
     <p class="staff-outing-meta" data-outing-status role="status"></p>
     <h3 data-outing-count>目前外出</h3>
     <div data-outing-active>載入外出狀態中…</div>
     <button class="btn btn-ghost" type="button" data-outing-refresh>更新外出狀態</button>
-    ${onBoard&&ROLES[ROLE].tabs.includes('leave')?`<button class="btn btn-ghost" type="button" onclick="openStaffOutings()">${ROLE==='viewer'?'查看外出紀錄':'前往外出登記'}</button>`:''}
+    ${onBoard&&ROLES[ROLE].tabs.includes('leave')?`<button class="btn btn-blue" type="button" onclick="openStaffOutings()">${ROLE==='viewer'?'查看外出紀錄':'外出／返回'}</button>`:''}
     <details class="staff-outing-history" data-outing-presence hidden>
       <summary>未登記外出</summary>
       <p class="staff-outing-meta"></p>
@@ -9960,7 +9979,15 @@ function createStaffOutingsPanel(tab){
   const form=panel.querySelector('form');
   const employee=form?.querySelector('select');
   const destination=form?.querySelector('input');
-  const submit=form?.querySelector('button');
+  const submit=form?.querySelector('[type=submit]');
+  const presets=panel.querySelectorAll('[data-place]');
+  const markPlace=()=>presets.forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.place===destination.value.trim())));
+  destination?.addEventListener('input',markPlace);
+  presets.forEach(b=>b.addEventListener('click',()=>{
+    if(busy)return;
+    destination.value=b.dataset.place;
+    markPlace();
+  }));
   const date=panel.querySelector('[type=date]');
   const status=panel.querySelector('[data-outing-status]');
   const active=panel.querySelector('[data-outing-active]');
@@ -9974,6 +10001,7 @@ function createStaffOutingsPanel(tab){
   let today=todayStr(),readVersion=0,rosterVersion=0,busy=false,pendingStart=null,clockOffset=0;
   let activeMarkup='',historyMarkup='';
   let employeeNames=null,activeRows=null;
+  let pendingReturnId='';
   let reportMonth=today.slice(0,7),monthVersion=0,monthData=null,reportView='calendar';
   if(date)date.value=today;
   if(monthInput)monthInput.value=reportMonth;
@@ -10044,6 +10072,20 @@ function createStaffOutingsPanel(tab){
     });
   };
   const renderPresence=()=>{
+    if(form){
+      const away=new Set((activeRows||[]).map(row=>row.employee));
+      for(const option of employee.options){
+        if(!option.value)continue;
+        const unavailable=away.has(option.value);
+        if(option.disabled!==unavailable){
+          option.disabled=unavailable;
+          option.textContent=option.value+(unavailable?'（外出中）':'');
+        }
+      }
+      employee.disabled=busy||!employeeNames?.length;
+      submit.disabled=employee.disabled||!activeRows||away.has(employee.value);
+      if(!busy&&away.has(employee.value))status.textContent=employee.value+' 已外出，請在下方核對返回紀錄。';
+    }
     presence.hidden=!employeeNames?.length||!activeRows;
     if(presence.hidden)return;
     const away=new Set(activeRows.map(row=>row.employee));
@@ -10057,13 +10099,12 @@ function createStaffOutingsPanel(tab){
       const {employees}=await fetchOutings('/roster');
       if(!live()||requestId!==rosterVersion)return;
       employeeNames=employees;
-      renderPresence();
-      if(!form)return;
+      if(!form){renderPresence();return;}
       const selection=employee.value;
       employee.replaceChildren(new Option(employees.length?'選擇姓名':'目前沒有可選姓名',''),
         ...employees.map(name=>new Option(name,name)));
       employee.value=employees.includes(selection)?selection:'';
-      employee.disabled=submit.disabled=busy||!employees.length;
+      renderPresence();
     }catch{
       if(!live()||requestId!==rosterVersion)return;
       employeeNames=null;
@@ -10082,7 +10123,23 @@ function createStaffOutingsPanel(tab){
       const data=await fetchOutings('?'+new URLSearchParams({day:date?.value||today}));
       if(!live()||requestId!==readVersion)return;
       clockOffset=data.serverNow-Date.now();
+      const returnedChanged=activeRows?.some(r=>!data.active.some(next=>next.id===r.id));
+      if(pendingReturnId){
+        const match=data.returned.find(r=>r.id===pendingReturnId);
+        if(match){
+          status.textContent=match.employee+' 已核對，返回登記成功。';
+          pendingReturnId='';
+        }
+      }
       activeRows=data.active;
+      if(pendingStart){
+        const match=[...data.active,...data.returned].find(r=>r.id===pendingStart.id);
+        if(match){
+          if(employee.value===match.employee&&destination.value.trim()===match.destination){form.reset();markPlace();}
+          pendingStart=null;
+          status.textContent=match.employee+(match.returned_at==null?' 已核對，外出登記成功。':' 已核對，原紀錄已返回。');
+        }
+      }
       renderPresence();
       count.textContent='目前外出 '+data.active.length+' 人';
       const nextActive=data.active.length?`<ul class="staff-outing-list">${data.active.map(row=>`
@@ -10094,7 +10151,9 @@ function createStaffOutingsPanel(tab){
         const nextHistory=data.returned.length?`<p class="staff-outing-meta">已返回 ${data.returned.length} 筆</p><ul class="staff-outing-list">${data.returned.map(row=>`
           <li><div>${details(row)}<div class="staff-outing-meta">${localTime(row.started_at)} 外出 → ${localTime(row.returned_at)} 返回 · ${duration(row.returned_at-row.started_at)}</div></div></li>`).join('')}</ul>`:
           '<p class="staff-outing-empty">這天沒有已返回的紀錄。</p>';
+        const dayChanged=historyMarkup&&historyMarkup!==nextHistory;
         if(historyMarkup!==nextHistory){history.innerHTML=nextHistory;historyMarkup=nextHistory;}
+        if((returnedChanged&&reportMonth===today.slice(0,7))||(dayChanged&&date.value.startsWith(reportMonth)))refreshMonth();
       }
       active.querySelectorAll('button').forEach(button=>{button.disabled=busy;});
       tick();
@@ -10103,14 +10162,17 @@ function createStaffOutingsPanel(tab){
       activeRows=null;
       renderPresence();
       count.textContent='目前外出狀態未確認';
-      active.textContent=error.message;
+      active.textContent='外出狀態讀取失敗，請按「更新外出狀態」再確認。';
       if(history)history.textContent='暫時無法讀取每日紀錄。';
       activeMarkup=historyMarkup='';
     }
   };
   const send=async command=>{
-    if(busy)return;
+    if(busy||!live()||!panel.isConnected||!canWrite)return;
+    pendingReturnId='';
     busy=true;
+    readVersion++;
+    presets.forEach(b=>b.disabled=true);
     if(form)submit.disabled=employee.disabled=destination.disabled=true;
     active.querySelectorAll('button').forEach(button=>{button.disabled=true;});
     status.textContent='登記中…';
@@ -10119,27 +10181,31 @@ function createStaffOutingsPanel(tab){
       if(!live())return;
       status.textContent=command.type==='return'?`${record.employee} 已返回。`:
         record.returned_at!=null?`${record.employee} 的原外出紀錄已返回。`:`${record.employee} 已登記外出。`;
-      if(command.type==='start'){form.reset();pendingStart=null;}
+      if(command.type==='start'){form.reset();markPlace();pendingStart=null;}
     }catch(error){
       if(!live())return;
       status.textContent=error.status&&error.status<500?error.message:
         '登記結果尚未確認。請查看更新後的看板，必要時重試原操作。';
+      if(command.type==='return'&&(!error.status||error.status>=500))pendingReturnId=command.id;
       if(command.type==='start'&&error.status&&error.status<500)pendingStart=null;
     }finally{
       if(live()){
+        await refresh();
+        if(!live())return;
         busy=false;
+        active.querySelectorAll('button').forEach(button=>button.disabled=false);
+        presets.forEach(b=>b.disabled=false);
         if(form){
           destination.disabled=false;
-          submit.disabled=employee.disabled=employee.options.length<=1;
+          renderPresence();
         }
-        await refresh();
-        if(command.type==='return'&&monthInput&&reportMonth===todayStr().slice(0,7))refreshMonth();
       }
     }
   };
+  employee?.addEventListener('change',()=>{status.textContent='';renderPresence();});
   form?.addEventListener('submit',event=>{
     event.preventDefault();
-    if(busy)return;
+    if(busy||submit.disabled)return;
     const name=employee.value,place=destination.value.trim();
     if(!name||!place){status.textContent='請選擇姓名並填寫去向。';return;}
     if(pendingStart?.employee!==name||pendingStart?.destination!==place){
@@ -10208,26 +10274,30 @@ function renderOpsBoard(){
   const production=orders.filter(o=>o.status==='生產中');
   const qcList=orders.filter(o=>o.status==='待檢驗'||o.status==='品檢異常');
   const inboundQC=inbounds.filter(i=>i.qcStatus==='待品檢');
-  const low=mats.filter(m=>m.stock<=m.safe);
+  const low=dashboardInventoryRows().filter(m=>dashboardStockStatus(m)!=='ok');
   const overdue=orders.filter(o=>o.deadline&&o.deadline<today&&o.status!=='已完成'&&o.status!=='取消');
   const cShip=(window.corders||[]).filter(o=>o.status==='出貨中');
   const pendingLeave=leaves.filter(l=>l.status==='待審核');
   const myTodo=(notes||[]).filter(noteNeedsMyAction);
-  const totalAction=readyShip.length+pendingPick.length+qcList.length+inboundQC.length+low.length+overdue.length+cShip.length+pendingLeave.length+myTodo.length;
-  const statusColor=totalAction===0?'var(--green2)':totalAction<=8?'var(--amber)':'var(--red2)';
+  const core=!!window._coreLoaded;
+  const notesReady=!!window._notesLoaded;
+  const statusOf=(ready,n)=>ready?n:'—';
   const cards=[
-    {label:'我的待辦',icon:'📝',count:myTodo.length,color:myTodo.length?'var(--red2)':'var(--green2)',sub:`指定給 ${loginRoleLabel()} 尚未確認`,tab:'notes'},
-    {label:'今日出貨',icon:'🚚',count:todayShip.length,color:'var(--green2)',sub:'已填實際出貨日'},
-    {label:'待出貨',icon:'📦',count:readyShip.length,color:readyShip.length?'var(--amber)':'var(--green2)',sub:'業務需填出貨日'},
-    {label:'待領料',icon:'🗂️',count:pendingPick.length,color:pendingPick.length?'var(--yellow)':'var(--green2)',sub:'訂單待轉領料'},
-    {label:'生產中',icon:'⚙️',count:production.length,color:'var(--blue2)',sub:'現場製作中'},
-    {label:'品管待檢',icon:'✅',count:qcList.length+inboundQC.length,color:(qcList.length+inboundQC.length)?'var(--purple)':'var(--green2)',sub:`訂單 ${qcList.length} / 入料 ${inboundQC.length}`},
-    {label:'庫存警示',icon:'⚠️',count:low.length,color:low.length?'var(--red2)':'var(--green2)',sub:'低於安全庫存'},
-    {label:'交期逾期',icon:'⏰',count:overdue.length,color:overdue.length?'var(--red2)':'var(--green2)',sub:'未完成且過交期'},
-    {label:'C端出貨中',icon:'🛒',count:cShip.length,color:cShip.length?'var(--cyan2)':'var(--green2)',sub:'C端尚未完成'},
-    {label:'請假待審',icon:'🗓️',count:pendingLeave.length,color:pendingLeave.length?'var(--amber)':'var(--green2)',sub:'人員審核'}
+    {label:'我的待辦',icon:'📝',count:myTodo.length,color:myTodo.length?'var(--red2)':'var(--green2)',sub:`指定給 ${loginRoleLabel()} 尚未確認`,tab:'notes',ready:notesReady},
+    {label:'今日出貨',icon:'🚚',count:todayShip.length,color:'var(--green2)',sub:'已填實際出貨日',info:true},
+    {label:'待出貨',icon:'📦',count:readyShip.length,color:readyShip.length?'var(--amber)':'var(--green2)',sub:'業務需填出貨日',tab:'orders',filter:'status:待出貨'},
+    {label:'待領料',icon:'🗂️',count:pendingPick.length,color:pendingPick.length?'var(--yellow)':'var(--green2)',sub:'訂單待轉領料',tab:'orders',filter:'status:待領料'},
+    {label:'生產中',icon:'⚙️',count:production.length,color:'var(--blue2)',sub:'現場製作中',tab:'orders',filter:'status:生產中',info:true},
+    {label:'品管待檢及複檢',icon:'✅',count:qcList.length+inboundQC.length,color:(qcList.length+inboundQC.length)?'var(--purple)':'var(--green2)',sub:`訂單 ${qcList.length} / 入料 ${inboundQC.length}`,tab:'qc',filter:qcList.length&&!inboundQC.length?'order':'inbound',ready:!!(core&&window._inboundsLoaded)},
+    {label:'庫存警示',icon:'⚠️',count:low.length,color:low.length?'var(--red2)':'var(--green2)',sub:'低於或等於安全值，或數量不明',tab:'inventory',filter:'attention'},
+    {label:'交期逾期',icon:'⏰',count:overdue.length,color:overdue.length?'var(--red2)':'var(--green2)',sub:'未完成且過交期',tab:'orders',filter:'overdue'},
+    {label:'C端出貨中',icon:'🛒',count:cShip.length,color:cShip.length?'var(--cyan2)':'var(--green2)',sub:'C端尚未完成',tab:'corders',filter:'shipping',ready:!!window._cordersLoaded},
+    {label:'請假待審',icon:'🗓️',count:pendingLeave.length,color:pendingLeave.length?'var(--amber)':'var(--green2)',sub:'人員審核',tab:'leave',ready:!!window._leavesLoaded}
   ];
-  const boardState=totalAction===0?'運作穩定':totalAction<=20?'需留意':'需優先處理';
+  const complete=cards.every(c=>c.ready??core);
+  const totalAction=cards.reduce((sum,c)=>sum+(!c.info&&(c.ready??core)?c.count:0),0);
+  const statusColor=!complete?'var(--amber)':totalAction===0?'var(--green2)':totalAction<=8?'var(--amber)':'var(--red2)';
+  const boardState=!complete?'部分資料待確認':totalAction===0?'運作穩定':totalAction<=20?'需留意':'需優先處理';
   return `<div class="ops-board">
     <div class="ops-hero">
       <div>
@@ -10235,28 +10305,31 @@ function renderOpsBoard(){
         <div class="ops-title">現場營運看板</div>
         <div class="ops-subline">
           <span class="ops-chip">狀態：${boardState}</span>
-          <span class="ops-chip">今日出貨 ${todayShip.length}</span>
-          <span class="ops-chip">我的待辦 ${myTodo.length}</span>
-          <span class="ops-chip">逾期 ${overdue.length}</span>
-          <span class="ops-chip">庫存警示 ${low.length}</span>
+          <span class="ops-chip">今日出貨 ${statusOf(core,todayShip.length)}</span>
+          <span class="ops-chip">我的待辦 ${statusOf(notesReady,myTodo.length)}</span>
+          <span class="ops-chip">逾期 ${statusOf(core,overdue.length)}</span>
+          <span class="ops-chip">庫存警示 ${statusOf(core,low.length)}</span>
         </div>
       </div>
       <div class="ops-total">
-        <div class="ops-total-num" style="color:${statusColor}">${totalAction}</div>
+        <div class="ops-total-num" style="color:${statusColor}">${statusOf(complete||totalAction>0,totalAction)}</div>
         <div>
-          <div class="ops-total-label">待處理事項</div>
+          <div class="ops-total-label">${complete?'待處理事項':'已載入待辦（部分）'}</div>
           <div class="ops-time">${new Date().toLocaleString('zh-TW',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})}</div>
         </div>
       </div>
     </div>
     <div class="ops-grid">
-      ${cards.map(c=>`<div class="ops-card ${c.count?'active':''}" ${c.tab?`onclick="switchTab('${c.tab}')" style="--ops-color:${c.color};cursor:pointer"`:`style="--ops-color:${c.color}"`}>
+      ${cards.map(c=>{
+        const ready=c.ready??core;
+        const link=c.tab&&ROLES[ROLE]?.tabs.includes(c.tab);
+        return `<div class="ops-card ${ready&&c.count?'active':''}" ${link?`role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}" onclick="dashboardGo('${c.tab}','${c.filter||''}')" style="--ops-color:${ready?c.color:'var(--text3)'};cursor:pointer"`:`style="--ops-color:${ready?c.color:'var(--text3)'}"`}>
         <div class="ops-meta">
           <div class="ops-label"><span class="ops-icon">${c.icon}</span><span>${c.label}</span></div>
-          <div class="ops-sub">${c.sub}</div>
+          <div class="ops-sub">${ready?c.sub:'資料未確認'}${link?' →':''}</div>
         </div>
-        <div class="ops-count">${c.count}</div>
-      </div>`).join('')}
+        <div class="ops-count">${statusOf(ready,c.count)}</div>
+      </div>`;}).join('')}
     </div>
   </div>`;
 }
@@ -14133,6 +14206,9 @@ function progressOpenNextStep(id){
   const target=progressOrderActionTarget(order);
   if(!target)return;
   if(target.tab==='qc'){
+    if(window._qcBatchRun?.running){showToast('批量品檢仍在處理，完成後再開啟訂單檢驗。','warn');return;}
+    const searches=window._qcPendingSearch||(window._qcPendingSearch={});
+    searches.orders={q:order.no||'',draft:order.no||''};
     QC_SUB='order_qc';
     switchTab('qc');
     showToast('已開啟訂單檢驗；請依訂單號核對品檢紀錄','warn',6500);
@@ -18415,6 +18491,7 @@ async function submitInspection(){
 function dashboardTabAvailable(tab){return !!ROLES[ROLE]?.tabs?.includes(tab);}
 function dashboardCanCreateOrder(role=ROLE){return !isViewOnly(role)&&(role==='sales'||role==='purchase'||isAdminRole(role));}
 function dashboardCanCreateInbound(role=ROLE){return !isViewOnly(role)&&(role==='warehouse'||role==='purchase'||isAdminRole(role));}
+function dashboardInventoryRows(){return typeof getInventoryReadSet==='function'?getInventoryReadSet().rows:mats;}
 function dashboardStockStatus(material){
   const raw=material?.stock;
   if(raw===null||raw===undefined||raw==='')return'unknown';
@@ -18433,7 +18510,7 @@ function dashboardTodoItems(){
     {key:'return',title:'待確認回料',source:'picks',tab:'picking',route:'pick:return',roles:['warehouse',...admin,'viewer'],detail:'核對實物已回倉後確認；系統才會補回庫存。',count:()=>picks.filter(p=>pickingVisualStage(p)==='return').length},
     {key:'inboundQc',title:'入料待品檢',source:'inbounds',tab:'qc',route:'qc:inbound',roles:['qc',...admin,'viewer'],detail:'檢查入料與檢驗資料；檢驗合格時 ERP 會執行入庫，不合格則依退回流程處理。',count:()=>inbounds.filter(i=>i.qcStatus==='待品檢').length},
     {key:'orderQc',title:'訂單待檢驗',source:'core',tab:'qc',route:'qc:order',roles:['qc',...admin,'viewer'],detail:'檢查已送檢訂單；通過後系統才會推進至待出貨。',count:()=>orders.filter(o=>o.status==='待檢驗'||o.status==='品檢異常').length},
-    {key:'stock',title:'庫存需補充或核對',source:'core',tab:'inventory',route:'inventory',roles:['warehouse','purchase',...admin,'viewer'],detail:'先查看低於安全庫存的料號；數量未知的料號需先核對主檔。',count:()=>mats.filter(m=>dashboardStockStatus(m)==='low'||dashboardStockStatus(m)==='unknown').length},
+    {key:'stock',title:'庫存需補充或核對',source:'core',tab:'inventory',route:'inventory',roles:['warehouse','purchase',...admin,'viewer'],detail:'查看低於或等於安全庫存的料號，數量不明時先核對主檔。',count:()=>dashboardInventoryRows().filter(m=>dashboardStockStatus(m)!=='ok').length},
     {key:'corderShip',title:'C端訂單出貨中',source:'corders',tab:'corders',route:'corders',roles:['sales',...admin,'viewer'],detail:'核對物流與出貨狀態，完成後更新訂單進度。',count:()=>((window.corders||[]).filter(o=>o.status==='出貨中').length)},
   ];
   return specs.filter(s=>s.roles.includes(ROLE)&&dashboardTabAvailable(s.tab)).map(s=>({
@@ -18450,7 +18527,7 @@ function dashboardOpenTodo(route){
   if(route==='qc:inbound')return dashboardGo('qc','inbound');
   if(route==='qc:order')return dashboardGo('qc','order');
   if(route==='corders')return dashboardGo('corders','shipping');
-  if(route==='inventory')return dashboardGo('inventory');
+  if(route==='inventory')return dashboardGo('inventory','attention');
   return false;
 }
 function keepActiveNavTabVisible(tab){
@@ -18479,6 +18556,10 @@ function dashboardGo(tab,sub=''){
   if(!dashboardTabAvailable(tab)){showToast('此職務沒有開放這個頁面','warn');return false;}
   if(tab==='qc'&&window._qcBatchRun?.running){showToast('批量品檢仍在處理，請先等待完成再從總覽切換待辦','warn');return false;}
   // Explicit dashboard navigation reveals the counted population; ordinary tab switches keep filters.
+  if(tab==='leave'){window._LEAVE_SUB='record';window._LEAVE_DATE='0';}
+  if(tab==='inventory'){
+    window._invState={q:'',type:'all',stockMin:'',stockMax:'',stockStatus:sub==='attention'?'attention':'all',quick:'all',selectedId:'',page:1,pageSize:window._invState?.pageSize||100};
+  }
   if(tab==='orders'){
     Object.assign(getOrderFilters(),{q:'',type:'all',status:'all',date:'0',hide:false,deadline:''});
     setOrderSearchDraft('');window._ORD_SUB='list';
@@ -18550,8 +18631,9 @@ function dashboardFreshnessStrip(){
   }).join('')}</div>`;
 }
 function renderDashboard(){
-  const low=mats.filter(m=>dashboardStockStatus(m)==='low');
-  const unknownStock=mats.filter(m=>dashboardStockStatus(m)==='unknown');
+  const inventoryRows=dashboardInventoryRows();
+  const low=inventoryRows.filter(m=>dashboardStockStatus(m)==='low');
+  const unknownStock=inventoryRows.filter(m=>dashboardStockStatus(m)==='unknown');
   const stockAttention=low.length+unknownStock.length;
   const active=orders.filter(o=>o.status==='生產中'||o.status==='待排程');
   const done=orders.filter(o=>o.status==='已完成').length;
@@ -18570,7 +18652,10 @@ function renderDashboard(){
     return diff>=0 && diff<=warnDays;
   });
   const overdueOrders=orders.filter(o=>o.deadline&&o.deadline<_todayShip&&o.status!=='已完成'&&o.status!=='取消');
-  const qcPending=(orders.filter(o=>o.status==='待檢驗').length)+(inbounds.filter(i=>i.qcStatus==='待品檢').length);
+  const orderQueue=getInspectionOrders().length;
+  const inboundQueue=inbounds.filter(i=>i.qcStatus==='待品檢').length;
+  const qcPending=orderQueue+inboundQueue;
+  const qcFirst=orderQueue&&!inboundQueue?'order':'inbound';
 
   // 公告
   const pubAll=announces.filter(a=>a.status==='已發佈'||a.status==='發佈');
@@ -18659,6 +18744,7 @@ function renderDashboard(){
           ...(dashboardCanCreateInbound()?[['inbound','＋ 新增入料','btn-green','dashboardOpenNewInbound()']]:[]),
           ...(dashboardTabAvailable('inventory')?[['inventory','庫存主檔','btn-cyan',"dashboardGo('inventory')"]]:[]),
           ...(dashboardTabAvailable('picking')?[['picking','領料作業','btn-green',"dashboardGo('picking')"]]:[]),
+          ...(canOpenStaffOutings()&&dashboardTabAvailable('leave')?[['leave',ROLE==='viewer'?'查看外出':'外出／返回','btn-ghost','openStaffOutings()']]:[]),
         ].map(([,label,cls,action])=>`<button class="btn ${cls}" onclick="${action}">${label}</button>`).join('')}
       </div>
     </div>
@@ -18670,10 +18756,10 @@ function renderDashboard(){
       <div class="dash-status-grid">
         ${[
           ['ops','今日出貨',dashboardMetric('ops','core',todayShipOrders.length)],
-          ['inventory','庫存警示',dashboardMetric('inventory','core',stockAttention)],
-          ['qc','品管待檢',dashboardMetric('qc','inbounds',window._coreLoaded?qcPending:'—')],
+          ['inventory','庫存警示',dashStats.stockAttention,'attention'],
+          ['qc','品管待檢及複檢',dashStats.qc,qcFirst],
           ['leave','請假審核',dashboardMetric('leave','leaves',pending)],
-        ].filter(([tab])=>dashboardTabAvailable(tab)).map(([tab,label,metric])=>`<div class="dash-status-card" onclick="dashboardGo('${tab}')" style="cursor:pointer"><strong>${metric.value}</strong><span>${label}</span></div>`).join('')}
+        ].filter(([tab])=>dashboardTabAvailable(tab)).map(([tab,label,metric,sub=''])=>`<div class="dash-status-card" onclick="dashboardGo('${tab}','${sub}')" style="cursor:pointer"><strong>${metric.value}</strong><span>${label}</span></div>`).join('')}
       </div>
     </div>
   </div>`;
@@ -18691,13 +18777,16 @@ function renderDashboard(){
   <!-- KPI Row 1: 核心指標 -->
   <div class="dash-kpi-grid">
 
+    ${dashboardTabAvailable('orders')?`
     <div class="kpi-card kpi-blue" onclick="dashboardGo('orders')">
       <div class="kpi-glow"></div>
       <div class="kpi-label">訂單總數</div>
       <div class="kpi-num">${dashStats.orders.value}</div>
       <div class="kpi-sub">${dashStats.orders.state==='資料已載入'?`近30天新增 ${recent30.length} 筆`:dashStats.orders.state}</div>
     </div>
+    `:''}
 
+    ${dashboardTabAvailable('orders')?`
     <div class="kpi-card kpi-green" onclick="dashboardGo('orders')">
       <div class="kpi-glow"></div>
       <div class="kpi-label">完成率</div>
@@ -18705,6 +18794,7 @@ function renderDashboard(){
       <div class="kpi-sub">${dashStats.orders.state==='資料已載入'?`已完成 ${done} / 共 ${orders.length} 筆`:dashStats.orders.state}</div>
       <div class="kpi-bar"><div class="kpi-bar-fill" style="width:${rate}%"></div></div>
     </div>
+    `:''}
 
     <div class="kpi-card ${!window._coreLoaded?'kpi-blue':readyShipOrders.length?'kpi-amber':'kpi-green'}" onclick="dashboardGo('ops')">
       <div class="kpi-glow"></div>
@@ -18713,31 +18803,38 @@ function renderDashboard(){
       <div class="kpi-sub">${dashboardTabAvailable('ops')?`待出貨 ${readyShipOrders.length} 筆`:'此職務未開放'}</div>
     </div>
 
-      <div class="kpi-card ${!window._coreLoaded?'kpi-blue':stockAttention?'kpi-red':'kpi-green'}" onclick="dashboardGo('inventory')">
+    ${dashboardTabAvailable('inventory')?`
+      <div class="kpi-card ${!window._coreLoaded?'kpi-blue':stockAttention?'kpi-red':'kpi-green'}" onclick="dashboardGo('inventory','attention')">
       <div class="kpi-glow"></div>
       <div class="kpi-label">庫存警示</div>
       <div class="kpi-num">${dashboardMetric('inventory','core',stockAttention).value}</div>
-      <div class="kpi-sub">${dashboardTabAvailable('inventory')?(stockAttention?`低庫存 ${low.length} 項 · 數量待確認 ${unknownStock.length} 項`:'✓ 庫存數量皆高於安全值'):'此職務未開放'}</div>
+      <div class="kpi-sub">${dashStats.stockAttention.value==='—'?dashStats.stockAttention.state:stockAttention?`低庫存 ${low.length} 項 · 數量待確認 ${unknownStock.length} 項`:'✓ 目前無庫存警示'}</div>
     </div>
+    `:''}
 
+    ${dashboardTabAvailable('customers')?`
     <div class="kpi-card kpi-cyan" onclick="dashboardGo('customers')">
       <div class="kpi-glow"></div>
       <div class="kpi-label">客戶總數</div>
       <div class="kpi-num">${dashStats.customers.value}</div>
       <div class="kpi-sub">${dashStats.customers.state}</div>
     </div>
+    `:''}
   </div>
 
   <!-- KPI Row 2: 次要指標 -->
   <div class="dash-kpi-grid-5">
 
+    ${dashboardTabAvailable('orders')?`
     <div class="kpi-card ${!window._coreLoaded?'kpi-blue':overdueOrders.length>0?'kpi-red':deadlineSoon.length>0?'kpi-amber':'kpi-green'}" onclick="dashboardGo('orders','${overdueOrders.length?'overdue':'deadline'}')" title="點擊查看${overdueOrders.length?'逾期未完成訂單':'交期提醒'}">
       <div class="kpi-glow"></div>
       <div class="kpi-label">⏰ 逾期未完成</div>
       <div class="kpi-num">${dashStats.deadline.value}</div>
       <div class="kpi-sub">${warnDays} 天內到期 ${window._coreLoaded?deadlineSoon.length:'—'} 筆</div>
     </div>
+    `:''}
 
+    ${dashboardTabAvailable('orders')?`
     <div class="kpi-card kpi-amber" onclick="dashboardGo('orders','production-active')">
       <div class="kpi-glow"></div>
       <div class="kpi-label">待排程／生產中</div>
@@ -18745,27 +18842,34 @@ function renderDashboard(){
       <div class="kpi-sub">待排程 + 生產中</div>
       ${dashStats.orders.state==='資料已載入'?`<div class="kpi-bar"><div class="kpi-bar-fill" style="width:${orders.length?Math.round(active.length/orders.length*100):0}%"></div></div>`:''}
     </div>
+    `:''}
 
-    <div class="kpi-card ${!window._inboundsLoaded||!window._coreLoaded?'kpi-blue':qcPending?'kpi-red':'kpi-green'}" onclick="dashboardGo('qc')" style="cursor:pointer">
+    ${dashboardTabAvailable('qc')?`
+    <div class="kpi-card ${!window._inboundsLoaded||!window._coreLoaded?'kpi-blue':qcPending?'kpi-red':'kpi-green'}" onclick="dashboardGo('qc','${qcFirst}')" style="cursor:pointer">
       <div class="kpi-glow"></div>
-      <div class="kpi-label">品管待檢</div>
+      <div class="kpi-label">品管待檢及複檢</div>
       <div class="kpi-num">${dashStats.qc.value}</div>
-      <div class="kpi-sub">${!dashboardTabAvailable('qc')?'此職務未開放':window._inboundsLoaded&&window._coreLoaded?(qcPending?`⏳ ${qcPending} 筆待檢驗`:'✓ 無待檢驗項目'):'資料載入中'}</div>
+      <div class="kpi-sub">${!dashboardTabAvailable('qc')?'此職務未開放':window._inboundsLoaded&&window._coreLoaded?(qcPending?`<button type="button" class="btn btn-ghost btn-sm" onclick="event.stopPropagation();dashboardGo('qc','order')">訂單 ${orderQueue}</button> <button type="button" class="btn btn-ghost btn-sm" onclick="event.stopPropagation();dashboardGo('qc','inbound')">入料 ${inboundQueue}</button>`:'✓ 無待檢驗項目'):'資料載入中'}</div>
     </div>
+    `:''}
 
+    ${dashboardTabAvailable('picking')?`
     <div class="kpi-card kpi-blue" onclick="dashboardGo('picking')">
       <div class="kpi-glow"></div>
       <div class="kpi-label">領料單</div>
       <div class="kpi-num">${dashStats.picks.value}</div>
       <div class="kpi-sub">${dashStats.picks.state}</div>
     </div>
+    `:''}
 
+    ${dashboardTabAvailable('inbound')?`
     <div class="kpi-card kpi-cyan" onclick="dashboardGo('inbound')">
       <div class="kpi-glow"></div>
       <div class="kpi-label">入料單</div>
       <div class="kpi-num">${dashStats.inbounds.value}</div>
       <div class="kpi-sub">${dashStats.inbounds.state}${window._inboundsLoaded?` · 待品檢 ${inbounds.filter(i=>i.qcStatus==='待品檢').length} 筆`:''}</div>
     </div>
+    `:''}
 
     <div class="kpi-card ${!window._leavesLoaded?'kpi-blue':pending?'kpi-amber':'kpi-green'}" onclick="dashboardGo('leave')">
       <div class="kpi-glow"></div>
@@ -20327,7 +20431,8 @@ function renderInventory(){
   if(INV.type!=='all') data=data.filter(m=>m.type===INV.type);
   if(INV.stockMin!=='') data=data.filter(m=>inventoryVisualStatus(m)!=='unknown'&&Number(m.stock)>=Number(INV.stockMin));
   if(INV.stockMax!=='') data=data.filter(m=>inventoryVisualStatus(m)!=='unknown'&&Number(m.stock)<=Number(INV.stockMax));
-  if(INV.stockStatus!=='all')data=data.filter(m=>inventoryVisualStatus(m)===INV.stockStatus);
+  if(INV.stockStatus==='attention')data=data.filter(m=>dashboardStockStatus(m)!=='ok');
+  else if(INV.stockStatus!=='all')data=data.filter(m=>inventoryVisualStatus(m)===INV.stockStatus);
   if(INV.quick==='s') data=data.filter(m=>normalizeSku(m.code||m.name).startsWith('S-'));
   if(INV.quick==='y') data=data.filter(m=>normalizeSku(m.code||m.name).startsWith('Y-'));
   if(INV.quick==='mirror') data=data.filter(m=>!m.notionId);
@@ -20433,7 +20538,7 @@ function renderInventory(){
       <div style="min-width:120px">
         <div style="font-size:0.625rem;color:var(--text3);text-transform:uppercase;letter-spacing:.8px;margin-bottom:4px">庫存狀態</div>
         <select class="inp" style="padding:7px 10px;font-size:0.8125rem" onchange="_invFilter('stockStatus',this.value)">
-          ${[['all','全部狀態'],['ok','✅ 高於安全庫存'],['low','⚠ 低於或等於安全庫存'],['out','❌ 缺貨／零庫存'],['unset','未設安全庫存'],['unknown','庫存數值不明']].map(([v,l])=>`<option value="${v}" ${INV.stockStatus===v?'selected':''}>${l}</option>`).join('')}
+          ${[['all','全部狀態'],['attention','庫存警示（含數量不明）'],['ok','✅ 高於安全庫存'],['low','⚠ 低於或等於安全庫存'],['out','❌ 缺貨／零庫存'],['unset','未設安全庫存'],['unknown','庫存數值不明']].map(([v,l])=>`<option value="${v}" ${INV.stockStatus===v?'selected':''}>${l}</option>`).join('')}
         </select>
       </div>
       <!-- 清除篩選 -->
@@ -21858,7 +21963,7 @@ function renderLeaveModuleTabs(active){
   const options=[['record','📋 請假紀錄']];
   if(canOpenStaffOutings())options.push(['outings','🚪 人員外出']);
   options.push(['calendar','📅 月曆'],['stats','📊 請假統計']);
-  return `<div class="module-tabs">
+  return `<div class="module-tabs${options.length===4?' leave-with-outings':''}">
     ${options.map(([key,label])=>`
     <button class="module-tab${active===key?' active':''}" onclick="window._LEAVE_SUB='${key}';renderTab('leave')">${label}</button>`).join('')}
   </div>`;

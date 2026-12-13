@@ -33,14 +33,14 @@ def test_worker_enforces_role_matrix_before_mutating_routes():
 
 def test_viewer_is_blocked_from_generic_notion_mutations():
     assert "Worker 已阻擋寫入" in WORKER
-    assert "cleanText(role).toLowerCase() === 'viewer'" in WORKER
+    assert "['viewer','production'].includes(cleanText(role).toLowerCase())" in WORKER
     assert "role:ROLE" in INDEX
 
 
 def test_notion_file_upload_carries_and_checks_role():
     assert "fd.append('role',ROLE)" in INDEX
     assert "'X-ERP-Role':ROLE" in INDEX
-    assert "uploadRole === 'viewer'" in WORKER
+    assert "['viewer','production'].includes(uploadRole)" in WORKER
 
 
 def test_role_gate_does_not_apply_to_get_routes():

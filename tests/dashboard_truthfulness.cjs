@@ -137,6 +137,22 @@ test('dashboard separates unknown inventory balances from low stock', () => {
   ], ['low', 'ok', 'unknown', 'unknown']);
 });
 
+test('stock warning links use the inventory read set and clear stale filters, leave review exits outings',()=>{
+  const ctx=makeContext('manager',['inventory','leave'],['core']);
+  ctx.getInventoryReadSet=()=>({rows:[{stock:null},{stock:0},{stock:5,safe:5},{stock:6,safe:5}]});
+  ctx.switchTab=tab=>{ctx.currentTab=tab;};
+  ctx.window._invState={q:'stale',page:9,type:'finished',pageSize:50,quick:'s',stockMin:12};
+  ctx.window._LEAVE_SUB='outings';ctx.window._LEAVE_DATE='7';
+  vm.runInContext(html.slice(start,helperEnd),ctx);
+  assert.equal(ctx.dashboardTodoItems().find(t=>t.key==='stock').count,3);
+  assert.equal(ctx.dashboardOpenTodo('inventory'),true);
+  assert.equal(ctx.currentTab,'inventory');
+  assert.deepEqual({...ctx.window._invState},{q:'',type:'all',stockMin:'',stockMax:'',stockStatus:'attention',quick:'all',selectedId:'',page:1,pageSize:50});
+  assert.equal(ctx.dashboardGo('leave'),true);
+  assert.equal(ctx.window._LEAVE_SUB,'record');
+  assert.equal(ctx.window._LEAVE_DATE,'0');
+});
+
 test('dashboard reports source freshness and scopes quick entry cards by role', () => {
   const dashboard = html.slice(html.indexOf('function renderDashboard()'), html.indexOf('function renderOrders()'));
   assert.match(dashboard, /dashboardFreshnessStrip\(\)/);
