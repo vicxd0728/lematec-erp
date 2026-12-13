@@ -32,6 +32,8 @@ with psycopg.connect(dsn,autocommit=True) as db:
     assert db.execute("select relrowsecurity from pg_class where oid='public.erp_supply_operation_ids'::regclass").fetchone()[0]
     assert not db.execute("select has_table_privilege('anon','public.erp_supply_operation_ids','select')").fetchone()[0]
     assert not db.execute("select has_table_privilege('service_role','public.erp_supply_operation_ids','select')").fetchone()[0]
+    db.execute('insert into public.erp_supply_jobs(id,organization_id,work_number,title,steps,events) values(%s,%s,%s,%s,%s::jsonb,%s::jsonb) on conflict(id) do nothing',(a,org,'QA-A','QA-A','[{}]',json.dumps([event(first)])))
+    assert db.execute('select count(*) from public.erp_supply_operation_ids').fetchone()[0]==1
     try:
         db.execute('update public.erp_supply_jobs set events=events || %s::jsonb where id=%s',(json.dumps([event(first)]),b))
         raise AssertionError('legacy duplicate must fail')
