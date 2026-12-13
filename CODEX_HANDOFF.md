@@ -11,6 +11,9 @@
 
 ## Staff outings
 
+- The optional expected return is an absolute instant entered in Taiwan time, stored atomically in `staff_outing_eta` by original outing ID in the same Durable Object. A retry checks the saved ETA before testing whether it is in the future. Old rows have no ETA. The board and leave panel compare against server-adjusted time and only flag overdue open records. They never sign a person back in, send a notification, or touch leave/stock. On rollback retain the optional table.
+- Writers opening the form can see up to three custom destinations per roster name used at least twice in the last 90 days of completed trips. Suggestions populate the editable field only. Existing month aggregates rank completed trips by whole minutes (default) or count, using Taiwan return date, with equal values sharing rank. This is a workload summary, not verified attendance. Browser QA includes expired ETA validation, lost response, board warning, switching names, suggestions, and rank toggling.
+
 - Dashboard and 看板 shortcuts open the same 請假 → 人員外出 panel. Presets fill the editable destination only. An open name is disabled, the Worker still enforces one open record, and an uncertain response is checked against the exact outing ID in active rows or the selected return day. If no match is available, check the relevant return day before retrying. QA: run `node tests/staff_outings_browser.cjs` with PLAYWRIGHT_CORE_PATH pointing to playwright-core and Chrome installed. All nine roles use synthetic sessions and in-memory Worker storage.
 
 - Staff register departures and returns under 請假 → 人員外出. The 生管 role opens that panel directly from 請假. 看板 shows current outings and links to the leave tab. The Worker reads only the names from the existing Notion employee leave statistics roster and groups identical names across years. The Notion roster has no separate person key or active employment field in this workflow.

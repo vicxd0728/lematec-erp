@@ -107,28 +107,90 @@ const fs=require('node:fs'), path=require('node:path'), assert=require('node:ass
             await loc('.staff-outing-form select:not([disabled])').waitFor();
             await loc('.staff-outing-form select').selectOption({label:'測試同事'});
             await click(loc('[data-place="取貨"]'));
-            if(role==='sales')await loc('.staff-outing-form input').fill('客戶 A');
+            if(role==='sales')await loc('.staff-outing-form input[maxlength]').fill('客戶 A');
             if(role==='warehouse'){
               failRead=true;
               await page.evaluate(()=>staffOutingsPanels.leave.refresh());
               assert.ok(await loc('.staff-outing-form [type=submit]').isDisabled());
               failRead=false;
               await page.evaluate(()=>staffOutingsPanels.leave.refresh());
-              assert.equal(await loc('.staff-outing-form input').inputValue(),'取貨');
+              assert.equal(await loc('.staff-outing-form input[maxlength]').inputValue(),'取貨');
+              await click(loc('.outing-eta summary'));
+              await click(loc('[data-minutes="60"]'));
+              await click(loc('[data-minutes="0"]'));
+              assert.equal(await loc('[type=datetime-local]').inputValue(),'');
+              await loc('[type=datetime-local]').fill('2020-05-01T08:00');
+              const before=writes;
+              await click(loc('.staff-outing-form [type=submit]'));
+              assert.equal(writes,before);
+              assert.match(await loc('[data-outing-status]').innerText(),/已過/);
+              await click(loc('[data-minutes="30"]'));
+              assert.ok(await loc('[type=datetime-local]').inputValue());
+              assert.equal(await loc('[data-outing-status]').textContent(),'');
+              await loc('.staff-outing-form input[maxlength]').focus();
+              await loc('.staff-outing-form input[maxlength]').blur();
+              await page.evaluate(()=>{document.getElementById('mainContent').scrollTop=0;});
               if(dir)await page.screenshot({path:path.join(dir,width+'-form.png')});
             }
             await click(loc('.staff-outing-form [type=submit]'));
             await loc('[data-outing-return]:enabled').waitFor();
-            if(role==='warehouse')assert.match(await loc('[data-outing-status]').innerText(),/已核對/);
+            if(role==='warehouse'){
+              assert.match(await loc('[data-outing-status]').innerText(),/已核對/);
+              assert.match(await loc('[data-outing-eta]').innerText(),/預計/);
+              assert.equal(await loc('[data-outing-late]').innerText(),'');
+              await page.evaluate(()=>{
+                const now=Date.now;
+                Date.now=()=>now()+40*60000;
+                staffOutingsPanels.leave.tick();
+                Date.now=now;
+              });
+              assert.match(await loc('[data-outing-late]').innerText(),/1 人逾時/);
+              assert.match(await loc('[data-outing-eta]').innerText(),/已逾時/);
+              assert.equal(await loc('[type=datetime-local]').inputValue(),'');
+            }else assert.equal(await loc('[data-outing-eta]').count(),0);
             assert.ok(await loc('.staff-outing-form option[value="測試同事"]').isDisabled());
             assert.ok(await loc('[data-outing-active]').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
             if(dir&&role==='warehouse')await page.screenshot({path:path.join(dir,width+'-return.png')});
+            if(role==='warehouse'){
+              await page.evaluate(()=>showTab('ops'));
+              await loc('[data-outing-eta]').waitFor();
+              await page.evaluate(()=>{
+                const now=Date.now;
+                Date.now=()=>now()+40*60000;
+                staffOutingsPanels.ops.tick();
+                Date.now=now;
+              });
+              assert.match(await loc('[data-outing-late]').innerText(),/1 人逾時/);
+              await click(loc('.staff-outings [onclick="openStaffOutings()"]'));
+              await loc('[data-outing-return]:enabled').waitFor();
+            }
             await click(loc('[data-outing-return]'));
             await loc('[data-outing-count]').filter({hasText:'目前外出 0 人'}).waitFor();
             await loc('[data-outing-history]').filter({hasText:'測試同事'}).waitFor({state:'attached'});
+            assert.equal(await loc('[data-outing-late]').innerText(),'');
             if(role==='production')assert.match(await loc('[data-outing-status]').innerText(),/已核對/);
             await click(loc('[data-outing-report="stats"]'));
             await loc('[data-outing-month-results]').filter({hasText:'測試同事'}).waitFor();
+            assert.equal(await loc('[data-ranking-controls] select').inputValue(),'minutes');
+            if(role==='production'){
+              const now=Date.now();
+              for(const [id,name,minutes,place] of [['a','第二位同事',85,'工廠 A'],['b','第二位同事',30,'工廠 A'],['c','第三位同事',15,'工廠 B']]){
+                db.prepare("INSERT INTO staff_outings (id,employee,destination,started_at,returned_at,started_role) VALUES (?,?,?,?,?,'production')").run(id,name,place,now-minutes*60000,now);
+              }
+              await page.evaluate(()=>staffOutingsPanels.leave.refresh(true));
+              await loc('.outing-rank').first().filter({hasText:'第二位同事'}).waitFor();
+              if(dir)await loc('[data-outing-month-results]').screenshot({path:path.join(dir,width+'-rank.png')});
+              await loc('[data-ranking-controls] select').selectOption('count');
+              assert.match(await loc('.outing-rank').first().innerText(),/測試同事/);
+              await loc('.staff-outing-form select').selectOption({label:'第二位同事'});
+              await click(loc('.outing-frequent button'));
+              assert.equal(await loc('.staff-outing-form input[maxlength]').inputValue(),'工廠 A');
+              await loc('.staff-outing-form select').selectOption({label:'測試同事'});
+              assert.equal(await loc('.outing-frequent [data-place="工廠 A"]').count(),0);
+              assert.equal(await loc('.staff-outing-form input[maxlength]').inputValue(),'');
+              if(width===390)assert.equal(await loc('.outing-frequent [data-place="客戶 A"]').count(),1);
+              db.exec("DELETE FROM staff_outings WHERE id IN ('a','b','c')");
+            }
           }
           if(role!=='production'){
             await page.evaluate(()=>{window._coreLoaded=false;showTab('ops');});

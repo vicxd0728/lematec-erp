@@ -1506,6 +1506,31 @@ td{font-size:16px;padding:16px 17px;}
 .staff-outings .btn,.staff-outings .inp{min-height:44px;}
 .staff-outings .btn{white-space:nowrap;}
 .staff-outing-presets{grid-column:2/-1;display:flex;flex-wrap:wrap;gap:6px;}
+.outing-frequent,.outing-eta{grid-column:1/-1;min-width:0;}
+.outing-frequent:empty{display:none;}
+.staff-outings [data-ranking-controls][hidden]{display:none;}
+.outing-frequent{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:.84rem;}
+html .staff-outings .outing-frequent .btn{max-width:100%;white-space:normal;overflow-wrap:anywhere;text-align:left;}
+.outing-eta summary{cursor:pointer;min-height:44px;padding:10px 0;color:var(--cyan2);font-weight:600;}
+.outing-eta .staff-outing-tools{margin:0 0 6px;gap:6px;}
+.outing-eta .inp{max-width:265px;}
+.outing-eta .btn{padding:6px 10px;}
+@media(min-width:721px){
+  .outing-eta[open] .staff-outing-tools,.outing-eta[open] label{display:inline-flex;vertical-align:bottom;margin:0 12px 0 0;}
+  .outing-eta[open] label{flex-direction:column;}
+}
+@media(max-width:720px){
+  .outing-eta .staff-outing-tools{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));}
+  html .staff-outings .outing-eta .btn{padding:4px 0!important;font-size:14px!important;}
+  .outing-eta .inp{max-width:100%;}
+}
+.outing-deadline{font-size:.88rem;font-weight:650;margin-top:4px;}
+.staff-outings .outing-late{color:var(--red2);font-weight:750;}
+.staff-outing-list li:has(.outing-late){border-inline-start:4px solid var(--red2);padding-inline-start:10px;}
+.staff-outings .outing-rank{display:grid;grid-template-columns:2em minmax(0,1fr) auto;gap:6px;align-items:center;}
+.outing-rank span:last-child{text-align:right;font-variant-numeric:tabular-nums;}
+.outing-track{height:5px;margin-top:6px;background:var(--border);border-radius:4px;overflow:hidden;}
+.outing-track i{display:block;height:100%;background:var(--cyan2);}
 @media(min-width:721px){.staff-outing-form [type=submit]{grid-column:3;grid-row:1;}}
 .staff-outing-presets .btn{padding:6px 12px;}
 html .staff-outings .staff-outing-presets [aria-pressed=true]{color:var(--cyan2)!important;border-color:currentColor!important;box-shadow:inset 0 -3px currentColor!important;}
@@ -9952,10 +9977,21 @@ function createStaffOutingsPanel(tab){
       <div class="staff-outing-presets" role="group" aria-label="常用去向">
         ${['送貨','取貨','銀行','拜訪'].map(place=>`<button type="button" class="btn btn-ghost" data-place="${place}" aria-pressed="false">${place}</button>`).join('')}
       </div>
+      <div class="outing-frequent" aria-label="個人常用去向"></div>
+      <details class="outing-eta">
+        <summary>預計返回（選填）</summary>
+        <div class="staff-outing-tools">
+          <button class="btn btn-ghost" type="button" data-minutes="30">30 分鐘</button>
+          <button class="btn btn-ghost" type="button" data-minutes="60">1 小時</button>
+          <button class="btn btn-ghost" type="button" data-minutes="120">2 小時</button>
+          <button class="btn btn-ghost" type="button" data-minutes="0">清除</button>
+        </div>
+        <label>返回日期與時間（台灣）<input class="inp" type="datetime-local" step="60"></label>
+      </details>
       <button class="btn btn-blue" type="submit" disabled>登記外出</button>
     </form>`:''}
     <p class="staff-outing-meta" data-outing-status role="status"></p>
-    <h3 data-outing-count>目前外出</h3>
+    <h3><span data-outing-count>目前外出</span><span class="outing-late" data-outing-late role="status"></span></h3>
     <div data-outing-active>載入外出狀態中…</div>
     <button class="btn btn-ghost" type="button" data-outing-refresh>更新外出狀態</button>
     ${onBoard&&ROLES[ROLE].tabs.includes('leave')?`<button class="btn btn-blue" type="button" onclick="openStaffOutings()">${ROLE==='viewer'?'查看外出紀錄':'外出／返回'}</button>`:''}
@@ -9969,6 +10005,9 @@ function createStaffOutingsPanel(tab){
         <button type="button" class="module-tab" aria-pressed="false" data-outing-report="stats">外出統計</button>
         <label>月份<input class="inp" type="month" required></label>
       </div>
+      <div class="staff-outing-tools" data-ranking-controls hidden>
+        <label>每月排行<select class="inp" aria-label="每月排行排序"><option value="minutes">依累計時間</option><option value="count">依外出次數</option></select></label>
+      </div>
       <div data-outing-month-results aria-live="polite"></div>
       <details class="staff-outing-history">
         <summary>每日外出紀錄</summary>
@@ -9978,20 +10017,54 @@ function createStaffOutingsPanel(tab){
     </section>`}`;
   const form=panel.querySelector('form');
   const employee=form?.querySelector('select');
-  const destination=form?.querySelector('input');
+  const destination=form?.querySelector('input[maxlength]');
+  const eta=form?.querySelector('[type=datetime-local]');
+  const etaBox=form?.querySelector('.outing-eta');
+  const frequentBox=form?.querySelector('.outing-frequent');
+  let frequent=[],subject='';
+  const renderFrequent=()=>{
+    if(!frequentBox)return;
+    const places=frequent.filter(row=>row.employee===employee.value);
+    frequentBox.replaceChildren();
+    if(places.length)frequentBox.append('常去');
+    for(const {destination:place} of places){
+      const b=document.createElement('button');
+      b.type='button';b.className='btn btn-ghost';b.dataset.place=place;b.textContent=place;b.disabled=busy;
+      frequentBox.append(b);
+    }
+    markPlace();
+  };
+  const etaValue=()=>eta.value?Date.parse(eta.value+'+08:00'):null;
+  const renderEta=()=>{
+    const time=etaValue();
+    if(status.textContent.startsWith('預計返回時間'))status.textContent='';
+    etaBox.querySelector('summary').textContent=time?'預計返回 · '+localTime(time)+'（台灣）':'預計返回（選填）';
+  };
+  eta?.addEventListener('input',renderEta);
+  etaBox?.addEventListener('click',event=>{
+    const button=event.target.closest('[data-minutes]');
+    if(!button||busy)return;
+    const mins=Number(button.dataset.minutes);
+    eta.value=mins?new Date(Date.now()+clockOffset+mins*60000+28800000).toISOString().slice(0,16):'';
+    renderEta();
+  });
+  const resetForm=()=>{form.reset();subject='';etaBox.open=false;renderEta();renderFrequent();};
   const submit=form?.querySelector('[type=submit]');
-  const presets=panel.querySelectorAll('[data-place]');
-  const markPlace=()=>presets.forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.place===destination.value.trim())));
+  const markPlace=()=>panel.querySelectorAll('[data-place]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.place===destination.value.trim())));
   destination?.addEventListener('input',markPlace);
-  presets.forEach(b=>b.addEventListener('click',()=>{
-    if(busy)return;
+  form?.addEventListener('click',event=>{
+    const b=event.target.closest('[data-place]');
+    if(!b||busy)return;
     destination.value=b.dataset.place;
     markPlace();
-  }));
+  });
   const date=panel.querySelector('[type=date]');
   const status=panel.querySelector('[data-outing-status]');
   const active=panel.querySelector('[data-outing-active]');
   const count=panel.querySelector('[data-outing-count]');
+  const late=panel.querySelector('[data-outing-late]');
+  const ranking=panel.querySelector('[data-ranking-controls]');
+  const rankBy=ranking?.querySelector('select');
   const history=panel.querySelector('[data-outing-history]');
   const presence=panel.querySelector('[data-outing-presence]');
   const monthInput=panel.querySelector('[type=month]');
@@ -10026,13 +10099,22 @@ function createStaffOutingsPanel(tab){
   const renderMonth=()=>{
     if(!monthData)return;
     if(reportView==='stats'){
-      const rows=monthData.employees;
+      const byCount=rankBy.value==='count';
+      const value=row=>byCount?row.count:Math.floor(row.duration_ms/60000);
+      const rows=[...monthData.employees].sort((a,b)=>value(b)-value(a)||a.employee.localeCompare(b.employee,'zh-Hant'));
       if(!rows.length){monthResults.textContent='這個月沒有已返回的紀錄。';return;}
       const count=rows.reduce((sum,row)=>sum+row.count,0);
       const total=rows.reduce((sum,row)=>sum+row.duration_ms,0);
-      monthResults.innerHTML=`<p>已返回 ${count} 筆 · 共 ${duration(total)}</p>
-        <ul class="staff-outing-list">${rows.map(row=>`<li><div>${escapeHtml(row.employee)}</div>
-          <span>${row.count} 筆 · ${duration(row.duration_ms)}</span></li>`).join('')}</ul>`;
+      let rank=0;
+      const max=Math.max(1,value(rows[0]));
+      monthResults.innerHTML=`<p><strong>${count} 趟 · ${duration(total)}</strong> · ${rows.length} 人</p>
+        <p class="staff-outing-meta">按台灣返回日統計，未返回不列入。${byCount?'次數':'整分鐘'}相同並列。</p>
+        <ol class="staff-outing-list">${rows.map((row,i)=>{
+          if(!i||value(row)!==value(rows[i-1]))rank=i+1;
+          return `<li class="outing-rank"><b>${rank}</b><div>${escapeHtml(row.employee)}
+            <div class="outing-track" aria-hidden="true"><i style="width:${100*value(row)/max}%"></i></div></div>
+            <span><strong>${byCount?row.count+' 趟':duration(row.duration_ms)}</strong><br><small>${byCount?duration(row.duration_ms):row.count+' 趟'}</small></span></li>`;
+        }).join('')}</ol>`;
       return;
     }
     const first=new Date(monthData.month+'-01T00:00:00Z');
@@ -10067,8 +10149,19 @@ function createStaffOutingsPanel(tab){
     }
   };
   const tick=()=>{
+    const now=Date.now()+clockOffset;
+    let overdue=0;
+    panel.querySelectorAll('[data-outing-eta]').forEach(el=>{
+      const expected=Number(el.dataset.outingEta);
+      const isLate=now>expected;
+      if(isLate)overdue++;
+      el.classList.toggle('outing-late',isLate);
+      el.textContent='預計 '+localTime(expected)+' 返回'+(isLate?' · 已逾時 '+(now-expected<60000?'未滿 1 分鐘':duration(now-expected)):'');
+    });
+    const warning=overdue?' · '+overdue+' 人逾時未登記返回':'';
+    if(late.textContent!==warning)late.textContent=warning;
     panel.querySelectorAll('[data-outing-start]').forEach(el=>{
-      el.textContent=duration(Date.now()+clockOffset-Number(el.dataset.outingStart));
+      el.textContent=duration(now-Number(el.dataset.outingStart));
     });
   };
   const renderPresence=()=>{
@@ -10104,6 +10197,7 @@ function createStaffOutingsPanel(tab){
       employee.replaceChildren(new Option(employees.length?'選擇姓名':'目前沒有可選姓名',''),
         ...employees.map(name=>new Option(name,name)));
       employee.value=employees.includes(selection)?selection:'';
+      renderFrequent();
       renderPresence();
     }catch{
       if(!live()||requestId!==rosterVersion)return;
@@ -10111,18 +10205,22 @@ function createStaffOutingsPanel(tab){
       renderPresence();
       if(!form)return;
       employee.replaceChildren(new Option('名單讀取失敗，請更新外出狀態',''));
+      renderFrequent();
       employee.disabled=submit.disabled=true;
     }
   };
-  const refresh=async()=>{
+  const refresh=async(withFrequent=false)=>{
     const requestId=++readVersion;
     const newToday=todayStr();
     if(date&&(!date.value||date.value===today))date.value=newToday;
     today=newToday;
     try{
-      const data=await fetchOutings('?'+new URLSearchParams({day:date?.value||today}));
+      const params=new URLSearchParams({day:date?.value||today});
+      if(withFrequent===true&&form)params.set('frequent','1');
+      const data=await fetchOutings('?'+params);
       if(!live()||requestId!==readVersion)return;
       clockOffset=data.serverNow-Date.now();
+      if(data.frequent){frequent=data.frequent;renderFrequent();}
       const returnedChanged=activeRows?.some(r=>!data.active.some(next=>next.id===r.id));
       if(pendingReturnId){
         const match=data.returned.find(r=>r.id===pendingReturnId);
@@ -10135,7 +10233,7 @@ function createStaffOutingsPanel(tab){
       if(pendingStart){
         const match=[...data.active,...data.returned].find(r=>r.id===pendingStart.id);
         if(match){
-          if(employee.value===match.employee&&destination.value.trim()===match.destination){form.reset();markPlace();}
+          if(employee.value===match.employee&&destination.value.trim()===match.destination&&etaValue()===(match.expected_at??null))resetForm();
           pendingStart=null;
           status.textContent=match.employee+(match.returned_at==null?' 已核對，外出登記成功。':' 已核對，原紀錄已返回。');
         }
@@ -10143,13 +10241,15 @@ function createStaffOutingsPanel(tab){
       renderPresence();
       count.textContent='目前外出 '+data.active.length+' 人';
       const nextActive=data.active.length?`<ul class="staff-outing-list">${data.active.map(row=>`
-        <li><div>${details(row)}<div class="staff-outing-meta">外出中 · ${localTime(row.started_at)} 出發 · 已外出 <span data-outing-start="${row.started_at}"></span></div></div>
+        <li><div>${details(row)}<div class="staff-outing-meta">${localTime(row.started_at)} 出發 · 已外出 <span data-outing-start="${row.started_at}"></span></div>
+        ${row.expected_at?`<div class="outing-deadline" data-outing-eta="${Number(row.expected_at)}"></div>`:''}</div>
         ${canWrite?`<button class="btn btn-ghost" type="button" data-outing-return="${escapeHtml(row.id)}" aria-label="${escapeHtml(row.employee)}已返回">已返回</button>`:''}</li>`).join('')}</ul>`:
         '<p class="staff-outing-empty">目前無人登記外出。</p>';
       if(activeMarkup!==nextActive){active.innerHTML=nextActive;activeMarkup=nextActive;}
       if(history){
         const nextHistory=data.returned.length?`<p class="staff-outing-meta">已返回 ${data.returned.length} 筆</p><ul class="staff-outing-list">${data.returned.map(row=>`
-          <li><div>${details(row)}<div class="staff-outing-meta">${localTime(row.started_at)} 外出 → ${localTime(row.returned_at)} 返回 · ${duration(row.returned_at-row.started_at)}</div></div></li>`).join('')}</ul>`:
+          <li><div>${details(row)}<div class="staff-outing-meta">${localTime(row.started_at)} 外出 → ${localTime(row.returned_at)} 返回 · ${duration(row.returned_at-row.started_at)}
+          ${row.expected_at?`<br>預計 ${localTime(row.expected_at)} 返回`:''}</div></div></li>`).join('')}</ul>`:
           '<p class="staff-outing-empty">這天沒有已返回的紀錄。</p>';
         const dayChanged=historyMarkup&&historyMarkup!==nextHistory;
         if(historyMarkup!==nextHistory){history.innerHTML=nextHistory;historyMarkup=nextHistory;}
@@ -10162,6 +10262,7 @@ function createStaffOutingsPanel(tab){
       activeRows=null;
       renderPresence();
       count.textContent='目前外出狀態未確認';
+      late.textContent='';
       active.textContent='外出狀態讀取失敗，請按「更新外出狀態」再確認。';
       if(history)history.textContent='暫時無法讀取每日紀錄。';
       activeMarkup=historyMarkup='';
@@ -10172,7 +10273,7 @@ function createStaffOutingsPanel(tab){
     pendingReturnId='';
     busy=true;
     readVersion++;
-    presets.forEach(b=>b.disabled=true);
+    panel.querySelectorAll('[data-place],[data-minutes],[type=datetime-local]').forEach(b=>b.disabled=true);
     if(form)submit.disabled=employee.disabled=destination.disabled=true;
     active.querySelectorAll('button').forEach(button=>{button.disabled=true;});
     status.textContent='登記中…';
@@ -10181,7 +10282,7 @@ function createStaffOutingsPanel(tab){
       if(!live())return;
       status.textContent=command.type==='return'?`${record.employee} 已返回。`:
         record.returned_at!=null?`${record.employee} 的原外出紀錄已返回。`:`${record.employee} 已登記外出。`;
-      if(command.type==='start'){form.reset();markPlace();pendingStart=null;}
+      if(command.type==='start'){resetForm();pendingStart=null;}
     }catch(error){
       if(!live())return;
       status.textContent=error.status&&error.status<500?error.message:
@@ -10190,11 +10291,11 @@ function createStaffOutingsPanel(tab){
       if(command.type==='start'&&error.status&&error.status<500)pendingStart=null;
     }finally{
       if(live()){
-        await refresh();
+        await refresh(command.type==='return');
         if(!live())return;
         busy=false;
         active.querySelectorAll('button').forEach(button=>button.disabled=false);
-        presets.forEach(b=>b.disabled=false);
+        panel.querySelectorAll('[data-place],[data-minutes],[type=datetime-local]').forEach(b=>b.disabled=false);
         if(form){
           destination.disabled=false;
           renderPresence();
@@ -10202,14 +10303,25 @@ function createStaffOutingsPanel(tab){
       }
     }
   };
-  employee?.addEventListener('change',()=>{status.textContent='';renderPresence();});
+  employee?.addEventListener('change',()=>{
+    if(subject&&subject!==employee.value){
+      destination.value='';eta.value='';etaBox.open=false;renderEta();
+    }
+    subject=employee.value;
+    status.textContent='';renderPresence();renderFrequent();
+  });
   form?.addEventListener('submit',event=>{
     event.preventDefault();
     if(busy||submit.disabled)return;
     const name=employee.value,place=destination.value.trim();
     if(!name||!place){status.textContent='請選擇姓名並填寫去向。';return;}
-    if(pendingStart?.employee!==name||pendingStart?.destination!==place){
-      pendingStart={type:'start',id:crypto.randomUUID(),employee:name,destination:place};
+    const expected_at=etaValue();
+    if(pendingStart?.employee!==name||pendingStart?.destination!==place||pendingStart?.expected_at!==expected_at){
+      if(expected_at!==null&&(!Number.isFinite(expected_at)||expected_at<=Date.now()+clockOffset)){
+        status.textContent='預計返回時間已過，請選擇未來時間或按「清除」。';
+        etaBox.open=true;eta.focus();return;
+      }
+      pendingStart={type:'start',id:crypto.randomUUID(),employee:name,destination:place,expected_at};
     }
     send(pendingStart);
   });
@@ -10219,8 +10331,10 @@ function createStaffOutingsPanel(tab){
   });
   date?.addEventListener('change',refresh);
   monthInput?.addEventListener('change',refreshMonth);
+  rankBy?.addEventListener('change',renderMonth);
   reportButtons.forEach(button=>button.addEventListener('click',()=>{
     reportView=button.dataset.outingReport;
+    ranking.hidden=reportView!=='stats';
     reportButtons.forEach(option=>{
       const selected=option===button;
       option.classList.toggle('active',selected);
@@ -10242,7 +10356,7 @@ function createStaffOutingsPanel(tab){
       if(!busy)refreshRoster();
       refreshMonth();
     }
-    return refresh();
+    return refresh(withRoster);
   };
   panel.querySelector('[data-outing-refresh]').addEventListener('click',()=>panel.refresh(true));
   panel.tick=tick;

@@ -128,5 +128,38 @@ test('authenticated staff can use the leave roster and share one replay-safe out
     days: [{day: '2027-01-01', count: 1}],
     employees: [{employee: '王同事', count: 1, duration_ms: january.returned_at - january.started_at}],
   });
+  assert.equal(january.expected_at,null);
+  const timed={...start,id:randomUUID(),expected_at:now+60000};
+  for(const invalid of [now,now-1,'bad',NaN+'',true,123.5,Number.MAX_SAFE_INTEGER]){
+    assert.equal((await call('',{...timed,expected_at:invalid})).status,400);
+  }
+  const first=(await (await call('',timed)).json()).record;
+  assert.equal(first.expected_at,timed.expected_at);
+  assert.equal((await call('',{...timed,expected_at:null})).status,409);
+  assert.equal((await call('',{...timed,expected_at:now+120000})).status,409);
+  now+=90000;
+  assert.deepEqual((await (await call('',timed)).json()).record,first,'retry after ETA must read original receipt');
+  const active=await read();
+  assert.equal(active.active.length,1);
+  assert.ok(active.active[0].expected_at<active.serverNow);
+  assert.equal((await read('?month=2027-01')).employees[0].count,1,'overdue is not returned');
+  const clockOut={type:'return',id:timed.id};
+  const closed=(await (await call('',clockOut)).json()).record;
+  assert.equal(closed.expected_at,timed.expected_at);
+  assert.equal(closed.returned_at,now);
+  assert.deepEqual((await (await call('',clockOut)).json()).record,closed);
+  assert.equal((await read('?month=2027-01')).employees[0].count,2);
+  assert.equal((await read('?frequent=1')).frequent,undefined);
+  const frequent=async()=> (await (await call('?frequent=1')).json()).frequent;
+  assert.deepEqual(await frequent(),[{employee:'王同事',destination:'客戶拜訪'}]);
+  for(const destination of ['銀行','銀行','甲','甲','乙','乙','丙','丙','只去一次']){
+    now+=60000;
+    const trip={...start,id:randomUUID(),destination};
+    assert.equal((await call('',trip)).status,200);
+    assert.equal((await call('',{type:'return',id:trip.id})).status,200);
+  }
+  assert.deepEqual((await frequent()).map(r=>r.destination),['客戶拜訪','丙','乙']);
+  now+=91*86400000;
+  assert.deepEqual(await frequent(),[]);
   assert.equal((await read('?month=2026-12')).days.length, 1);
 });

@@ -1572,7 +1572,7 @@ async function erpStaffOutings(request, env, cors, url) {
     } else if (reading) {
       const day = url.searchParams.get('day') || new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
       if (!outingDayBounds(day)) return reply({error: '日期格式不符。'}, 400);
-      command = {type: 'read', day};
+      command = {type: 'read', day, frequent: outingWriters.includes(role) && url.searchParams.get('frequent') === '1'};
     } else {
       if (!/^application\/json(?:;|$)/i.test(request.headers.get('Content-Type') || '')) {
         return reply({error: '操作格式不符。'}, 415);
@@ -1593,7 +1593,11 @@ async function erpStaffOutings(request, env, cors, url) {
           return reply({error: '請選擇姓名，並填寫 80 字以內的去向。'}, 400);
         }
         if (!(await names()).includes(employee)) return reply({error: '姓名已不在請假單名單中，請更新名單。'}, 409);
-        Object.assign(command, {employee, destination});
+        const expected_at = body.expected_at ?? null;
+        if (expected_at !== null && (!Number.isSafeInteger(expected_at) || expected_at <= 0 || expected_at > 253402271999999)) {
+          return reply({error:'預計返回時間格式有誤，請重新選擇或清除時間。'}, 400);
+        }
+        Object.assign(command, {employee, destination, expected_at});
       }
     }
 
