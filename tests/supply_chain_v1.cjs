@@ -65,7 +65,7 @@ function harness({notionTypes=[],notionSuppliers=[],notionFails=false}={}){
     inventoryWrites.push({path,options});throw new Error('unexpected database path '+path);
   }
   const ctx=vm.createContext({
-    Request,Response,URL,Set,Date,Number,JSON,Array,console,
+    Request,Response,URL,Set,Date,Number,JSON,Array,console,TextEncoder,Uint8Array,crypto:require('node:crypto').webcrypto,
     cleanText:v=>String(v??'').trim(),
     cleanSku:v=>String(v??'').trim().toUpperCase(),
     canonicalNotionId:v=>String(v??'').replace(/-/g,'').toLowerCase(),
@@ -179,6 +179,27 @@ test('multiple order links preserve original, deduplicate and reject stale retri
   const other=op(806);h.jobs.set(other,{id:other,material_sku:'WRONG',status:'加工中',version:1,events:[],steps:[]});
   response=await h.call({...cmd,job_id:other,operation_id:op(807)});assert.equal(response.status,400);
   assert.equal(h.inventoryWrites.length,0);
+});
+
+test('supply operation id matches action and entire intent, including concurrent and legacy retries',async()=>{
+  const h=harness(),id=op(851),a=op(852),b=op(853);h.materials.add('QA-PART');
+  h.jobs.set(id,{id,material_sku:'QA-PART',status:'加工中',version:1,events:[],steps:[]});
+  const link={action:'link_shortage_order',operation_id:op(854),job_id:id,expected_version:1,order_id:a};
+  const same=await Promise.all([h.call(link),h.call(link)]);assert(same.every(r=>r.status===200));assert.equal(h.jobs.get(id).events.length,1);
+  assert.equal((await h.call({...link,expected_version:2})).data.existing,true);
+  assert.equal((await h.call({...link,order_id:b})).status,409);
+  assert.equal((await h.call({...link,action:'unlink_shortage_order',reason:'錯誤'})).status,409);
+  assert.equal((await h.call(link,{},'warehouse')).status,403);
+  const legacy=op(855);h.jobs.set(legacy,{id:legacy,material_sku:'QA-PART',status:'加工中',version:2,related_order:a,events:[{event_id:op(856),action:'link_shortage_order',detail:{order_id:a}}],steps:[]});
+  assert.equal((await h.call({...link,job_id:legacy,operation_id:op(856)})).data.existing,true);
+  assert.equal((await h.call({...link,job_id:legacy,operation_id:op(856),order_id:b})).status,409);
+  assert.equal(h.inventoryWrites.length,0);
+});
+
+test('create id retry requires same content',async()=>{
+  const h=harness(),id=op(857),cmd={action:'create',operation_id:id,title:'QA',steps:[{type:'沖壓',supplier:'QA'}]};
+  assert.equal((await h.call(cmd)).status,200);assert.equal((await h.call(cmd)).data.existing,true);
+  assert.equal((await h.call({...cmd,title:'其他內容'})).status,409);assert.equal(h.jobs.get(id).title,'QA');
 });
 
 test('unlink records reason, keeps other orders, supports lost receipt and relink without inventory writes',async()=>{

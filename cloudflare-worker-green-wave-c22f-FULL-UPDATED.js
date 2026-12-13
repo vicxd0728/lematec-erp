@@ -5335,8 +5335,30 @@ function supplyStep(input, requireSupplier = false, allowedTypes = ERP_SUPPLY_TY
   if (requireSupplier && !supplier) throw new Error('請指定接手供應商');
   return {type,supplier,...(Object.prototype.hasOwnProperty.call(input||{},'due_at')?{due_at:supplyDueAt(input.due_at)}:{})};
 }
-function supplyEvent(operationId, action, role, detail = {}) {
-  return {event_id:operationId,action,recorded_at:new Date().toISOString(),role,detail};
+function supplyCanonical(value) {
+  if(Array.isArray(value))return value.map(supplyCanonical);
+  if(value&&typeof value==='object')return Object.fromEntries(Object.keys(value).sort().map(key=>[key,supplyCanonical(value[key])]));
+  return value;
+}
+async function supplyRequestHash(body) {
+  const {operation_id,expected_version,...intent}=body;
+  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(supplyCanonical(intent))));
+  return Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
+}
+function supplyEvent(operationId, action, role, detail = {},requestHash='') {
+  return {event_id:operationId,action,recorded_at:new Date().toISOString(),role,detail,...(requestHash?{request_hash:requestHash}:{})};
+}
+function supplyReplay(cors,row,event,action,requestHash,body) {
+  if(!event||event.action!==action||event.request_hash&&event.request_hash!==requestHash)
+    return supplyConflict(cors,'操作編號與原操作不一致，請重新核對；未執行新操作');
+  if(!event.request_hash){
+    const detail=event.detail||{};
+    const legacyLink=['link_shortage_order','unlink_shortage_order'].includes(action)&&
+      canonicalNotionId(detail.order_id)===canonicalNotionId(body.order_id)&&
+      (action!=='unlink_shortage_order'||cleanText(detail.reason)===cleanText(body.reason));
+    if(!legacyLink)return supplyConflict(cors,'舊操作無法完整核對內容，請查看工作單紀錄後再處理');
+  }
+  return respOK(cors,{ok:true,existing:true,row});
 }
 function supplyLinkedOrders(job) {
   const found=new Map();
@@ -5466,6 +5488,7 @@ async function erpSupplyWrite(request, env, cors) {
     const action=supplyText(body?.action,40);
     const operationId=supplyText(body?.operation_id,40);
     if (!ERP_SUPPLY_ID.test(operationId)) return resp400(cors,'操作編號無效，請重新整理後再試');
+    const requestHash=await supplyRequestHash(body);
     const role=supplyText(request.headers.get('X-ERP-Role')||'system',20).toLowerCase();
     const {organization}=await getSupabaseInventoryContext(env);
     const organizationId=organization.id;
@@ -5543,7 +5566,7 @@ async function erpSupplyWrite(request, env, cors) {
     }
     if (action==='create') {
       const existing=await supplyGetJob(env,organizationId,operationId);
-      if (existing) return respOK(cors,{ok:true,existing:true,row:existing});
+      if (existing) return supplyReplay(cors,existing,(existing.events||[]).find(event=>event.event_id===operationId),'WORK_CREATED',requestHash,body);
       const title=supplyText(body?.title,160);
       const steps=Array.isArray(body?.steps)?body.steps:[];
       if (!title||!steps.length||steps.length>25) return resp400(cors,'工作名稱與 1–25 個工項為必填');
@@ -5556,7 +5579,7 @@ async function erpSupplyWrite(request, env, cors) {
       if (!body?.due_at&&!/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) return resp400(cors,'整段流程預計完成時間為必填');
       const dueAt=supplyDueAt(body?.due_at||`${dueDate}T23:59:00+08:00`,'整段流程');
       const wholeDueDate=new Date(new Date(dueAt).getTime()+8*3600000).toISOString().slice(0,10);
-      const created=supplyEvent(operationId,'WORK_CREATED',role,{title,to:cleanSteps[0].supplier,type:cleanSteps[0].type});
+      const created=supplyEvent(operationId,'WORK_CREATED',role,{title,to:cleanSteps[0].supplier,type:cleanSteps[0].type},requestHash);
       cleanSteps[0].started_at=created.recorded_at;
       const workNumber=`SC-${taipeiISOString().slice(2,10).replace(/-/g,'')}-${operationId.replace(/-/g,'').slice(0,8).toUpperCase()}`;
       const row={id:operationId,organization_id:organizationId,work_number:workNumber,title,
@@ -5568,6 +5591,8 @@ async function erpSupplyWrite(request, env, cors) {
       });
       const saved=await supplyGetJob(env,organizationId,operationId);
       if (!saved) throw new Error('工作單建立後回讀失敗');
+      const savedEvent=(saved.events||[]).find(event=>event.event_id===operationId);
+      if(!savedEvent||savedEvent.action!=='WORK_CREATED'||savedEvent.request_hash!==requestHash) return supplyConflict(cors,'工作單操作編號與原內容不一致，請重新核對');
       return respOK(cors,{ok:true,row:saved});
     }
 
@@ -5575,7 +5600,9 @@ async function erpSupplyWrite(request, env, cors) {
     if (!ERP_SUPPLY_ID.test(jobId)) return resp400(cors,'工作單編號無效');
     const current=await supplyGetJob(env,organizationId,jobId);
     if (!current) return resp400(cors,'找不到工作單，請重新整理');
-    if ((current.events||[]).some(event=>event.event_id===operationId)) return respOK(cors,{ok:true,existing:true,row:current});
+    if(['link_shortage_order','unlink_shortage_order'].includes(action)&&!['vic','manager','purchase'].includes(role)) return new Response(JSON.stringify({error:'目前角色無權操作缺料關聯'}),{status:403,headers:jh(cors)});
+    const previous=(current.events||[]).find(event=>event.event_id===operationId);
+    if (previous) return supplyReplay(cors,current,previous,action,requestHash,body);
     if (Number(body?.expected_version)!==Number(current.version)) return supplyConflict(cors,'工作單已有較新的變更，請重新整理後再操作',current);
     if (current.archived_at&&action!=='restore') return resp400(cors,'工作單已移至已移除清單，請先還原');
     const steps=Array.isArray(current.steps)?current.steps.map(step=>({...step})):[];
@@ -5691,7 +5718,7 @@ async function erpSupplyWrite(request, env, cors) {
       if (current.status!=='待決定') return resp400(cors,'只有已完成加工的工作可直接結案');
       changes.status='已結案';detail={reason:supplyText(body?.reason,500)};
     } else return resp400(cors,'不支援的供應鏈操作');
-    changes.events=[...(current.events||[]),supplyEvent(operationId,action,role,detail)];
+    changes.events=[...(current.events||[]),supplyEvent(operationId,action,role,detail,requestHash)];
     changes.version=Number(current.version)+1;
     changes.updated_at=new Date().toISOString();
     const result=await supabaseFetch(env,`/rest/v1/erp_supply_jobs?${orgFilter}&id=eq.${encodeURIComponent(jobId)}&version=eq.${encodeURIComponent(current.version)}&select=${ERP_SUPPLY_JOB_SELECT}`,{
@@ -5700,7 +5727,8 @@ async function erpSupplyWrite(request, env, cors) {
     const saved=Array.isArray(result)?result[0]:result;
     if (!saved) {
       const latest=await supplyGetJob(env,organizationId,jobId);
-      if ((latest?.events||[]).some(event=>event.event_id===operationId)) return respOK(cors,{ok:true,existing:true,row:latest});
+      const prior=(latest?.events||[]).find(event=>event.event_id===operationId);
+      if (prior) return supplyReplay(cors,latest,prior,action,requestHash,body);
       return supplyConflict(cors,'工作單已被其他人更新，請重新整理後再操作',latest);
     }
     return respOK(cors,{ok:true,row:saved});

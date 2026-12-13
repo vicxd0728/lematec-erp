@@ -173,11 +173,12 @@ function confirmShortageLink(row,job){
   const requirement=row.lines.find(item=>skuKey(item.code)===skuKey(job.material_sku));
   add(body,'p','訂單 '+(row.number||'未編號')+' · '+job.material_sku+' 需求 '+(requirement?.needed??'待核對')+'、缺 '+(requirement?.missing??'待核對'),'detail');
   add(body,'p','關聯工作單 '+(job.work_number||'未編號')+'。此操作僅記錄追蹤關係，不預留、不扣料，也不增加庫存。','detail');
+  const message=add(body,'p','','detail');message.setAttribute('role','alert');
   body.append(button('確認關聯',()=>{
     if(shortageLinkPending||shortageLinkBusy)return;
     shortageLinkPending={action:'link_shortage_order',operation_id:crypto.randomUUID(),job_id:job.id,expected_version:job.version,order_id:row.id};
     try{sessionStorage.setItem(shortageLinkKey,JSON.stringify(shortageLinkPending));}
-    catch{shortageLinkPending=null;showLinkReceipt('無法保存續接資料，尚未送出。請檢查瀏覽器儲存空間。');return;}
+    catch{shortageLinkPending=null;message.textContent='無法保存續接資料，尚未送出。請檢查瀏覽器儲存空間。';return;}
     if(dialog.open)dialog.close();
     sendShortageLink();
   },'primary'));
