@@ -5732,7 +5732,11 @@ async function erpSupplyWrite(request, env, cors) {
       return supplyConflict(cors,'工作單已被其他人更新，請重新整理後再操作',latest);
     }
     return respOK(cors,{ok:true,row:saved});
-  } catch (error) { return /預計完成時間無效/.test(error.message)?resp400(cors,error.message):resp500(cors,error.message); }
+  } catch (error) {
+    if(/SUPPLY_OPERATION_ID_CONFLICT/.test(error.message)) return supplyConflict(cors,'操作編號已用於其他工作或不同內容，請重新核對；本次未寫入');
+    if(/SUPPLY_HISTORY_IMMUTABLE|SUPPLY_OPERATION_ID_INVALID|SUPPLY_JOB_ID_IMMUTABLE/.test(error.message)) return supplyConflict(cors,'工作紀錄無法安全核對，請重新讀取並聯絡管理人員');
+    return /預計完成時間無效/.test(error.message)?resp400(cors,error.message):resp500(cors,error.message);
+  }
 }
 
 async function erpInboundCreate(request, env, cors) {

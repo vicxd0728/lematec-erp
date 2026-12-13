@@ -9,7 +9,7 @@ const block=source.slice(source.indexOf('// Supply-chain work is a tracking ledg
 const org='00000000-0000-4000-8000-000000000001';
 const op=n=>`00000000-0000-4000-8000-${String(n).padStart(12,'0')}`;
 
-function harness({notionTypes=[],notionSuppliers=[],notionFails=false}={}){
+function harness({notionTypes=[],notionSuppliers=[],notionFails=false,enforceGlobal=false}={}){
   const jobs=new Map(),suppliers=new Map(),templates=new Map(),workTypes=new Map(),materials=new Set(),receipts=new Map(),inboundItems=new Map(),materialRows=new Map(),transactions=new Map(),inventoryWrites=[];
   async function supabaseFetch(_env,path,options={}){
     const url=new URL(path,'https://db.test');
@@ -22,7 +22,9 @@ function harness({notionTypes=[],notionSuppliers=[],notionFails=false}={}){
       if(options.method==='PATCH'){
         const id=params.get('id').slice(3),version=Number(params.get('version').slice(3));
         const row=jobs.get(id);if(!row||row.version!==version)return [];
-        Object.assign(row,JSON.parse(options.body));return [{...row}];
+        const changes=JSON.parse(options.body);
+        if(enforceGlobal && changes.events?.some(event=>[...jobs.values()].some(other=>other.id!==id&&other.events?.some(previous=>previous.event_id===event.event_id))))throw Error('SUPPLY_OPERATION_ID_CONFLICT');
+        Object.assign(row,changes);return [{...row}];
       }
       const id=params.get('id')?.slice(3);
       if(id)return jobs.has(id)?[{...jobs.get(id)}]:[];
@@ -200,6 +202,15 @@ test('create id retry requires same content',async()=>{
   const h=harness(),id=op(857),cmd={action:'create',operation_id:id,title:'QA',steps:[{type:'沖壓',supplier:'QA'}]};
   assert.equal((await h.call(cmd)).status,200);assert.equal((await h.call(cmd)).data.existing,true);
   assert.equal((await h.call({...cmd,title:'其他內容'})).status,409);assert.equal(h.jobs.get(id).title,'QA');
+});
+
+test('cross-job operation id conflict is reported without changing the second job',async()=>{
+  const h=harness({enforceGlobal:true}),a=op(860),b=op(861),order=op(862),operation=op(863);h.materials.add('QA-PART');
+  for(const id of [a,b])h.jobs.set(id,{id,material_sku:'QA-PART',status:'加工中',version:1,events:[],steps:[]});
+  const cmd={action:'link_shortage_order',operation_id:operation,job_id:a,expected_version:1,order_id:order};
+  assert.equal((await h.call(cmd)).status,200);
+  const result=await h.call({...cmd,job_id:b});assert.equal(result.status,409);assert.match(result.data.error,/其他工作/);
+  assert.equal(h.jobs.get(b).events.length,0);assert.equal(h.jobs.get(b).version,1);assert.equal(h.inventoryWrites.length,0);
 });
 
 test('unlink records reason, keeps other orders, supports lost receipt and relink without inventory writes',async()=>{
