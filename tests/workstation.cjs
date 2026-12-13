@@ -804,7 +804,8 @@ test('worker denies anonymous and disallowed role requests and keeps exact order
     assert.equal(name,'erp-workstation:v1:'+org);
     stored=JSON.parse(options.body);
     if(stored.kind==='access-check'&&!allowFloor)return Response.json({error:'device not authorized'},{status:401});
-    if(stored.kind==='list')return Response.json({totals:{}});
+    if(stored.kind==='list')return Response.json({totals:{},...(stored.includeOrderWork?{orderWork:{[orderId]:{
+      plan:{issueBy:'2026-12-07T22:30:00Z',startAt:'2026-12-08T00:10:00Z'},version:2}}}:{})});
     if(startStatusRace&&stored.kind==='event')return Response.json({event:{requestId:stored.command.requestId,eventId:'QA-RACE-START'},batches:[]});
     if(startStatusRace&&stored.kind==='start-source-conflict')return Response.json({receipt:'QA-RACE-START',status:'paused'});
     return Response.json({batches:[]});
@@ -910,6 +911,15 @@ test('worker denies anonymous and disallowed role requests and keeps exact order
   const newWork=await (await floorFetch(floorOrders)).json();
   assert.equal(newWork.orders[0].id,orderId);
   assert.equal(newWork.orders[0].progress,null);
+  assert.equal(newWork.orders[0].floorPlan,undefined);
+  const planningUrl=new URL(floorOrders+'?planning=1');
+  const fetchPlanning=role=>context.erpWorkstation(new Request(planningUrl,{headers:{
+    Authorization:'Bearer fake','X-ERP-Role':role,
+  }}),env,{},planningUrl);
+  assert.equal((await fetchPlanning('viewer')).status,403);
+  const planned=(await (await fetchPlanning('manager')).json()).orders[0];
+  assert.equal(planned.floorPlan.startAt,'2026-12-08T00:10:00Z');
+  assert.equal(planned.orderWork,undefined);
   for(const status of ['待排程','生產中','待檢驗','待出貨']){
     page.properties['狀態'].select.name=status;
     const response=await floorFetch();
@@ -1001,6 +1011,9 @@ test('workstation schedules before issue, rejects competing demand and keeps one
   const board=await send({kind:'list',ids:[saved.id,rejected.id],includeOrderWork:true});
   assert.equal(board.orderWork[saved.id].plan.issueBy,updated.orderWork.plan.issueBy);
   assert.equal(board.orderWork[rejected.id],undefined);
+  const planList=await send({kind:'list',ids:[...Array.from({length:81},()=>randomUUID()),saved.id],erpPlanning:true,includeOrderWork:true});
+  assert.deepEqual(Object.keys(planList.orderWork),[saved.id]);
+  assert.deepEqual(Object.keys(planList.orderWork[saved.id].plan).sort(),['issueBy','startAt']);
   const staleProof={...rejected,planning:{...planning,releasedClaims:[[saved.id,1]]}};
   await send(submit(staleProof,plan()),409);
   const proven={...rejected,planning:{...planning,releasedClaims:[[saved.id,2]]}};
@@ -1008,6 +1021,8 @@ test('workstation schedules before issue, rejects competing demand and keeps one
   const cancel={type:'clear-order-plan',requestId:randomUUID(),expectedVersion:2};
   assert.equal((await send(submit(saved,cancel))).orderWork.plan,null);
   assert.equal((await send(submit(saved,cancel))).duplicate,true);
+  const afterClear=await send({kind:'list',ids:[saved.id],erpPlanning:true,includeOrderWork:true});
+  assert.equal(afterClear.orderWork[saved.id].plan,null);
   assert.equal(db.prepare('SELECT count(*) n FROM floor_batches').get().n,0);
 });
 

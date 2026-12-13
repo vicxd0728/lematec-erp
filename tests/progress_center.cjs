@@ -894,6 +894,60 @@ test('schedule cards link by stable ID and preserve cross-month entries and unre
   assert.doesNotMatch(ctx.renderSchedule(),/查看訂單完整進度/);
 });
 
+test('queue separates full dispatch, today targets and mismatches, never counts a linked customer twice',()=>{
+  const ctx=setup(),order={id:'ORD-A',no:'QA',orderType:'國內',qty:10,productId:'part',erpStatus:'待排程'};
+  const pick={id:'pk',source_order_notion_page_id:'orda',status:'已領料',production_quantity:10,items:[{required_quantity:2,picked_quantity:2}]};
+  const work={kind:'domestic',issueState:'issued',productId:'part',planned:10,erpStatus:'待排程'};
+  const row=(patch={})=>ctx.productionQueueRows([order],[],[pick],new Map([['orda',{...work,...patch}]]))[0];
+  assert.equal(row().group,'可派工');
+  assert.equal(row({linkedAssembly:{id:'child'}}),undefined);
+  assert.equal(row({hasStandaloneProgress:true}).group,'待核對');
+  assert.equal(row({daily:{target:3}}).group,'已排今日工作');
+  assert.equal(row({progress:{allocated:10}}).group,'已全數派工');
+  assert.equal(row({progress:{allocated:4}}).next,'尚未派工 6 件');
+  for(const stale of [{planned:9},{productId:'other'},{erpStatus:'生產中'},{progress:{}},{progress:{allocated:11}}]){
+    assert.equal(row(stale).group,'待核對');
+  }
+});
+test('inactive plans do not block rescheduling and a floor plan never offers duplicate scheduling',()=>{
+  const ctx=setup(),id='10000000-1234-4777-8888-000000000000';
+  const order={id:id.replaceAll('-',''),no:'QA',orderType:'半成品',productId:'m',qty:3};
+  const row=status=>ctx.productionQueueRows([order],[{ref:id,status}],[])[0];
+  assert.equal(row('進行中').scheduleState,'已有排程');
+  for(const status of ['已完成','取消','已取消'])assert.equal(row(status).group,'待安排');
+  assert.equal(ctx.productionQueueRows([order],[],[],new Map([[order.id,{floorPlan:{startAt:'2026-12-01'}}]]))[0].group,'待核對');
+});
+test('calendar KPI and search open all matching records and reset removes stale day',()=>{
+  const {ctx}=planSetup();
+  vm.runInContext("Object.assign(scheduleFilters,{view:'calendar',day:'2027-02-02',month:'2027-02'});schedules[0].endDate='2026-10-09'",ctx);
+  assert.match(ctx.renderSchedule(),/所選日期沒有符合/);
+  ctx.updateScheduleFilter('focus','deliveryRisk');
+  assert.match(ctx.renderSchedule(),/排程晚於交期 1 筆[\s\S]*合成組立/);
+  ctx.updateScheduleFilter('view','calendar');
+  ctx.updateScheduleFilter('q','ord-100');
+  assert.match(ctx.renderSchedule(),/查看訂單完整進度/);
+  ctx.resetScheduleFilters();
+  assert.equal(vm.runInContext('scheduleFilters.day+scheduleFilters.month',ctx),'');
+});
+test('floor calendar uses Taipei start, no invented end, no stale plan when the source fails',async()=>{
+  const {ctx,page}=planSetup();
+  ctx.window.erpWorkstation={allowed:()=>true};
+  ctx.readProductionQueuePages=async()=>[page];
+  ctx.taipeiDateKey=d=>new Date(d.getTime()+28800000).toISOString().slice(0,10);
+  ctx.readProductionPlanning=async()=>new Map([['x',{id:planOrderId,number:'TEST-X',erpStatus:'待排程',floorPlan:{
+    startAt:'2026-10-01T16:30:00Z',issueBy:'2026-10-01T15:00:00Z'}}]]);
+  await ctx.loadSchedule();
+  ctx.updateScheduleFilter('type','現場開工');
+  assert.match(ctx.renderSchedule(),/預計開工[\s\S]*00:30/);
+  assert.doesNotMatch(ctx.renderSchedule(),/編輯排程/);
+  ctx.updateScheduleFilter('view','calendar');
+  assert.match(ctx.renderSchedule(),/2026-10-02，1 筆排程/);
+  assert.match(ctx.renderSchedule(),/2026-10-03，0 筆排程/);
+  ctx.readProductionPlanning=async()=>{throw Error('offline');};
+  await ctx.loadSchedule();
+  assert.match(ctx.renderSchedule(),/現場開工時間未完整讀取/);
+  assert.doesNotMatch(ctx.renderSchedule(),/TEST-X/);
+});
 test('editing exposes all planning fields and leaves unchanged status and timestamps intact',async()=>{
   const {ctx,host,page}=planSetup();
   ctx.openScheduleForm(vm.runInContext('schedules[0]',ctx));

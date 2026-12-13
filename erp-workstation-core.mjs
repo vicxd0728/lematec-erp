@@ -991,9 +991,11 @@ function atomicWorkstation(sql,payload,now) {
     }
     const orderWork={};
     if(payload.includeOrderWork){
-      for(const id of ids){
-        const entry=publicOrderWork(orderWorkRow(sql,id));
-        if(entry)orderWork[id]=entry;
+      for(let offset=0;offset<ids.length;offset+=80){
+        const chunk=ids.slice(offset,offset+80);
+        for(const row of sql.exec('SELECT order_id,body FROM floor_order_work WHERE order_id IN ('+chunk.map(()=>'?').join(',')+')',...chunk)){
+          orderWork[row.order_id]=publicOrderWork(JSON.parse(row.body));
+        }
       }
     }
     return {totals,reporting,period,...(payload.managerBatches?{managerBatches}:{}),...(payload.includeOrderWork?{orderWork,links}:{}),...(payload.erpPlanning?{daily,links}:{})};

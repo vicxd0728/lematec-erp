@@ -1324,7 +1324,7 @@ async function erpWorkstation(request,env,cors,url,orderGuarded=false) {
       const orders=await workstationOrderPages(notionToken);
       const showReadiness=!operatorCode&&(erpPlanning||independent);
       const [{data,status},readiness]=await Promise.all([
-        store({kind:'list',erpPlanning,includeOrderWork:independent,
+        store({kind:'list',erpPlanning,includeOrderWork:independent||erpPlanning,
           ids:orders.filter(order=>independent||erpPlanning||order.kind==='assembly').map(order=>order.id)}),
         showReadiness?readOrderReadiness(env,context,orders).catch(()=>null):null,
       ]);
@@ -1337,7 +1337,9 @@ async function erpWorkstation(request,env,cors,url,orderGuarded=false) {
       return reply({source:'notion',readAt:new Date().toISOString(),reportPeriod:data.period,orders:orders.map(order=>({...order,
         progress:erpPlanning||independent||order.kind==='assembly'?data.totals[order.id]||null:null,reporting:data.reporting?.[order.id]||null,
         ...(showReadiness?{materialCheck:readinessById.get(order.id)||null}:{}),
-        ...(erpPlanning?{daily:data.daily?.[order.id],linkedAssembly:data.links?.[order.id]}:{}),
+        ...(erpPlanning?{daily:data.daily?.[order.id],linkedAssembly:data.links?.[order.id],
+          floorPlan:data.orderWork?.[order.id]?.plan??null,
+          hasStandaloneProgress:!!data.orderWork?.[order.id]?.progress&&!data.totals[order.id]}:{}),
         ...(independent?{orderWork:data.orderWork?.[order.id]||null,
         }:{}),
         ...((independent||erpPlanning)?{issueState:planned.includes(order)?issued?(issued.has(order.id)?'issued':'pending'):'unknown':null}:{}),

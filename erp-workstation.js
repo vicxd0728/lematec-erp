@@ -505,10 +505,18 @@
         if(order.materialCheck?.state==='shortage')card.append(element('p','缺料 '+order.materialCheck.lines.map(item=>item.code+' 缺 '+item.missing).join('、'),'info-warn'));
         else if(['review','issued_pending_sync'].includes(order.materialCheck?.state))card.append(element('p',order.materialCheck.reason,'info-warn'));
         if(progress?.timeReview)card.append(element('p',`超時待確認 ${progress.timeReview} 批`,'info-warn'));
-        if(assembly&&order.issueState){
+        const plan=order.floorPlan;
+        if(plan&&['待領料','待排程','待生產','生產中'].includes(order.erpStatus)&&
+          Number.isFinite(Date.parse(plan.startAt))&&Number.isFinite(Date.parse(plan.issueBy))){
+          card.append(element('p','預計開工 '+date.format(new Date(plan.startAt))+' · 最晚發料 '+date.format(new Date(plan.issueBy)),'erp-floor-card-meta'));
+        }
+        if((assembly||['domestic','overseas'].includes(order.kind))&&!order.linkedAssembly&&order.issueState){
           const remaining=order.planned-(progress?.allocated??0);
           const issueLabel=order.issueState==='unknown'?'領料來源待核對':order.issueState==='pending'?'領料待確認':
-            remaining>0?'可派工 '+remaining+' 件':'已全數派工';
+            order.hasStandaloneProgress?'已有工作站進展，請先核對件數':
+            !Number.isSafeInteger(remaining)||remaining<0||progress&&(!Number.isSafeInteger(progress.allocated)||progress.allocated<0)?'派工件數待核對':
+            !progress?.allocated&&order.daily?.target?'已排今日工作':
+            remaining>0?(operatorView()?'尚未派工 ':'可派工 ')+remaining+' 件':'已全數派工';
           card.append(element('p',issueLabel,'erp-floor-card-meta'));
         }
         card.append(element('p',(hasWork&&!order.linkedAssembly?stage+' · ':'')+'交期 '+(order.due||'未填'),'erp-floor-card-meta'));
