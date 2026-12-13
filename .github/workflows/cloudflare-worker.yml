@@ -52,6 +52,9 @@ jobs:
       - name: Verify assembly completion and stock safety
         run: node --test tests/assembly_complete.cjs tests/order_stock_identity.cjs tests/picking_status_commit_order.cjs tests/s_order_sales.cjs
 
+      - name: Verify original-order operation gate and retry identity
+        run: node --test tests/order_gate_candidate.cjs tests/order_gate_integration.cjs tests/order_proxy_retry.cjs
+
       - name: Verify material mirror recovery and stock preservation
         run: node --test tests/inventory_mirror_recovery.cjs tests/stock_log_receipt_repair.cjs
 

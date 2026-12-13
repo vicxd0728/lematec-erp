@@ -1170,6 +1170,7 @@
   }
   function batchActions(panel,batch){
     const send=(type,qty=0,extra={})=>begin(type,batch,qty,extra);
+    let endSessionForm,peopleForm;
     if(batch.status==='ready')startForm(panel,batch);
     if(batch.status==='paused')startForm(panel,batch,'resume');
     if(batch.status==='review'){
@@ -1187,10 +1188,11 @@
       const remaining=batch.job.quantity-batch.quantity;
       const qty=number(batch.rework?0:remaining);qty.min='0';qty.required=false;
       if(!remaining||batch.rework)qty.value='0';
-      formAction(panel,actions.end_session,[['本次尚未回報的完成件數（選填）',qty]],()=>send('end_session',Number(qty.value),
+      endSessionForm=formAction(panel,actions.end_session,[['本次尚未回報的完成件數（選填）',qty]],()=>send('end_session',Number(qty.value),
         qty.value===''?{quantityDeferred:true}:{}));
       const crew=crewInput(batch.staffing?.current);
       const people=element('details');
+      peopleForm=people;
       people.append(element('summary','變更工作人數'));
       formAction(people,'確認新的人數',[['現在工作的總人數',crew]],()=>send('crew_change',0,{crewSize:Number(crew.value)}));
       panel.append(people);
@@ -1223,6 +1225,8 @@
         }else form.append(steps);
       }else panel.append(control(actions.finish,()=>{if(confirm('確認本批全數組裝完成？'))send('finish');},true));
     }
+    if(endSessionForm)panel.append(endSessionForm);
+    if(peopleForm)panel.append(peopleForm);
     if(batch.status==='running'){
       const reason=element('select');
       const placeholder=element('option','請選暫停原因');placeholder.value='';reason.append(placeholder);reason.required=true;

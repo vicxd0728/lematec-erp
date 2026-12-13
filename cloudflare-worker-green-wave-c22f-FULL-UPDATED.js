@@ -2,6 +2,7 @@ import {workstationStorage,workstationRoles,orderProgressRoles,workstationId,flo
 import {outingWriters, outingReaders, outingEmployeeNames, outingDayBounds, outingMonthBounds, staffOutingsStorage} from './erp-staff-outings.mjs';
 import {createManagerPilot,managerPilotStaffRoles} from './erp-manager-pilot.mjs';
 import {buildOrderReadiness, fillMissingOrderSkus} from './erp-order-readiness.mjs';
+import {OrderGate} from './erp-order-gate.mjs';
 
 export default {
   async scheduled(_controller,env){
@@ -325,7 +326,7 @@ export default {
 
     // ── Notion API 代理 ──
     try {
-      const { token, role, method, endpoint, body, scope, noteKey, downloadUrl, notionVersion, cacheEpoch } = await request.json();
+      const { token, role, method, endpoint, body, scope, noteKey, downloadUrl, notionVersion, cacheEpoch, erp_operation_id } = await request.json();
       const notionVersionHeader = notionVersion || '2022-06-28';
 
       if (downloadUrl) {
@@ -345,6 +346,7 @@ export default {
       }
 
       const normalizedMethod = String(method || 'GET').toUpperCase();
+      const endpointPath=String(endpoint||'').split('?')[0];
       if (scope === 'production_schedule' && normalizedMethod === 'PATCH') {
         return await guardedProductionScheduleUpdate(env, cors, {token, role, endpoint, body});
       }
@@ -358,11 +360,22 @@ export default {
           return erpNoteHistoryConflict(cors);
         }
       }
-      if(normalizedMethod==='PATCH'&&/^pages\/[0-9a-f-]{36}$/i.test(endpoint||'')&&(body?.archived===true||body?.properties?.['狀態']?.select?.name==='取消')){
-        const originalId=endpoint.split('/')[1],originalPage=await corderRecoveryNotion(token,originalId);
-        if(canonicalNotionId(originalPage.parent?.database_id)===canonicalNotionId(BOARD_DB.orders)){
-          const proof=await orderStockScope(env,token,originalId);
-          return erpOrderStockAction(new Request(request.url,{method:'POST',headers:{Authorization:`Bearer ${token}`,'X-ERP-Role':cleanText(role),'Content-Type':'application/json'},body:JSON.stringify({order_id:originalId,action:body?.archived===true?'archive':'cancel',expected_signature:proof.signature})}),env,cors);
+      if(normalizedMethod==='DELETE'&&/^blocks\/(?:[0-9a-f]{32}|[0-9a-f-]{36})$/i.test(endpointPath)){
+        const target=endpointPath.split('/')[1];let page;
+        try{page=await corderRecoveryNotion(token,target);}catch(error){if(![400,404].includes(error.notionStatus))throw error;}
+        if(canonicalNotionId(page?.parent?.database_id)===canonicalNotionId(BOARD_DB.orders)){
+          return new Response(JSON.stringify({object:'error',message:'請從 ERP 原訂單使用刪除或取消，先核對領料與回料。'}),{status:409,headers:jh(cors)});
+        }
+      }
+      const orderFields=['狀態','訂購數量','成品','訂單類型'];
+      if(normalizedMethod==='PATCH'&&/^(?:pages|blocks)\/(?:[0-9a-f]{32}|[0-9a-f-]{36})$/i.test(endpointPath)&&
+        (body?.archived===true||body?.in_trash===true||orderFields.some(field=>Object.hasOwn(body?.properties||{},field)))){
+        const rawId=endpointPath.split('/')[1],hex=canonicalNotionId(rawId);
+        const originalId=hex.replace(/^(........)(....)(....)(....)(............)$/,'$1-$2-$3-$4-$5');let originalPage;
+        try{originalPage=await corderRecoveryNotion(token,originalId);}catch(error){if(![400,404].includes(error.notionStatus))throw error;}
+        if(canonicalNotionId(originalPage?.parent?.database_id)===canonicalNotionId(BOARD_DB.orders)){
+          if(!workstationId.test(erp_operation_id||''))return new Response(JSON.stringify({object:'error',message:'訂單保護已更新，請重新整理後再操作。'}),{status:409,headers:jh(cors)});
+          return guardedOrderOperation(request,env,cors,originalId,'proxy',{token,role,method:normalizedMethod,endpoint:'pages/'+originalId,body,notionVersionHeader,erp_operation_id});
         }
       }
       const cacheable = normalizedMethod === 'GET' || (normalizedMethod === 'POST' && /\/query(?:\?|$)/.test(endpoint || ''));
@@ -568,8 +581,9 @@ async function scheduleNotionPage(id, token, properties) {
 // One object per Notion page. Claims in memory cover concurrent fetches, and the
 // durable fingerprint blocks replay of the prior snapshot after an uncertain PATCH or instance restart.
 export class ProductionScheduleGuard {
-  constructor(state) {
+  constructor(state,env) {
     this.storage = state.storage;
+    this.env = env;
     this.writing = false;
   }
 
@@ -579,6 +593,7 @@ export class ProductionScheduleGuard {
 
   async fetch(request) {
     const url=new URL(request.url);
+    if(url.pathname==='/order-operation')return this.orderOperation(request);
     if(url.pathname==='/workstation')return workstationStorage(request,this.storage);
     if(url.pathname==='/staff-outings')return staffOutingsStorage(request,this.storage);
     if(url.pathname==='/manager'){
@@ -637,6 +652,51 @@ export class ProductionScheduleGuard {
       this.writing = false;
     }
   }
+
+  async orderOperation(request){
+    const input=await request.json();
+    const cors={'Access-Control-Allow-Origin':'*','Cache-Control':'no-store'};
+    this.orderGate??=new OrderGate(this.storage);
+    let direct;
+    const canResumeReversal=input.kind==='stock'&&['reverse_picking','reverse_stockin'].includes(input.body?.action);
+    const proxyClose=input.kind==='proxy'&&(input.body?.body?.archived===true||input.body?.body?.in_trash===true||input.body?.body?.properties?.['狀態']?.select?.name==='取消');
+    const canResumeClose=(input.kind==='stock'&&['cancel','archive'].includes(input.body?.action))||proxyClose;
+    const stockRequest=()=>new Request(input.url,{method:'POST',headers:input.headers,body:JSON.stringify(input.body)});
+    const result=await this.orderGate.run({key:input.key,signature:input.signature,cacheResult:input.kind==='proxy',
+      // Reversal uses the original transaction's atomic idempotency key. Its
+      // exact-receipt readback is safe to resume; a Notion status PATCH is not.
+      reconcile:canResumeReversal||canResumeClose?async()=>{
+        direct=proxyClose?await guardedOrderProxy(input.body,this.env,cors):await erpOrderStockAction(stockRequest(),this.env,cors,true);
+        return direct.ok?{state:'confirmed',proof:canResumeClose?'safe-terminal-fence':'operation-settled',
+          value:canResumeClose?{status:direct.status,body:await direct.clone().text()}:undefined}:{state:'unknown'};
+      }:undefined,
+      execute:async()=>{
+        if(input.kind==='proxy')direct=await guardedOrderProxy(input.body,this.env,cors);
+        else{
+          const req=new Request(input.url,{method:'POST',headers:input.headers,body:JSON.stringify(input.body)});
+          direct=input.kind==='workstation'?
+            await erpWorkstation(req,this.env,cors,new URL(input.url),true):
+            await erpOrderStockAction(req,this.env,cors,true);
+        }
+        if(direct.ok)return {state:'confirmed',value:input.kind==='proxy'?{status:direct.status,body:await direct.clone().text()}:undefined};
+        const failure=await direct.clone().json().catch(()=>null);
+        if(failure?.code==='order_rejected_before_write'||failure?.startConflict?.receipt)return {state:'rejected-before-write'};
+        // Only an authentication/format failure is certainly before mutation.
+        if([400,401,403,404,405,413,415,429].includes(direct.status))return {state:'rejected-before-write'};
+        return {state:'unknown'};
+      }});
+    if(direct&&result.state!=='pending')return direct;
+    if(direct&&result.state==='pending')return Response.json({ok:false,code:'order_operation_pending',
+      error:'原單操作結果尚未確認，系統已暫停這張單的後續修改。請保留原回執，聯繫管理人員核對。'},
+      {status:409,headers:cors});
+    if(result.replayed){
+      if(input.kind==='proxy'&&!(await guardedProxyReplayMatches(input.body)))return Response.json({object:'error',code:'order_replay_changed',
+        message:'先前操作已記錄，但原訂單後來已有變更。請重新讀取並核對，勿直接重送。'},{status:409,headers:cors});
+      return new Response(result.value.body,{status:result.value.status,headers:{...cors,'Content-Type':'application/json'}});
+    }
+    return Response.json({error:result.state==='busy'?'這張訂單正在處理，請稍後重新讀取。':result.state==='closed'?'這張訂單已取消或封存；如需恢復，請聯繫管理人員核對。':'原單操作結果待核對，請保留原回執並聯繫管理人員。',code:'order_operation_'+result.state},
+      {status:409,headers:cors});
+  }
 }
 
 const BOARD_DB = {
@@ -651,6 +711,65 @@ const BOARD_DB = {
 
 const workstationFloorStatus=status=>['待排程','待生產','生產中'].includes(status);
 const workstationOpenStatuses=['待領料','待排程','生產中','待檢驗','待出貨'];
+
+async function guardedOrderOperation(request,env,cors,orderId,kind,body){
+  const canonical=canonicalNotionId(orderId);
+  if(!/^[0-9a-f]{32}$/.test(canonical))return Response.json({error:'缺少有效的原訂單 ID。'},{status:400,headers:cors});
+  if(!env.PRODUCTION_SCHEDULE_GUARD)return Response.json({error:'原單保護服務暫時無法使用，未送出操作。'},{status:503,headers:cors});
+  const signatureBody=kind==='stock'&&['reverse_picking','reverse_stockin','cancel','archive'].includes(body.action)?
+    {order_id:body.order_id,action:body.action}:kind==='proxy'?
+      {role:body.role,method:body.method,endpoint:body.endpoint,body:body.body,notionVersionHeader:body.notionVersionHeader}:body;
+  const signature=await sha256Short(JSON.stringify({kind,url:request.url,role:request.headers.get('X-ERP-Role')||'',body:signatureBody}));
+  const operation=typeof body.requestId==='string'&&workstationId.test(body.requestId)?body.requestId:
+    typeof body.erp_operation_id==='string'&&workstationId.test(body.erp_operation_id)?body.erp_operation_id:signature;
+  const stub=env.PRODUCTION_SCHEDULE_GUARD.get(env.PRODUCTION_SCHEDULE_GUARD.idFromName('erp-order-operation:v1:'+canonical));
+  const headers={'Content-Type':'application/json','Authorization':request.headers.get('Authorization')||'',
+    'X-ERP-Role':request.headers.get('X-ERP-Role')||''};
+  return stub.fetch('https://erp-internal/order-operation',{method:'POST',body:JSON.stringify({kind,key:operation,signature,
+    url:request.url,headers,body})});
+}
+
+async function guardedOrderProxy(input,env,cors){
+  const {token,role,endpoint,body,notionVersionHeader}=input;
+  const hex=canonicalNotionId(endpoint.split('/')[1]);
+  const orderId=hex.replace(/^(........)(....)(....)(....)(............)$/,'$1-$2-$3-$4-$5');
+  let page;
+  try{page=await corderRecoveryNotion(token,orderId);}catch{return Response.json({object:'error',code:'order_rejected_before_write',message:'暫時無法讀取原訂單，尚未送出修改，請稍後重試。'},{status:503,headers:cors});}
+  if(canonicalNotionId(page.parent?.database_id)!==canonicalNotionId(BOARD_DB.orders))return Response.json({object:'error',code:'order_rejected_before_write',message:'原訂單來源已變更，請重新讀取。'},{status:409,headers:cors});
+  const next=body?.properties?.['狀態']?.select?.name;
+  if((page.archived||page.in_trash||page.properties?.['狀態']?.select?.name==='取消')&&next!=='取消'&&body?.archived!==true&&body?.in_trash!==true){
+    return Response.json({object:'error',code:'order_rejected_before_write',message:'原訂單已取消或封存，請先核對原單。'},{status:409,headers:cors});
+  }
+  if(body?.archived===true||body?.in_trash===true||next==='取消'){
+    if(Object.keys(body?.properties||{}).some(field=>field!=='狀態'))return Response.json({object:'error',code:'order_rejected_before_write',message:'取消或封存時請先分開儲存其他修改，再核對原單。'},{status:409,headers:cors});
+    let proof;
+    try{proof=await orderStockScope(env,token,orderId);}catch{return Response.json({object:'error',code:'order_rejected_before_write',message:'暫時無法核對原單交易，尚未取消或封存，請稍後重試。'},{status:503,headers:cors});}
+    const req=new Request('https://erp-internal/api/orders/stock-action',{method:'POST',headers:{Authorization:`Bearer ${token}`,'X-ERP-Role':cleanText(role),'Content-Type':'application/json'},
+      body:JSON.stringify({order_id:orderId,action:body?.archived===true||body?.in_trash===true?'archive':'cancel',expected_signature:proof.signature})});
+    return erpOrderStockAction(req,env,cors,true);
+  }
+  const res=await fetch(`https://api.notion.com/v1/${endpoint}`,{method:'PATCH',headers:{Authorization:`Bearer ${token}`,'Notion-Version':notionVersionHeader,'Content-Type':'application/json'},body:JSON.stringify(body)});
+  return new Response(await res.text(),{status:res.status,headers:{...cors,'Content-Type':'application/json','Cache-Control':'no-store'}});
+}
+
+async function guardedProxyReplayMatches(input){
+  const id=input.endpoint.split('/')[1];let page;
+  try{page=await corderRecoveryNotion(input.token,id);}catch{return false;}
+  const body=input.body||{},requested=body.properties||{};
+  if(body.archived===true||body.in_trash===true)return !!(page.archived||page.in_trash);
+  const same=(actual,expected)=>{
+    if(Object.hasOwn(expected,'select'))return (actual?.select?.name??null)===(expected.select?.name??null);
+    if(Object.hasOwn(expected,'number'))return (actual?.number??null)===(expected.number??null);
+    if(Array.isArray(expected.relation))return JSON.stringify((actual?.relation||[]).map(x=>canonicalNotionId(x.id)).sort())===JSON.stringify(expected.relation.map(x=>canonicalNotionId(x.id)).sort());
+    if(Object.hasOwn(expected,'date'))return (actual?.date?.start??null)===(expected.date?.start??null)&&(actual?.date?.end??null)===(expected.date?.end??null);
+    for(const type of ['title','rich_text'])if(Array.isArray(expected[type])){
+      const text=items=>(items||[]).map(x=>x.plain_text??x.text?.content??'').join('');
+      return text(actual?.[type])===text(expected[type]);
+    }
+    return false;
+  };
+  return Object.entries(requested).every(([key,value])=>same(page.properties?.[key],value));
+}
 
 function workstationCandidate(page) {
   const p=page?.properties||{};
@@ -939,7 +1058,7 @@ const managerWorkDay=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Taipei'});
 const managerOrderOwners={assembly:'組立',domestic:'生管',overseas:'生管',other:'廠長'};
 const managerOrderLabels={assembly:'組立單',domestic:'國內訂單',overseas:'國外訂單',other:'ERP 訂單'};
 
-function managerOrder(order,{daily,progress,readiness,shiftReports,pickingNumber,orderWork}={}){
+function managerOrder(order,{daily,progress,readiness,shiftReports,pickingNumber,orderWork,batches}={}){
   const safety=readiness?.state==='shortage'?{key:'missing',label:'缺料待補',request:readiness.lines.map(line=>line.code+' 缺 '+line.missing).join('、'),
     source:'正式庫存與 BOM',materials:readiness.lines}:readiness&&['review','issued_pending_sync'].includes(readiness.state)?
     {key:'review',label:'領料待核對',request:readiness.reason,source:'正式領料'}:
@@ -947,7 +1066,7 @@ function managerOrder(order,{daily,progress,readiness,shiftReports,pickingNumber
   return {id:order.id,number:order.number,sku:order.sku,kind:order.kind,erpStatus:order.erpStatus,due:order.due,planned:order.planned,
     owner:managerOrderOwners[order.kind],label:managerOrderLabels[order.kind],daily:daily?.target??null,
     done:daily&&(daily.quantity!==0||daily.activeMs>0||Object.values(shiftReports||{}).some(shift=>shift.confirmed>0))?daily.quantity:null,cumulative:progress?.quantity??orderWork?.progress?.quantity??null,
-    activeMs:progress?.activeMs??null,shiftReports,pickingNumber,safety};
+    activeMs:progress?.activeMs??null,shiftReports,pickingNumber,safety,...(batches?{batches}:{})};
 }
 
 async function erpManagerWorkspace(request,env,cors,url){
@@ -1012,25 +1131,25 @@ async function erpManagerWorkspace(request,env,cors,url){
         store({kind:'order-summary',source:{id,erpStatus:order.erpStatus}}),
         workstationSource(env,organization.id,order).catch(()=>null),
         ['待領料','待排程'].includes(order.erpStatus)?readOrderReadiness(env,context,[order]).catch(()=>[]):[],
-        store({kind:'list',ids:[id],includeOrderWork:true}),
+        store({kind:'list',ids:[id],includeOrderWork:true,...(staff?{}:{managerBatches:true})}),
       ]);
       const [displayOrder] = await managerResolveOrderSkus(env, organization.id, [order]).catch(()=>[order]);
       return reply(managerOrder(displayOrder,{daily:summary.daily,progress:summary.hasActivity?summary.total:null,
-        shiftReports:summary.shiftReports,pickingNumber:source?.pickingNumber,readiness:checks[0],orderWork:manual.orderWork?.[id]}));
+        shiftReports:summary.shiftReports,pickingNumber:source?.pickingNumber,readiness:checks[0],orderWork:manual.orderWork?.[id],batches:manual.managerBatches?.[id]}));
     }
     let source;
     if(path==='/today'||command?.action==='handover-save'){
       const sourceOrders=await workstationOrderPages(token);
       const orders=await managerResolveOrderSkus(env, organization.id, sourceOrders).catch(()=>sourceOrders);
       const [floor,checks]=await Promise.all([
-        store({kind:'list',ids:orders.map(order=>order.id),erpPlanning:true,includeOrderWork:true}),
+        store({kind:'list',ids:orders.map(order=>order.id),erpPlanning:true,includeOrderWork:true,managerBatches:true}),
         path==='/today'?readOrderReadiness(env,context,orders).catch(()=>null):[],
       ]);
       const day=floor.period.day;
       const tomorrow=new Date(Date.parse(day+'T00:00:00Z')+86400000).toISOString().slice(0,10);
       const readiness=new Map((checks||[]).map(row=>[row.id,row]));
       const rows=orders.map(order=>managerOrder(order,{daily:floor.daily[order.id],progress:floor.totals[order.id],
-        orderWork:floor.orderWork[order.id],readiness:readiness.get(order.id)}));
+        orderWork:floor.orderWork[order.id],readiness:readiness.get(order.id),batches:floor.managerBatches?.[order.id]}));
       const tomorrowOrders=rows.flatMap(row=>{
         const startAt=floor.orderWork[row.id]?.plan?.startAt;
         return workstationFloorStatus(row.erpStatus)&&startAt&&managerWorkDay.format(new Date(startAt))===tomorrow?
@@ -1086,7 +1205,7 @@ async function erpManagerPilot(request,env,cors,url) {
   }
 }
 
-async function erpWorkstation(request,env,cors,url) {
+async function erpWorkstation(request,env,cors,url,orderGuarded=false) {
   const reply=(body,status=200)=>Response.json(body,{status,headers:{...cors,'Cache-Control':'no-store'}});
   const auth=request.headers.get('Authorization')||'';
   const operatorCode=auth.match(/^Workstation ([0-9a-f]{40})$/i)?.[1]?.toLowerCase();
@@ -1149,8 +1268,12 @@ async function erpWorkstation(request,env,cors,url) {
   if(write&&floorView&&!orderWork&&!staffing&&!planningCommand&&!markStarted&&!markIssued&&!floorActions.includes(command?.type))return reply({error:'此操作須由主管在 ERP 處理。'},403);
   const id=cleanText(write?command?.orderId:url.searchParams.get('id')).toLowerCase();
   if((summary||read||write)&&!workstationId.test(id))return reply({error:'缺少有效的原訂單 ID。'},400);
+  if(!orderGuarded&&write&&['start','mark-production','mark-issued'].includes(command?.type)){
+    return guardedOrderOperation(request,env,cors,id,'workstation',command);
+  }
   const reportDay=summary?url.searchParams.get('report_day'):null;
   if(reportDay!==null&&!/^\d{4}-\d{2}-\d{2}$/.test(reportDay))return reply({error:'報工日期格式不符。'},400);
+  let orderMayHaveWritten=false;
   try{
     const context=await getSupabaseInventoryContext(env);
     const {organization}=context;
@@ -1255,6 +1378,7 @@ async function erpWorkstation(request,env,cors,url) {
     const issue=await workstationSource(env,organization.id,order);
     if(markIssued){
       if(!issue.issueConfirmed)return reply({error:issue.block||'領料憑證待核對。'},409);
+      orderMayHaveWritten=true;
       const erpStatus=await workstationAdvanceOrder(notionToken,order,'待領料','待排程');
       if(!['待排程','生產中'].includes(erpStatus))return reply({error:'原單狀態已改變，請核對領料回執。'},409);
       return reply({ok:true,erpStatus});
@@ -1263,6 +1387,7 @@ async function erpWorkstation(request,env,cors,url) {
       if(!issue.writable||!['待排程','生產中'].includes(order.erpStatus)){
         return reply({error:issue.block||'須先確認正式領料才可開始生產。'},409);
       }
+      orderMayHaveWritten=true;
       if(await workstationAdvanceOrder(notionToken,order,'待排程','生產中')!=='生產中')return reply({error:'原單狀態已改變，請重新讀取。'},409);
       return reply({ok:true,erpStatus:'生產中'});
     }
@@ -1296,6 +1421,7 @@ async function erpWorkstation(request,env,cors,url) {
         catch{source.planning={reason:'正式庫存暫時無法核對。'};}
       }
     }
+    if(command?.type==='start')orderMayHaveWritten=true;
     const {data,status}=await store({kind:orderWork?'order-work-event':read?'read':'event',source,command,floorView,erpPlanning,linkedOrder,includeOrderWork:independent});
     if(source.planning)delete source.planning.releasedClaims;
     if(status===200&&customerProduction)source.writable=data.customerReady===true;
@@ -1314,7 +1440,8 @@ async function erpWorkstation(request,env,cors,url) {
     if(list)return reply({error:'暫時無法讀取生產訂單。請按「重新讀取」。'},503);
     if(summary||overdue)return reply({error:'生產回報暫時無法讀取，請重新載入。'},503);
     if(activate)return reply({error:'暫時無法完成裝置啟用，請在這個畫面點「重新連線」。'},503);
-    return reply({error:'暫時無法確認原訂單或領料。請重新讀取，已送出操作請續接原回執。'},503);
+    return reply({error:orderMayHaveWritten?'暫時無法確認原訂單或領料。請重新讀取，已送出操作請續接原回執。':'暫時無法確認原訂單或領料，尚未送出操作，請重新讀取。',
+      ...((write&&['start','mark-production','mark-issued'].includes(command?.type))?{code:orderMayHaveWritten?'order_result_unknown':'order_rejected_before_write'}:{})},503);
   }
 }
 
@@ -6518,10 +6645,12 @@ async function orderStockMirrorReceipt(env,scope,original,receipt,role){
   if(!found.length)await supabaseFetch(env,'/rest/v1/erp_stock_logs',{method:'POST',body:JSON.stringify({client_trace_id:trace,item_title:`原單沖銷 ${mat.sku}`,material_id:mat.notion_page_id,material_code:mat.sku,material_name:mat.name,change_type:Number(original.quantity_delta)<0?'領料沖銷':'入庫沖銷',original_action:'原訂單交易沖銷',quantity:Math.abs(row.delta),before_stock:row.before_stock,after_stock:row.after_stock,change_date:taipeiDateFromTimestamp(new Date().toISOString()),ref_no:scope.order_number,operator_role:role,source:'inventory_reconcile',note:`原訂單 ID ${scope.order_id}；原交易 ${original.id}；沖銷 ${row.transaction_id}`})});
   await supabaseFetch(env,'/rest/v1/erp_mirror_jobs?on_conflict=organization_id,dedupe_key',{method:'POST',headers:{Prefer:'resolution=merge-duplicates'},body:JSON.stringify({organization_id:scope.context.organization.id,dedupe_key:`inventory_notion:${mat.notion_page_id}`,module:'inventory_notion',action:'retry',entity_id:mat.notion_page_id,payload:{page_id:mat.notion_page_id,sku:mat.sku},status:'pending',attempt_count:0,next_retry_at:new Date().toISOString()})});
 }
-async function erpOrderStockAction(request,env,cors){
+async function erpOrderStockAction(request,env,cors,orderGuarded=false){
+  let mayHaveWritten=false;
   try{
     if(!(await erpClientAuthorized(request)))return unauthorizedErpClient(cors);
     const body=request.method==='GET'?{order_id:new URL(request.url).searchParams.get('order_id')}:await request.json();
+    if(!orderGuarded&&request.method==='POST')return guardedOrderOperation(request,env,cors,body.order_id,'stock',body);
     const token=erpBearerToken(request),role=cleanText(request.headers.get('X-ERP-Role')),scope=await orderStockScope(env,token,body.order_id);
     if(request.method==='GET')return respOK(cors,{ok:true,complete:true,order_id:scope.order_id,order_number:scope.order_number,signature:scope.signature,rows:scope.rows,picks:scope.picks});
     if(!['vic','manager','sales','warehouse','purchase'].includes(role))throw Error('此角色無操作權限');
@@ -6532,12 +6661,14 @@ async function erpOrderStockAction(request,env,cors){
       if(!['vic','manager','warehouse','purchase'].includes(role))throw Error('業務請先送出回料申請，由倉管確認實物回來');
       const selected=scope.original.filter(t=>action==='reverse_picking'?Number(t.quantity_delta)<0:Number(t.quantity_delta)>0);
       for(const tx of selected){
+        mayHaveWritten=true;
         const data=await supabaseFetch(env,'/rest/v1/rpc/reverse_order_stock_receipt',{method:'POST',body:JSON.stringify({p_org:scope.context.organization.id,p_order:scope.order_id,p_transaction:tx.id,p_order_number:scope.order_number})});
         await orderStockMirrorReceipt(env,scope,tx,Array.isArray(data)?data[0]:data,role);
       }
       if(action==='reverse_picking')for(const pick of scope.picks){
         if(!/已領料|已確認|待回料確認/.test(pick.status))continue;
         const details=await orderStockAll(env,`/rest/v1/pick_items?organization_id=eq.${scope.context.organization.id}&pick_list_id=eq.${pick.id}&select=id,notion_page_id&order=id.asc`);
+        mayHaveWritten=true;
         for(const pageId of [pick.notion_page_id,...details.map(d=>d.notion_page_id)].filter(Boolean)){
           await supabaseFetch(env,'/rest/v1/erp_mirror_jobs?on_conflict=organization_id,dedupe_key',{method:'POST',headers:{Prefer:'resolution=merge-duplicates'},body:JSON.stringify({organization_id:scope.context.organization.id,dedupe_key:`workflow_notion:${pageId}`,module:'workflow_notion',action:'retry',entity_id:pageId,payload:{action:'update',page_id:pageId,properties:{'狀態':{select:{name:'已沖銷'}}},label:'原單領料沖銷'},status:'pending',attempt_count:0,next_retry_at:new Date().toISOString()})});
         }
@@ -6549,6 +6680,7 @@ async function erpOrderStockAction(request,env,cors){
       return respOK(cors,{ok:true,order_id:scope.order_id,action,mirror_pending:true});
     }
     if(scope.outstanding.length)throw Error('原訂單仍有未沖銷交易，已停止刪單／取消');
+    mayHaveWritten=true;
     await supabaseFetch(env,'/rest/v1/rpc/close_order_stock_identity',{method:'POST',body:JSON.stringify({p_org:scope.context.organization.id,p_order:scope.order_id,p_order_number:scope.order_number,p_action:action})});
     if(action==='cancel')await corderRecoveryNotion(token,scope.order_id,{'狀態':{select:{name:'取消'}}});
     // Archive uses the same exact page; never resolve by display number.
@@ -6559,7 +6691,8 @@ async function erpOrderStockAction(request,env,cors){
     const saved=await corderRecoveryNotion(token,scope.order_id);
     if(action==='archive'?!saved.archived:saved.properties?.['狀態']?.select?.name!=='取消')throw Error('原單狀態回讀未確認，請原單重試');
     return respOK(cors,{ok:true,order_id:scope.order_id,action});
-  }catch(e){return new Response(JSON.stringify({ok:false,error:e.message,recoverable:true}),{status:409,headers:jh(cors)});}
+  }catch(e){return new Response(JSON.stringify({ok:false,error:e.message,recoverable:true,
+    code:mayHaveWritten?'order_result_unknown':'order_rejected_before_write'}),{status:409,headers:jh(cors)});}
 }
 function corderReversalRichText(text){
   const chunks=[''];for(const c of text){if(chunks[chunks.length-1].length+c.length>1800)chunks.push('');chunks[chunks.length-1]+=c;}

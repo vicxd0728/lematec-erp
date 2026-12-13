@@ -7016,6 +7016,24 @@ function notionRetryDelay(attempt){
 }
 async function notionProxyRequest(payload,actionLabel='Notion API'){
   let lastData=null,lastText='';
+  let orderOperationStorageKey='';
+  const guardedFields=['狀態','訂購數量','成品','訂單類型'];
+  const mayBeOrderWrite=String(payload?.method||'').toUpperCase()==='PATCH'&&/^(?:pages|blocks)\/(?:[0-9a-f]{32}|[0-9a-f-]{36})$/i.test(String(payload?.endpoint||'').split('?')[0])&&
+    (payload?.body?.archived===true||payload?.body?.in_trash===true||guardedFields.some(field=>Object.hasOwn(payload?.body?.properties||{},field)));
+  if(mayBeOrderWrite&&!payload.erp_operation_id){
+    try{
+      const source=JSON.stringify([payload.endpoint,payload.role,payload.body]);
+      const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(source));
+      orderOperationStorageKey='erp-order-operation:'+Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
+      payload.erp_operation_id=localStorage.getItem(orderOperationStorageKey)||crypto.randomUUID();
+      localStorage.setItem(orderOperationStorageKey,payload.erp_operation_id);
+    }catch{
+      const target=String(payload.endpoint).split('?')[0].split('/')[1].replace(/-/g,'').toLowerCase();
+      const knownOrder=typeof orders!=='undefined'&&Array.isArray(orders)&&orders.some(row=>String(row?.id||'').replace(/-/g,'').toLowerCase()===target);
+      if(knownOrder)return {object:'error',status:0,code:'order_retry_storage_unavailable',message:'無法保留原操作回執，這次尚未送出。請檢查瀏覽器儲存空間後重試。'};
+      payload.erp_operation_id=crypto.randomUUID();
+    }
+  }
   const scheduleScope=payload.scope==='production_schedule';
   const scheduleWrite=scheduleScope&&isMutatingNotionCall(payload.method,payload.endpoint);
   const uncertainSchedule=()=>({object:'error',status:0,code:'schedule_write_unknown',message:'排程儲存結果尚未確認。請先重新核對排程資料，避免重送。'});
@@ -7051,9 +7069,11 @@ async function notionProxyRequest(payload,actionLabel='Notion API'){
       await sleep(wait);
       continue;
     }
+    if((data?.code==='order_rejected_before_write'||[400,401,403,404,405,413,415,429].includes(res.status))&&orderOperationStorageKey){try{localStorage.removeItem(orderOperationStorageKey);}catch{}}
     if(!res.ok&&data?.object!=='error'){
       return {object:'error',status:res.status,code:'http_error',message:lastText||`HTTP ${res.status}`};
     }
+    if(res.ok&&data?.object!=='error'&&orderOperationStorageKey){try{localStorage.removeItem(orderOperationStorageKey);}catch{}}
     return data;
   }
   return lastData||{object:'error',status:429,code:'rate_limited',message:'Notion API 仍忙碌，請稍後再試'};

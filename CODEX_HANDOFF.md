@@ -1,5 +1,13 @@
 # LEMATEC ERP Codex Handoff
 
+## Original-order operation gate
+
+- Workstation start/mark-issued/mark-production, order stock actions and Notion proxy edits of order status, material, quantity, type or archival are serialized by original Notion order UUID in a separate `erp-order-operation:v1:<canonical-id>` Durable Object. This uses the existing `PRODUCTION_SCHEDULE_GUARD` binding and leaves the stock transaction authority and receipt RPCs unchanged.
+- Competing operations get a Chinese busy message. Unknown outcomes keep a durable pending fence; do not silently clear it or replay a possibly in-flight Notion status PATCH. Exact original stock reversals may resume through their existing transaction-idempotent receipt path. Cancel/archive may resume the same operation with a fresh original audit; once confirmed after an uncertain response, a durable terminal fence remains and old delayed close calls cannot permit a new ERP start. Matching order status alone is not proof that a timed-out external request settled.
+- Proxy order writes retain an operation ID in browser storage keyed by a hash of role, endpoint and payload until a confirmed response; payloads and tokens are not stored there. Previously cached ERP pages lacking the operation ID must refresh. Users should preserve the original receipt and contact an administrator if a result stays pending; do not arbitrarily reset the Durable Object or alter inventory.
+- The lock serializes ERP routes, not human edits made directly in Notion or other integrations. Notion's page API has no documented compare-and-swap; do not claim those direct edits are race-free. Rollback of Worker/Pages code does not erase Durable Object state and would bypass the fence; coordinate any rollback with a review of pending and terminal orders.
+- Acceptance: isolated gate and original-order receipt tests, lost response/retry and synthetic desktop/mobile workstation checks; no production stock writes in QA. A successful deployment does not itself establish authenticated operator acceptance or prove no out-of-band Notion editing.
+
 ## Staff outings
 
 - Staff register departures and returns under 請假 → 人員外出. The 生管 role opens that panel directly from 請假. 看板 shows current outings and links to the leave tab. The Worker reads only the names from the existing Notion employee leave statistics roster and groups identical names across years. The Notion roster has no separate person key or active employment field in this workflow.

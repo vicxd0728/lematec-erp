@@ -435,10 +435,10 @@ function orderRow(order){
     bar.setAttribute('aria-label','今日已回報完成件數');
   }
   add(article,'p',(order.safety?order.safety.request+' · ':'')+'交期 '+(order.due||'未填')+(isOverdue(order)?' · 已逾期':''),'detail');
-  const crew=order.batches?.find(batch=>batch.crew)?.crew;
-  if(crew)add(article,'p','現場 '+crew+' 人作業','detail');
-  const sent=order.batches?.find(batch=>batch.handoffId);
-  if(sent)add(article,'p','本批已送檢 '+sent.handoffQuantity+' 件','detail');
+  for(const batch of order.batches||[]){
+    if(batch.crew)add(article,'p','批次 '+batch.batch+' · 現場 '+batch.crew+' 人作業','detail');
+    if(batch.handoffId)add(article,'p','批次 '+batch.batch+' · 已送檢 '+batch.handoffQuantity+' 件','detail');
+  }
   const actions=add(article,'div','','row-actions');
   actions.append(button('查看原單',()=>showOrder(order.id)));
   if(editingAllowed())actions.append(button('交辦異常',()=>editCase(order)));

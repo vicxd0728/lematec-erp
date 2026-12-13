@@ -1,4 +1,4 @@
-const fs=require('node:fs'),vm=require('node:vm'),{randomUUID}=require('node:crypto');
+const fs=require('node:fs'),vm=require('node:vm'),{randomUUID,createHash}=require('node:crypto');
 const worker=fs.readFileSync('cloudflare-worker-green-wave-c22f-FULL-UPDATED.js','utf8');
 function harness(options={}){
  const ids=['100501','AU100501','IT100501','CN100501'].map((no,i)=>({no,id:`11111111-1111-4111-8111-${String(i+1).padStart(12,'0')}`}));
@@ -55,7 +55,17 @@ function harness(options={}){
  // Use the production receipt validator too.
  vm.runInContext(worker.slice(worker.indexOf('function assertCorderRecoveryReceipt('),worker.indexOf('async function assertCorderShipOriginal(')),context);
  vm.runInContext(worker.slice(worker.indexOf('async function orderStockAll('),worker.indexOf('function corderReversalRichText(')),context);
- const run=async(method,id,body={},role='warehouse')=>{state.requests.push({method,id,action:body.action});return context.erpOrderStockAction(new Request('http://isolated/api/orders/stock-audit?order_id='+id,{method,headers:{'X-ERP-Role':role},...(method==='POST'?{body:JSON.stringify({order_id:id,...body})}:{})}),{},{});};
+ context.sha256Short=async value=>createHash('sha256').update(value).digest('hex').slice(0,24);
+ context.workstationId=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+ vm.runInContext(fs.readFileSync('erp-order-gate.mjs','utf8').replace('export class OrderGate','class OrderGate')+'\nglobalThis.OrderGate=OrderGate;',context);
+ vm.runInContext(worker.slice(worker.indexOf('export class ProductionScheduleGuard'),worker.indexOf('const BOARD_DB ='))
+   .replace('export class ProductionScheduleGuard','class ProductionScheduleGuard')+'\nglobalThis.Guard=ProductionScheduleGuard;',context);
+ vm.runInContext(worker.slice(worker.indexOf('async function guardedOrderOperation('),worker.indexOf('async function guardedOrderProxy(')),context);
+ const objects=new Map(),env={PRODUCTION_SCHEDULE_GUARD:{idFromName:name=>name,get:name=>{
+  if(!objects.has(name)){const data=new Map(),storage={get:async key=>data.get(key),put:async(key,value)=>data.set(key,value),delete:async key=>data.delete(key)};objects.set(name,new context.Guard({storage},env));}
+  return {fetch:(url,init)=>objects.get(name).fetch(new Request(url,init))};
+ }}};
+ const run=async(method,id,body={},role='warehouse')=>{state.requests.push({method,id,action:body.action});return context.erpOrderStockAction(new Request('http://isolated/api/orders/stock-audit?order_id='+id,{method,headers:{'X-ERP-Role':role},...(method==='POST'?{body:JSON.stringify({order_id:id,...body})}:{})}),env,{});};
  const action=async(id,a,role='warehouse')=>{const read=await (await run('GET',id,{},role)).json();return run('POST',id,{action:a,expected_signature:read.signature},role);};
  return {ids,mat,state,context,run,action,snapshot:()=>({moves:state.moves,balance:state.balance,closed:[...state.closed],archived:ids.filter(o=>pages.get(o.id).archived).map(o=>o.no),logs:state.logs.size,production_requests:0})};
 }

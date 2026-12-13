@@ -958,7 +958,8 @@ function atomicWorkstation(sql,payload,now) {
       rows.push(...sql.exec('SELECT order_id,body FROM floor_totals WHERE order_id IN ('+chunk.map(()=>'?').join(',')+')',...chunk));
     }
     const period=reportPeriods(reportSettings(sql),now);
-    const reporting={},daily={},links={};
+    const reporting={},daily={},links={},managerBatches={};
+    if(payload.managerBatches&&!['manager','vic'].includes(actorRole))reject(403,'只有廠長及 Vic 可以查看工作站批次摘要。');
     const totals=Object.fromEntries(rows.map(row=>[row.order_id,JSON.parse(row.body)]));
     const scheduled=payload.erpPlanning?new Set([...sql.exec('SELECT order_id FROM floor_daily_plans WHERE day=?',period.day)].map(row=>row.order_id)):null;
     const linked=(payload.erpPlanning||payload.includeOrderWork)?new Map([...sql.exec('SELECT customer_id,body FROM floor_order_links')].map(row=>[row.customer_id,JSON.parse(row.body)])):null;
@@ -967,6 +968,13 @@ function atomicWorkstation(sql,payload,now) {
       const executionId=link?.id||id;
       if(payload.erpPlanning&&!link&&!scheduled.has(executionId)&&!totals[executionId])continue;
       const batches=[...sql.exec('SELECT id,created_at,job FROM floor_batches WHERE order_id=?',executionId)];
+      if(payload.managerBatches){
+        managerBatches[id]=batches.map(row=>{
+          const state=openLedger(readEvents(sql,row.id),null,JSON.parse(row.job)).state();
+          return {batch:state.job.batch,status:state.status,crew:state.staffing?.current??null,
+            handoffId:state.handoff?.eventId??null,handoffQuantity:state.handoff?.handoffQuantity??null};
+        });
+      }
       if(payload.erpPlanning||payload.includeOrderWork){
         if(payload.erpPlanning)daily[id]=dailyProduction(sql,executionId,period,now,batches);
         if(link){
@@ -988,7 +996,7 @@ function atomicWorkstation(sql,payload,now) {
         if(entry)orderWork[id]=entry;
       }
     }
-    return {totals,reporting,period,...(payload.includeOrderWork?{orderWork,links}:{}),...(payload.erpPlanning?{daily,links}:{})};
+    return {totals,reporting,period,...(payload.managerBatches?{managerBatches}:{}),...(payload.includeOrderWork?{orderWork,links}:{}),...(payload.erpPlanning?{daily,links}:{})};
   }
   const orderId=source.id;
   const rows=[...sql.exec('SELECT * FROM floor_batches WHERE order_id=? ORDER BY created_at,id',orderId)];

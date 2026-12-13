@@ -96,6 +96,23 @@ test('an accepted start with a changed original order is paused once and retains
   await send({...conflict,actorRole:'manager'},409);
 });
 
+test('manager batch summary follows the exact order and never exposes events to other roles',async t=>{
+  const {source,command,send,db}=await fixture();
+  t.after(()=>db.close());
+  const batch=randomUUID();
+  await send({command:command('dispatch',batch,0,0,0,{requestId:batch,batchQuantity:10})});
+  await send({command:command('start',batch,1,10,0,{crewSize:3})});
+  const read=role=>send({kind:'list',ids:[source.id],actorRole:role,erpPlanning:true,includeOrderWork:true,managerBatches:true});
+  const summary=await read('manager');
+  assert.equal(summary.managerBatches[source.id].length,1);
+  assert.equal(summary.managerBatches[source.id][0].crew,3);
+  assert.equal(summary.managerBatches[source.id][0].status,'running');
+  assert.equal('events' in summary.managerBatches[source.id][0],false);
+  await send({kind:'list',ids:[source.id],actorRole:'sales',erpPlanning:true,includeOrderWork:true,managerBatches:true},403);
+  const empty=await send({kind:'list',ids:[randomUUID()],actorRole:'vic',erpPlanning:true,includeOrderWork:true,managerBatches:true});
+  assert.equal(Object.values(empty.managerBatches).flat().length,0);
+});
+
 test('staffing uses exact working segments and permits later counts without starting the clock',async t=>{
   let now=Date.parse('2026-12-08T08:00:00+08:00');
   t.mock.method(Date,'now',()=>now);
@@ -717,6 +734,7 @@ test('worker denies anonymous and disallowed role requests and keeps exact order
   const context=vm.createContext({
     Response, URL, AbortSignal, workstationId,workstationRoles,orderProgressRoles,floorActions,orderWorkActions,crypto,TextEncoder,Uint8Array,
     BOARD_DB:{orders:db},canonicalNotionId:v=>String(v||'').replace(/-/g,'').toLowerCase(),
+    sha256Short:async value=>require('node:crypto').createHash('sha256').update(value).digest('hex').slice(0,24),
     propSelect:(p,key)=>p[key]?.select?.name||'',propDate:()=>'',cleanText:v=>String(v||'').trim(),
     erpClientAuthorized:async req=>req.headers.has('Authorization'),
     unauthorizedErpClient:()=>Response.json({error:'auth'},{status:401}),erpBearerToken:()=>'<test>',
@@ -765,6 +783,10 @@ test('worker denies anonymous and disallowed role requests and keeps exact order
   assert.equal(linkedOrders.length,1);
   assert.notEqual(linkedOrders[0].id,orderId);
   const env={WORKSTATION_NOTION_TOKEN:'floor-server-test',PRODUCTION_SCHEDULE_GUARD:{idFromName:name=>name,get:name=>({fetch:async (_url,options)=>{
+    if(name.startsWith('erp-order-operation:v1:')){
+      const input=JSON.parse(options.body);
+      return context.erpWorkstation(new Request(input.url,{method:'POST',headers:input.headers,body:JSON.stringify(input.body)}),env,{},new URL(input.url),true);
+    }
     assert.equal(name,'erp-workstation:v1:'+org);
     stored=JSON.parse(options.body);
     if(stored.kind==='access-check'&&!allowFloor)return Response.json({error:'device not authorized'},{status:401});
