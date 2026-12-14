@@ -20,7 +20,7 @@
   const defaults=base.length>=2?base:available;
   const safeRead=k=>{try{return JSON.parse(localStorage.getItem(k))}catch{return null}};
   function store(k,data){
-    try{localStorage.setItem(k,JSON.stringify(data));}
+    try{localStorage.setItem(k,JSON.stringify(data));return true;}
     catch{$('memo').hidden=false;$('memo').textContent='瀏覽器無法儲存設定，僅本次有效。';}
   }
   function profile(n){
@@ -35,7 +35,9 @@
   if(rotate&&!queue.includes(mode))mode=queue[0];
   const urlFor=(n,v)=>'/live/?screen='+n+(v?'&view='+v:'');
   const remember=()=>{
-    store(key(screen),{mode,queue,rotate,seconds,priority});
+    if(!daily.enabled)normal={mode,queue,rotate,seconds,priority};
+    normal.priority=priority;
+    store(key(screen),normal);
     history.replaceState(null,'',urlFor(screen));
   };
   const main=document.querySelector('main'),nav=document.querySelector('nav'),options=$('options');
@@ -52,14 +54,146 @@
   const relevant=k=>scope().some(v=>v==='general'||v==='office'||(v==='checks'&&['incoming','orders'].includes(k))||(v==='shipping'&&k==='orders')||v===k);
   const partial=()=>uses('office')&&sections.some(k=>relevant(k)&&officeData?.[k]==null);
   const unhealthy=()=>needed().some(stale)||partial();
+  // The daily list is separate from the V.3 fallback and never leaves this browser.
+  const dailyKey=n=>key(n)+':daily';
+  const lengths=[10,20,30,60];
+  const timeOK=t=>typeof t==='string'&&/^([01]\d|2[0-3]):[0-5]\d$/.test(t);
+  const taipei=()=>new Date(Date.now()+8*3600000).toISOString().slice(11,16);
+  const covers=(p,t)=>p.start<p.end?t>=p.start&&t<p.end:t>=p.start||t<p.end;
+  function problem(rows){
+    for(const [i,p] of rows.entries()){
+      const prefix='時段 '+(i+1);
+      if(!timeOK(p?.start)||!timeOK(p?.end))return prefix+' 請填寫開始及結束時間。';
+      if(p.start===p.end)return prefix+' 開始與結束時間相同，請調整時間。';
+      if(!Array.isArray(p.views)||!p.views.length||p.views.some(v=>!available.includes(v)))return prefix+' 請選至少一個可查看的畫面。';
+      if(!lengths.includes(p.seconds))return prefix+' 請選擇每頁停留秒數。';
+      const j=rows.slice(0,i).findIndex(r=>covers(r,p.start)||covers(p,r.start));
+      if(j>=0)return '時段 '+(j+1)+' 與 '+(i+1)+' 重疊，請調整開始或結束時間。';
+    }
+    return '';
+  }
+  function dailyFor(n){
+    const d=safeRead(dailyKey(n));
+    const invalid=d!=null&&(!Array.isArray(d.rows)||!!problem(d.rows));
+    const rows=invalid?[]:d?.rows||[];
+    const hold=available.includes(d?.hold)?d.hold:d?.hold==='rotate'?'rotate':null;
+    return {rows,enabled:d?.enabled===true&&!!rows.length,hold,invalid};
+  }
+  let normal=profile(screen),daily=dailyFor(screen),currentPeriod=null;
+  const planner=$('planner'),editing=()=>options.open||planner.open;
+  const scheduled=()=>daily.enabled&&!daily.hold;
+  const canInterrupt=()=>rotate||!!currentPeriod;
+  function matchPeriod(){
+    const t=taipei();
+    return scheduled()?daily.rows.find(p=>covers(p,t))||null:null;
+  }
+  function applyTime(force=false,initial=false){
+    const p=matchPeriod();
+    if(!force&&p===currentPeriod)return false;
+    currentPeriod=p;
+    queue=p?p.views:normal.queue;
+    seconds=p?p.seconds:normal.seconds;
+    rotate=p?queue.length>1:daily.hold==='rotate'||(!daily.hold&&normal.rotate);
+    const target=p?queue[0]:daily.hold&&daily.hold!=='rotate'?daily.hold:
+      rotate&&!queue.includes(normal.mode)?queue[0]:normal.mode;
+    if(initial){mode=target;left=seconds;return true;}
+    breaking=null;wait=0;left=seconds;
+    switchTo(target);
+    return true;
+  }
+  function override(value){
+    if(!daily.enabled)return;
+    currentPeriod=null;daily.hold=value;
+    queue=normal.queue;seconds=normal.seconds;
+    store(dailyKey(screen),daily);
+  }
+  function periodLabel(){
+    if(!daily.enabled)return '';
+    if(daily.hold)return '時段暫停';
+    if(currentPeriod)return currentPeriod.start+'–'+currentPeriod.end;
+    const t=taipei(),next=daily.rows.find(p=>p.start>t)||daily.rows[0];
+    return '預設 · '+next.start+' 接續';
+  }
+  function editorRows(){
+    return [...$('periods').children].map(el=>({
+      start:el.querySelector('.start').value,end:el.querySelector('.end').value,
+      views:[...el.querySelectorAll(':checked[type=checkbox]')].map(x=>x.value),
+      seconds:Number(el.querySelector('.seconds').value)
+    }));
+  }
+  function checkEditor(){
+    const rows=editorRows();
+    const message=problem(rows)||(!rows.length&&$('enabled').checked?'請新增時段，或取消啟用。':'');
+    $('problem').textContent=message;$('saveDaily').disabled=!!message;
+    rows.forEach((p,i)=>{
+      const el=$('periods').children[i];
+      el.querySelector('b').textContent='時段 '+(i+1);
+      el.querySelector('.seconds').disabled=p.views.length<2;
+      el.querySelector('.summary').textContent=(p.start&&p.end&&p.start>p.end?'跨日 · ':'')+
+        (p.views.length===1?'單頁顯示':p.views.length?'輪播 '+p.views.length+' 頁':'請選畫面');
+    });
+  }
+  function appendPeriod(p){
+    const el=document.createElement('section');
+    el.className='period';
+    el.innerHTML=`<div class="periodHead"><b></b><span class="summary"></span><button class="remove">移除</button></div>
+      <div class="times"><label>開始<input class="start" type="time" value="${p.start}" required></label>
+       <label>結束<input class="end" type="time" value="${p.end}" required></label>
+       <label>每頁停留<select class="seconds">${lengths.map(n=>`<option value="${n}" ${n===p.seconds?'selected':''}>${n} 秒</option>`).join('')}</select></label></div>
+      <div class="views">${available.map(k=>`<label><input type="checkbox" value="${k}" ${p.views.includes(k)?'checked':''}>${titles[k]}</label>`).join('')}</div>`;
+    el.querySelector('.remove').onclick=()=>{
+      el.remove();if(!$('periods').children.length)$('enabled').checked=false;checkEditor();
+    };
+    $('periods').append(el);return el;
+  }
+  function renderEditor(){
+    const n=$('planSlot').value,plan=n===screen?daily:dailyFor(n),p=n===screen?normal:profile(n);
+    $('outside').textContent=plan.invalid?'原設定無效，請重新設定。':'未設定時段沿用'+(p.rotate?'輪播 · '+p.queue.map(k=>titles[k]).join('、'):'固定 · '+titles[p.mode]);
+    $('periods').replaceChildren();$('enabled').checked=plan.enabled;
+    plan.rows.forEach(appendPeriod);checkEditor();planner.scrollTop=0;
+  }
+  $('planSlot').innerHTML=$('slot').innerHTML;
+  $('daily').onclick=()=>{$('planSlot').value=screen;renderEditor();planner.showModal()};
+  $('planSlot').onchange=renderEditor;
+  $('dismiss').onclick=()=>planner.close();
+  $('enabled').onchange=checkEditor;
+  $('periods').oninput=checkEditor;
+  $('periods').onchange=checkEditor;
+  $('addPeriod').onclick=()=>{
+    const n=$('planSlot').value,p=n===screen?normal:profile(n);
+    const start=editorRows().at(-1)?.end||'08:00';
+    const el=appendPeriod({start,end:String((Number(start.slice(0,2))+1)%24).padStart(2,'0')+start.slice(2),
+      seconds:p.seconds,views:[n===screen?mode:p.mode]});
+    $('enabled').checked=true;checkEditor();el.scrollIntoView({block:'center'});
+    el.querySelector('.start').focus({preventScroll:true});
+  };
+  $('saveDaily').onclick=()=>{
+    checkEditor();if($('saveDaily').disabled)return;
+    const n=$('planSlot').value;
+    const plan={enabled:$('enabled').checked,hold:null,rows:editorRows().sort((a,b)=>a.start.localeCompare(b.start))};
+    if(!store(dailyKey(n),plan)){$('problem').textContent='無法儲存。請允許此網站使用本機儲存空間。';return;}
+    planner.close();
+    if(n!==screen){location.assign(urlFor(n));return;}
+    daily=plan;history.replaceState(null,'',urlFor(screen));applyTime(true);
+  };
+  $('resumeDaily').onclick=()=>{
+    daily.hold=null;store(dailyKey(screen),daily);history.replaceState(null,'',urlFor(screen));applyTime(true);
+  };
+  function catchUp(){
+    if(!locked&&!document.hidden&&!editing()&&daily.enabled)return applyTime();
+  }
+  planner.onclose=catchUp;options.onclose=catchUp;
   function menu(){
+    $('resumeDaily').hidden=!(daily.enabled&&daily.hold);
+    $('daily').setAttribute('aria-pressed',String(!!scheduled()));
+    $('daily').textContent='每日時段';
     for(const el of nav.children){
       if(el.dataset.view===mode)el.setAttribute('aria-current','page');else el.removeAttribute('aria-current');
     }
     document.title='LEMATEC LIVE｜'+titles[mode];
     document.body.classList.toggle('single',['line1','line2'].includes(mode));
     document.body.classList.toggle('detail',officeMode()&&mode!=='office');
-    $('pin').setAttribute('aria-pressed',String(!rotate));
+    $('pin').setAttribute('aria-pressed',String(!rotate&&!currentPeriod));
     $('rotate').setAttribute('aria-pressed',String(!!rotate));
     $('priority').setAttribute('aria-pressed',String(priority));
     $('priority').textContent='異常優先 '+(priority?'開':'關');
@@ -74,7 +208,7 @@
   }
   function switchTo(next,manual=false){
     if(!available.includes(next))return;
-    if(manual){rotate=false;breaking=null;wait=0;}
+    if(manual){override(next);rotate=false;breaking=null;wait=0;}
     if(next!==mode){
       if(!manual&&rotate&&autopage&&left<=0)advance();
       positions.set(mode,{turn,page});
@@ -94,12 +228,15 @@
   nav.onclick=jump;$('general').onclick=jump;$('interrupt').onclick=jump;
   $('pin').onclick=()=>switchTo(mode,true);
   function play(){
-    rotate=true;breaking=null;switchTo(queue.includes(mode)?mode:queue[0]);remember();
+    override('rotate');rotate=true;breaking=null;switchTo(queue.includes(mode)?mode:queue[0]);remember();
   }
   $('rotate').onclick=()=>{if(rotate)switchTo(mode,true);else play()};
   $('priority').onclick=()=>{priority=!priority;if(!priority)breaking=null;remember();menu();evaluateAlerts();draw();update()};
   function choices(){
-    const p=$('slot').value===screen?{queue,priority,seconds}:profile($('slot').value);
+    const n=$('slot').value,hasPlan=n===screen?daily.enabled:dailyFor(n).enabled;
+    const p=n===screen?hasPlan?normal:{queue,priority,seconds}:profile(n);
+    $('optionsHint').hidden=!hasPlan;
+    $('optionsHint').textContent='此螢幕有每日時段。儲存會更新空檔的設定並暫停時段，需要時請按「恢復時段」。';
     $('choices').innerHTML=available.map(k=>`<label><input type="checkbox" value="${k}" ${p.queue.includes(k)?'checked':''}>${titles[k]}</label>`).join('');
     $('duration').value=p.seconds;$('urgent').checked=p.priority;validate();
   }
@@ -115,7 +252,12 @@
     const p={queue:chosen.length>=2?chosen:profile(n).queue,priority:$('urgent').checked,seconds:Number($('duration').value),rotate:auto,
       mode:auto?chosen[0]:mode};
     if(!p.mode)return;
-    store(key(n),p);options.close();
+    store(key(n),p);
+    if(n!==screen){
+      const other=dailyFor(n);
+      if(other.enabled)store(dailyKey(n),{...other,hold:auto?'rotate':p.mode});
+    }else normal=p;
+    options.close();
     if(n!==screen){location.assign(urlFor(n));return;}
     ({queue,priority,seconds}=p);mode=p.mode;
     if(auto)play();else switchTo(mode,true);
@@ -263,7 +405,7 @@
       breaking=incidents.find(a=>a.id===breaking.id)||null;
       if(!breaking){wait=20;left=Math.max(left,8);}
     }
-    if(!rotate||!priority||breaking||wait||options.open||document.hidden)return;
+    if(!canInterrupt()||!priority||breaking||wait||editing()||document.hidden)return;
     const event=incidents.find(a=>!seen.includes(a.id));
     if(event){
       breaking=event;remaining=10;
@@ -368,13 +510,15 @@
   function blocked(message){
     locked=true;production=officeData=snapshot=null;breaking=null;incidents=[];
     if(options.open)options.close();
+    if(planner.open)planner.close();
+    $('resumeDaily').hidden=true;
     main.hidden=true;
     for(const id of ['office','general','flag','interrupt','notice','memo']){$(id).hidden=true;$(id).replaceChildren();}
     for(const id of ['metrics','lines','rows','scope','caption','sync','playback'])$(id).replaceChildren();
     $('gate').hidden=false;$('gate').querySelector('h1').textContent=message;
     $('gate').querySelector('p').textContent='請登入有此看板權限的 ERP 角色。';
     $('login').hidden=false;$('retry').hidden=true;$('connection').textContent='尚未連線';
-    for(const id of ['pin','rotate','priority','settings'])$(id).disabled=true;
+    for(const id of ['pin','rotate','priority','settings','daily'])$(id).disabled=true;
   }
   function update(){
     $('clock').textContent=clock.format(Date.now());
@@ -392,7 +536,8 @@
       const src=k==='live'?production:officeData;
       return (k==='live'?'生產 ':'辦公室 ')+(src?src.day+' '+clock.format(Date.parse(src.readAt)):'待更新');
     }).join('　')+'　·　台灣時間'+(officeMode()?'　·　出貨不含 C 端專區':'');
-    $('playback').textContent='螢幕 '+screen+'　·　'+(suspended?'待更新':breaking?'異常插播':rotate?left+' 秒後 → '+titles[queue[(queue.indexOf(mode)+1)%queue.length]]:'固定顯示');
+    const state=suspended?'待更新':breaking?'異常插播':rotate?left+' 秒 → '+titles[queue[(queue.indexOf(mode)+1)%queue.length]]:currentPeriod?'單頁顯示':'固定顯示';
+    $('playback').textContent=['螢幕 '+screen,periodLabel(),state].filter(Boolean).join(' · ');
     if($('countdown'))$('countdown').textContent=remaining+' 秒後返回'+titles[mode];
   }
   function valid(type,d){
@@ -428,29 +573,37 @@
     if(locked)return;
     const [t,r]=session();
     if(t!==token||r!==role){blocked('登入已變更');location.reload();return;}
-    evaluateAlerts();draw();update();
+    catchUp();evaluateAlerts();draw();update();
     if(needed().some(k=>!batch.includes(k)))refresh();
   }
   $('retry').onclick=refresh;
   window.addEventListener('storage',e=>{
     if(['lt','lr',null].includes(e.key)){blocked('登入已變更');location.reload();}
-    else if(e.key==='erp-work-changed')refresh();
+    else if(e.key===dailyKey(screen)||e.key===key(screen)){
+      if(!editing()&&!locked){
+        daily=dailyFor(screen);normal=profile(screen);priority=normal.priority;applyTime(true);
+      }
+    }else if(e.key==='erp-work-changed')refresh();
   });
-  document.addEventListener('visibilitychange',refresh);
+  document.addEventListener('visibilitychange',()=>{catchUp();refresh()});
   window.addEventListener('online',refresh);window.addEventListener('offline',update);
   window.addEventListener('pageshow',e=>{if(e.persisted)location.reload();});
   setInterval(()=>{
-    if(!document.hidden&&!locked&&!options.open&&!needed().some(stale)){
+    const changed=catchUp();
+    if(!changed&&!document.hidden&&!locked&&!editing()&&!needed().some(stale)){
       if(wait>0)wait--;
       if(!breaking&&autopage&&++dwell===12){dwell=0;advance();draw();}
       if(breaking){if(--remaining<=0)endAlert();}
-      else if(rotate){
-        if(--left<=0)switchTo(queue[(queue.indexOf(mode)+1)%queue.length]);
-        else if(!wait&&!partial()&&incidents.some(i=>!seen.includes(i.id))&&priority){evaluateAlerts();if(breaking)draw();}
-      }
+      else if(rotate&&--left<=0)switchTo(queue[(queue.indexOf(mode)+1)%queue.length]);
+      else if(canInterrupt()&&!wait&&!partial()&&incidents.some(i=>!seen.includes(i.id))&&priority){evaluateAlerts();if(breaking)draw();}
     }
     update();
   },1000);
   setInterval(refresh,30000);
+  if(daily.enabled){
+    if(query.get('rotate')==='1'&&floor)daily.hold='rotate';
+    else if(available.includes(direct))daily.hold=direct;
+    applyTime(true,true);
+  }
   menu();refresh();update();
 })();

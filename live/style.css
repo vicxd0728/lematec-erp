@@ -152,3 +152,41 @@ body.detail .brief{font-size:1.54rem}body.detail .totals b{font-size:2.65rem}
  #choices label{padding:.36rem}dialog{padding:.8rem}dialog button{font-size:.9rem}
  .announcements .deskhead{height:auto;flex-wrap:wrap}.announcements button{padding:.25rem;font-size:.9rem}
 }
+.playState,.periodHead,.times,.views label,.planTop label{display:flex;align-items:center;gap:.65rem}
+.playState{margin-left:auto;text-align:right}.playState #playback{max-width:22em;text-wrap:balance}
+#resumeDaily,#saveDaily{background:var(--sea);color:#061a22}
+.tools #daily[aria-pressed=true]{border-color:var(--sea);background:#143637;color:var(--sea)}
+#planner{padding:0;width:min(45rem,96vw);max-height:94vh;max-height:94dvh;overscroll-behavior:contain;scroll-padding:1rem}
+.planTop,.planBottom{padding:.85rem 1.2rem;background:#13293f}
+.planTop{border-bottom:1px solid var(--edge)}.planTop .edge{margin:.25rem 0}
+.planBottom{position:sticky;bottom:0;border-top:1px solid #47617b;z-index:1}
+.planBottom .edge{margin:0}.planTop p,#outside{font-size:.95rem;line-height:1.45;color:var(--sub)}
+#outside{color:var(--blue)}#problem:not(:empty){color:var(--gold);font-weight:bold;margin-bottom:.6rem}
+#periods{background:#091925;padding:.9rem 1.2rem}
+#periods:empty:after{display:block;content:"尚無時段，按「＋ 新增時段」開始。";padding:1.6rem 0;text-align:center;color:var(--sub)}
+.period{border:1px solid #36536c;border-radius:.75rem;padding:.7rem 1rem;background:#11263a;scroll-margin-bottom:6.2rem}
+.period+.period{margin-top:.9rem}.periodHead b{font-size:1.16rem}.summary{color:var(--sea);font-size:.96rem}
+.remove{margin-left:auto;color:var(--red);border-color:transparent;background:transparent}
+.times{margin:.5rem 0 .9rem}.times label{flex:1;color:var(--sub);min-width:0}
+.times input,.times select{display:block;width:100%;min-width:0;height:44px;appearance:none;box-sizing:border-box;margin:.3rem 0 0;padding:.4rem .6rem;border-radius:.45rem;background:#081828;border:1px solid #42617b;color:var(--ink);font:600 1.05rem Arial}
+.times select{appearance:auto}.times select:disabled{opacity:.55}
+.views{display:grid;grid-template-columns:repeat(4,1fr);gap:.4rem}.views label{cursor:pointer;justify-content:center;gap:.35rem;padding:.4rem .18rem;min-height:44px;border:1px solid #36516a;border-radius:.42rem}
+.views input{margin:0}.views label:has(:checked){background:#103b3b;border-color:#45cbaf;color:#77ffe5}
+#saveDaily:disabled{opacity:.48;cursor:default}
+@media(min-width:1051px){
+ .tools{gap:.28rem}.tools>*{padding-inline:.58em}
+ nav a{padding-inline:.68em}
+}
+@media(max-width:1050px){
+ .playState{width:100%;justify-content:space-between;text-align:left}.playState #playback{max-width:none}
+ .strip{gap:.35rem}
+}
+@media(max-width:560px){
+ .tools{grid-template-columns:repeat(4,minmax(0,1fr))}.tools #priority{grid-column:span 2}
+ #planner{width:96vw;max-width:96vw}.planTop,.planBottom,#periods{padding:.7rem}
+ .period{padding:.55rem}.times{gap:.35rem;flex-wrap:wrap}.times label{flex-basis:45%;font-size:.95rem}
+ .times input,.times select{font-size:16px;padding:.35rem}.times label:last-child{display:flex;align-items:center;gap:1rem}.times select{width:55%;margin:0 0 0 auto}
+ .views{grid-template-columns:repeat(2,1fr)}.views label{justify-content:start;padding-left:.55rem}
+ .planTop .edge{gap:.35rem}.planTop select{padding-inline:.22rem;margin-left:0}.planTop label{gap:.12rem}
+ #planner input[type=checkbox]{margin-inline:.1rem}.playState #resumeDaily{font-size:.89rem}
+}

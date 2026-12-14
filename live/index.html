@@ -13,16 +13,29 @@
   <div class="brand"><svg viewBox="0 0 46 36" aria-hidden="true"><path fill="#47e7c6" d="M12 2h11L11 34H0z"/><path fill="#45b6ff" d="M28 2h11L27 34H16z"/><path fill="#e6f4ff" d="M35 24h11l-4 10H31z"/></svg>LEMATEC <em>LIVE</em></div>
   <div class="tools">
     <button id="pin">固定</button><button id="rotate">輪播</button><button id="priority">異常優先</button>
-    <button id="settings">播放設定</button><button id="full">全螢幕</button><a href="/?board=1">返回 ERP</a>
+    <button id="daily">每日時段</button><button id="settings">播放設定</button><button id="full">全螢幕</button><a href="/?board=1">返回 ERP</a>
   </div>
   <time id="clock"></time>
 </header>
-<div class="strip"><nav aria-label="看板模式"></nav><span id="playback"></span></div>
+<div class="strip"><nav aria-label="看板模式"></nav><div class="playState"><span id="playback"></span><button id="resumeDaily" hidden>恢復時段</button></div></div>
+<dialog id="planner" aria-labelledby="dailyTitle">
+  <div class="planTop">
+    <div class="edge"><h2 id="dailyTitle">每日時段</h2><button id="dismiss">取消</button></div>
+    <div class="edge"><label for="planSlot">螢幕設定檔</label><select id="planSlot"></select><label><input id="enabled" type="checkbox">啟用</label></div>
+    <p>每天依台灣時間播放。選一頁固定顯示，選多頁依分頁順序輪播。結束早於開始會跨午夜。</p>
+    <div id="outside"></div>
+  </div>
+  <div id="periods"></div>
+  <div class="planBottom">
+    <div id="problem" role="alert"></div>
+    <div class="edge"><button id="addPeriod">＋ 新增時段</button><button id="saveDaily">儲存並套用</button></div>
+  </div>
+</dialog>
 <dialog id="options">
   <div class="edge"><h2>播放設定</h2><button id="close">關閉</button></div>
   <label class="edge">螢幕設定檔<select id="slot"></select></label>
   <p>每個瀏覽器獨立記住設定。若一台電腦接多台電視，在各視窗選不同螢幕，並收藏各自的網址。</p>
-  <h3>選擇輪播畫面</h3><div id="choices"></div>
+  <p id="optionsHint" hidden></p><h3>選擇輪播畫面</h3><div id="choices"></div>
   <label class="edge">每頁停留<select id="duration"><option>10</option><option>20</option><option>30</option><option>60</option></select>秒</label>
   <label><input type="checkbox" id="urgent">異常優先，僅限選取範圍</label>
   <p>待料、設備暫停、返工或品檢異常會插播 10 秒。同一事件只播一次。固定模式僅提醒。</p>
@@ -44,5 +57,5 @@
     <div id="rows"></div>
   </section>
 </main>
-<footer><b id="connection" role="status">連線中</b><span id="sync"></span><span class="version">看板 V.3　ERP V.LOCAL</span></footer>
+<footer><b id="connection" role="status">連線中</b><span id="sync"></span><span class="version">看板 V.4　ERP V.LOCAL</span></footer>
 </body></html>
