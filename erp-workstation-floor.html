@@ -278,13 +278,37 @@ summary { cursor: pointer; min-height: 48px; padding: 12px 0; font-weight: 700; 
 .ws-extra summary { min-height:44px; }
 .ws-toolbar input[type=search] { width:100%; min-width:0; }
 @media(max-width:380px){.ws-actions .ws-steps button {padding-inline:4px;} .ws-steps {gap:4px!important;}}
+.ws-crew-field { display:grid; grid-template-columns:56px minmax(0,1fr) 56px; gap:8px; align-items:end; }
+.ws-crew-field button,.ws-crew { font-size:1.3rem; font-weight:700; text-align:center; }
+.ws-crew-field input { appearance:textfield; }
+.ws-crew::-webkit-inner-spin-button { appearance:none; }
+.ws-steps button,.ws-crew-field button { touch-action:manipulation; }
+.ws-steps button:last-child { color:var(--accent-hover); }
+.ws-shortcuts { display:none; }
+@media(max-width:720px) {
+  html { scroll-padding-block:10px calc(120px + env(safe-area-inset-bottom)); }
+  #erp-workstation:has(.ws-shortcuts) { padding-bottom:calc(110px + env(safe-area-inset-bottom)); }
+  .ws-shortcuts {
+    display:flex; flex-wrap:wrap; gap:5px; position:fixed; z-index:5; inset:auto 0 0;
+    padding:7px 8px calc(7px + env(safe-area-inset-bottom)); background:var(--graphite);
+  }
+  .ws-shortcuts small { width:100%; text-align:center; color:#fff; overflow-wrap:anywhere; font-weight:600; }
+  .ws-shortcuts button { flex:1; min-width:0; font-size:clamp(.83rem,3.9vw,1rem); padding:6px 0; }
+  .ws-shortcuts .btn-green { background:#006954; border-color:#77c6b6; }
+  .ws-actions form.ws-report-form,.ws-actions form.ws-single-count { grid-template-columns:minmax(0,1fr); }
+  .ws-actions .ws-steps button { flex:1; font-size:1rem; padding-inline:3px; }
+  .ws-actions input,.ws-actions select,.ws-actions textarea { font-size:1rem; }
+  .ws-actions .ws-crew { font-size:1.25rem; }
+  .ws-actions>details>summary,.ws-batch>details>summary { min-height:48px; padding-block:12px; }
+}
+@media(max-height:480px) { .ws-shortcuts { display:none; } }
 </style>
 <script defer src="/erp-workstation-floor.js"></script>
 <script defer src="/erp-instructions.js"></script>
 <script defer src="/erp-workstation.js"></script>
 </head>
 <body>
-<header><div class="header"><div class="brand"><strong>LEMATEC · 生管工作站</strong><span class="version"><span data-floor-version>V.15</span> · <span data-floor-build>ERP V.LOCAL</span></span></div>
+<header><div class="header"><div class="brand"><strong>LEMATEC · 生管工作站</strong><span class="version"><span data-floor-version>V.16</span> · <span data-floor-build>ERP V.LOCAL</span></span></div>
   <div class="session"><a class="erp-home-link" href="/">返回 ERP</a><span id="floor-person" hidden></span><button id="floor-logout" type="button" hidden>登出工作站</button></div></div></header>
 <main>
   <section id="floor-signin" class="card">

@@ -26,7 +26,7 @@ if(hosted){
   get('vic-view').hidden=true;
   get('tasks-view').hidden=true;
   get('task-roles').hidden=true;
-  get('supply-nav').hidden=true;
+  get('supply-nav').hidden=route.searchParams.get('embed')==='1';
   get('return-erp').hidden=false;
 }else role=taskMode?(Object.hasOwn(taskRoles,requestedRole)?requestedRole:'warehouse'):requestedRole==='vic'?'vic':'manager';
 const formalReadinessAllowed=hosted&&['manager','vic','purchase'].includes(role);
@@ -261,8 +261,25 @@ async function loadShortageSupply(){
     get('shortage-supply-status').textContent='供應鏈資料暫時無法確認，請重新讀取；不可視為沒有外部加工。';
   }finally{supplyBusy=false;renderShortages();if(current&&!taskMode)renderSupply();}
 }
+function jumpTo(target){
+  target.tabIndex=-1;
+  target.focus({preventScroll:true});
+  target.scrollIntoView({block:'start'});
+}
+function showShortages(orderId){
+  const section=get('formal-readiness');
+  if(section.hidden)return;
+  const index=orderId?shortageRows?.findIndex(row=>orderKey(row.id)===orderKey(orderId)):-1;
+  section.querySelector('details').open=true;
+  get('shortage-search').value='';
+  shortageLimit=Math.max(10,(index??-1)+1);
+  renderShortages();
+  jumpTo(get('formal-readiness-items').children[index]||section);
+}
 function renderShortages(){
   const items=get('formal-readiness-items'), count=get('shortage-count');
+  const metric=get('metrics').querySelector('[data-shortage] strong');
+  if(metric)metric.textContent=shortageRows?.length??'待核';
   if(!shortageRows){items.replaceChildren();count.textContent='';get('more-shortages').hidden=true;return;}
   const term=get('shortage-search').value.trim().toLowerCase();
   const visible=shortageRows.filter(row=>[row.number,...row.lines.map(item=>item.code)].some(value=>String(value||'').toLowerCase().includes(term)));
@@ -289,7 +306,23 @@ function renderShortages(){
       }else add(line,'p',supplyTruncated?'供應鏈資料未完全載入，請至供應鏈核對。':'未找到同料號待送出或加工中紀錄，請核對供應鏈或採購進度。','detail');
     }else add(line,'p','供應鏈進度尚未確認。','detail');
     if(taskMode){const link=add(line,'a','在 ERP 查看原單','button');link.href='/?order='+encodeURIComponent(row.id)+'&action=order';}
-    else line.append(button('查看原單',()=>showOrder(row.id)));
+    else{
+      const controls=add(line,'div','','row-actions');
+      controls.append(button('查看原單',()=>showOrder(row.id)));
+      const id=orderKey(row.id);
+      const order=id&&current?.orders.find(o=>orderKey(o.id)===id);
+      if(order&&editingAllowed()){
+        const existing=sortedCases(openCases().filter(c=>orderKey(c.orderId)===id));
+        if(existing.length){
+          controls.append(button('查看首筆異常（共 '+existing.length+' 筆）',()=>jumpTo(get('case-'+existing[0].id)||get('cases-title'))));
+        }else if(order.number){
+          controls.append(button('交辦缺料',()=>{
+            const issue=row.lines.map(item=>item.code+' 缺 '+item.missing).join('、');
+            editCase(order,null,null,issue);
+          }));
+        }
+      }
+    }
     return line;
   }));
   if(!visible.length)add(items,'p',term?'找不到符合的缺料訂單，請換單號或料號搜尋。':'目前沒有已確認缺料的工單。','empty');
@@ -346,6 +379,7 @@ function render(){
   get('today').setAttribute('aria-pressed',String(isToday));
   get('tomorrow').setAttribute('aria-pressed',String(!isToday));
   get('work-grid').hidden=false;
+  document.querySelector('.section-nav').hidden=false;
   const entries=[
     ['all',isToday?(hosted?'未結工單':'今日工單'):'明日工單',current.orders.length],
     ['running','生產中',current.orders.filter(item=>item.erpStatus==='生產中').length],
@@ -353,25 +387,38 @@ function render(){
     ['attention','待確認工單',current.orders.filter(item=>item.safety).length],
     ['cases','未結異常',openCases().length],
   ];
+  if(formalReadinessAllowed)entries.splice(3,0,['shortage','目前缺料',shortageRows?.length??'待核']);
   get('metrics').replaceChildren(...entries.map(([value,label,count])=>{
     const tile=node('button',label,'metric'+(value==='attention'?' risk':''));
     tile.type='button';
-    if(value!=='cases')tile.setAttribute('aria-pressed',String(filter===value));
+    if(value==='shortage')tile.dataset.shortage='';
+    tile.dataset.filter=value;
+    if(!['cases','shortage'].includes(value))tile.setAttribute('aria-pressed',String(filter===value));
+    if(['overdue','cases','shortage'].includes(value)&&count)tile.classList.add('risk');
     add(tile,'strong',count);
     tile.addEventListener('click',()=>{
-      if(value==='cases'){get('cases-title').focus();return;}
-      filter=value;orderLimit=25;render();
-      get('orders-title').focus();
+      if(value==='cases'){jumpTo(get('cases-title'));return;}
+      if(value==='shortage'){showShortages();return;}
+      selectOrders(value);
     });
     return tile;
   }));
-  get('clear-filter').hidden=filter==='all'&&!get('order-status-filter').value;
+  renderShortages();
   renderOrders();
   renderSupply();
   renderCases();
   renderHandover(isToday);
 }
 
+function selectOrders(value){
+  filter=value;orderLimit=25;
+  get('order-search').value='';
+  get('order-status-filter').value='';
+  for(const tile of get('metrics').querySelectorAll('[aria-pressed]')){
+    tile.setAttribute('aria-pressed',String(tile.dataset.filter===value));
+  }
+  renderOrders();jumpTo(get('orders-title'));
+}
 function isOverdue(order){
   return /^\d{4}-\d{2}-\d{2}$/.test(order.due||'')&&order.due<current.dates[0]&&
     !['已完成','取消'].includes(order.erpStatus);
@@ -380,6 +427,7 @@ function isOverdue(order){
 function renderOrders(){
   const term=get('order-search').value.trim().toLowerCase();
   const status=get('order-status-filter').value;
+  get('clear-filter').hidden=filter==='all'&&!status&&!term;
   const visible=current.orders.filter(order=>(filter==='all'||filter==='running'&&order.erpStatus==='生產中'||
     filter==='attention'&&order.safety||filter==='overdue'&&isOverdue(order))&&(!status||order.erpStatus===status)&&(!term||[order.number,order.sku].some(value=>value?.toLowerCase().includes(term))));
   visible.sort((a,b)=>(a.startAt||'9999').localeCompare(b.startAt||'9999')||
@@ -475,7 +523,8 @@ function orderRow(order){
   add(identity,'h3',(order.number||'訂單號待核對')+' · '+(order.sku||'料號待核對'));
   add(identity,'p',order.label+' · '+order.owner,'detail');
   add(top,'span',order.erpStatus,'tag '+(order.safety?'attention':order.erpStatus==='生產中'?'running':''));
-  if(order.erpStatus==='待領料'&&shortageRows?.some(row=>row.id===order.id))add(article,'p','待領料 · 已確認缺料，請查看缺料明細。','case-overdue');
+  const shortage=order.id&&shortageRows?.find(row=>orderKey(row.id)===orderKey(order.id));
+  if(shortage)add(article,'p','缺料 · '+shortage.lines.map(item=>item.code+' 缺 '+item.missing).join('、'),'case-overdue');
   const amounts=add(article,'p','','metrics-line');
   add(amounts,'strong',order.done==null?'今日回報：尚無紀錄':'今日回報：'+order.done+' 件');
   add(amounts,'span',order.planned==null?'訂單需求：待核對':'訂單需求：'+order.planned+' 件','detail');
@@ -493,6 +542,7 @@ function orderRow(order){
   }
   const actions=add(article,'div','','row-actions');
   actions.append(button('查看原單',()=>showOrder(order.id)));
+  if(shortage)actions.append(button('缺料明細',()=>showShortages(order.id)));
   if(hosted&&['manager','vic'].includes(role)&&order.erpStatus==='生產中'&&order.batches?.some(batch=>batch.status==='done')){
     const send=add(actions,'a','核對完工送檢','button');
     send.href='/workstation/?order='+encodeURIComponent(order.id);
@@ -666,7 +716,7 @@ async function showOrder(orderId,caseId){
   }catch(error){content.textContent=error.message;}
 }
 
-function editCase(order,item,job=null){
+function editCase(order,item,job=null,shortage=''){
   if(!editingAllowed())return;
   const form=get('case-form').content.firstElementChild.cloneNode(true);
   const fields=form.elements;
@@ -678,6 +728,12 @@ function editCase(order,item,job=null){
   fields.due.value=item?.due??current.day;
   fields.due.min=item?.due&&item.due<current.day?item.due:current.day;
   fields.next.value=item?.next??'';
+  if(shortage){
+    const reason='缺料 · '+shortage;
+    fields.issue.value=reason.length<=fields.issue.maxLength?reason:'缺料項目較多，請核對原單缺料明細';
+    fields.owner.value='';
+    fields.next.value='請核對缺料數量，回覆預計到料日及補料安排。';
+  }
   fields.reviewAt.value=item?.reviewAt??'';
   if(item){
     fields.status.value=item.status;fields.evidence.value=item.evidence;
@@ -782,7 +838,7 @@ async function send(payload,form){
 }
 
 get('order-search').addEventListener('input',()=>{orderLimit=25;renderOrders();});
-get('order-status-filter').addEventListener('change',()=>{orderLimit=25;get('clear-filter').hidden=filter==='all'&&!get('order-status-filter').value;renderOrders();});
+get('order-status-filter').addEventListener('change',()=>{orderLimit=25;renderOrders();});
 get('shortage-search').addEventListener('input',()=>{shortageLimit=10;renderShortages();});
 get('more-shortages').addEventListener('click',()=>{shortageLimit+=10;renderShortages();});
 get('more-orders').addEventListener('click',()=>{orderLimit+=25;renderOrders();});
@@ -790,14 +846,16 @@ get('close-dialog').addEventListener('click',()=>dialog.close());
 get('refresh').addEventListener('click',()=>{refreshInstructionInbox();load();});
 get('today').addEventListener('click',()=>{if(current)load(current.dates[0]);});
 get('tomorrow').addEventListener('click',()=>{if(current)load(current.dates[1]);});
-get('clear-filter').addEventListener('click',()=>{filter='all';get('order-status-filter').value='';render();get('metrics').firstElementChild.focus();});
+get('clear-filter').addEventListener('click',()=>selectOrders('all'));
 setInterval(()=>{
   if(document.visibilityState==='visible')refreshInstructionInbox();
   if(document.visibilityState==='visible')loadFormalReadiness();
   if(document.visibilityState==='visible')loadShortageSupply();
 },60000);
 function refreshManagerOrders(){
-  if(!get('main').hidden&&document.visibilityState==='visible'&&!dialog.open&&!sending&&!pending&&!get('main').contains(document.activeElement))load(current?.day,true);
+  const focused=document.activeElement;
+  const editing=get('main').contains(focused)&&focused.matches('input,select,textarea,button:focus-visible,summary:focus-visible');
+  if(!get('main').hidden&&document.visibilityState==='visible'&&!dialog.open&&!sending&&!pending&&!editing)load(current?.day,true);
 }
 setInterval(refreshManagerOrders,20000);
 document.addEventListener('visibilitychange',()=>{

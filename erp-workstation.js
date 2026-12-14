@@ -57,6 +57,7 @@
     const node=host()?.querySelector('[data-workstation-message]');
     if(!node)return;
     node.textContent=text;node.className=error?'info-warn':'';
+    if(floor&&selected&&text&&!syncing&&node.getBoundingClientRect().bottom<0)node.scrollIntoView({block:'start'});
   }
   async function api(path,body){
     const requestToken=token();
@@ -295,7 +296,29 @@
     }
     if(selected){
       if(detail?.source.id===selected)renderOrder(main);
+      if(floor&&!pending&&detail?.source.id===selected)floorShortcuts(main);
     }else if(board)renderBoard(main);
+  }
+  function floorShortcuts(main){
+    const work=main.querySelector('.ws-actions');
+    if(!work)return;
+    const nav=element('nav','','ws-shortcuts');
+    nav.setAttribute('aria-label','工單快速定位');
+    const batch=detail.batches.find(item=>item.job.workUnitId===activeBatch);
+    const source=detail.source;
+    nav.append(element('small',(source.number||'原單未編號')+' · '+(source.sku||'料號待核對')+(batch?' · 批次 '+batch.job.batch:'')));
+    const jump=(label,target,primary=false)=>{
+      if(!target)return;
+      nav.append(control(label,()=>{
+        if(target.tagName==='DETAILS')target.open=true;
+        target.scrollIntoView({block:'start'});
+      },primary));
+    };
+    jump('原單資訊',main.querySelector('.ws-identity'));
+    jump('指導書',main.querySelector('[data-wi-order]'));
+    jump(batch?'報工作業':'開工設定',work,true);
+    jump('時段回報',main.querySelector('.ws-shift-report'));
+    main.append(nav);
   }
   function renderBoard(main){
     const search=element('input');
@@ -638,7 +661,57 @@
   function crewInput(value){
     const input=number(999);
     input.value=value??'';
+    if(floor)input.className='ws-crew';
     return input;
+  }
+  function crewStepper(text,input){
+    const group=element('div','','ws-crew-field');
+    const label=field(text,input);
+    const adjust=delta=>{
+      const step=control(delta>0?'＋':'−',()=>{
+        const next=(input.valueAsNumber||0)+delta;
+        if(next<1||next>Number(input.max)||!Number.isInteger(next))return;
+        input.value=String(next);
+        input.dispatchEvent(new Event('input',{bubbles:true}));
+      });
+      step.setAttribute('aria-label',delta>0?'增加一人':'減少一人');
+      return step;
+    };
+    group.append(adjust(-1),label,adjust(1));
+    return group;
+  }
+  function countSteps(qty,remaining){
+    const steps=stack(),history=[];
+    steps.classList.add('ws-steps');
+    const undo=button('復原',()=>{
+      if(!history.length)return;
+      change(history.pop());
+    });
+    undo.setAttribute('aria-label','復原上次加件');
+    let stepping=false;
+    function change(value){
+      stepping=true;
+      qty.value=value;
+      qty.dispatchEvent(new Event('input',{bubbles:true}));
+      stepping=false;
+    }
+    for(const n of [1,5,10]){
+      const step=button('＋'+n,()=>{
+        if(qty.validity.badInput||qty.value!==''&&(!Number.isInteger(qty.valueAsNumber)||qty.valueAsNumber<Number(qty.min)))return;
+        const value=Number(qty.value);
+        if(value>=remaining)return;
+        history.push(qty.value);
+        change(String(Math.min(remaining,value+n)));
+      });
+      step.setAttribute('aria-label','本次完成數加 '+n);
+      steps.append(step);
+    }
+    undo.disabled=true;steps.append(undo);
+    qty.addEventListener('input',()=>{
+      if(!stepping)history.length=0;
+      undo.disabled=!history.length;
+    });
+    return steps;
   }
   function shiftKey(){
     const local=new Date(Date.now()+8*3600000).toISOString();
@@ -690,7 +763,7 @@
     const form=element('form');
     form.style.display='grid';form.style.gap='8px';form.style.maxWidth='520px';
     form.addEventListener('input',()=>{form.dataset.editing='';});
-    for(const [text,input] of inputs)form.append(field(text,input));
+    for(const [text,input] of inputs)form.append(input.classList.contains('ws-crew')?crewStepper(text,input):field(text,input));
     const submit=control(label,()=>{},true);
     submit.type='submit';form.append(submit);
     form.addEventListener('submit',event=>{event.preventDefault();callback();});
@@ -1232,6 +1305,7 @@
     }
     const checkpoints=floor?element('details'):panel;
     if(floor){
+      checkpoints.className='ws-shift-report';
       const slot=detail.reportPeriod?.slot;
       const saved=slot&&batch.checkpoints?.some(r=>r.day===detail.reportPeriod.day&&r.slot===slot);
       checkpoints.append(element('summary','上午／下午生產回報'+(slot?' · '+shiftLabels[slot]+(saved?'已回報':''):'')));
@@ -1291,21 +1365,17 @@
         const stop=form.lastElementChild,preview=element('output','','ws-number');
         const update=()=>{
           qty.setCustomValidity('');
-          preview.textContent=qty.validity.valid?'已報 '+batch.quantity+' ＋ 本次 '+Number(qty.value)+' ＝ '+(batch.quantity+Number(qty.value))+' / '+batch.job.quantity+' 件':'本次最多可填 '+remaining+' 件';
+          preview.textContent=!qty.validity.valid?'請填 0 到 '+remaining+' 的整數':qty.value===''?'已報 '+batch.quantity+' 件 · 留空只記工時':'已報 '+batch.quantity+' ＋ 本次 '+Number(qty.value)+' ＝ '+(batch.quantity+Number(qty.value))+' / '+batch.job.quantity+' 件';
         };
         qty.addEventListener('input',update);update();
-        const steps=stack();steps.classList.add('ws-steps');
-        for(const n of [1,5,10]){
-          const step=control('＋'+n,()=>{
-            qty.value=String(Math.max(0,Math.min(remaining,(Number(qty.value)||0)+n)));
-            form.dataset.editing='';update();
-          });
-          step.setAttribute('aria-label','本次完成數加 '+n);steps.append(step);
-        }
+        const steps=countSteps(qty,remaining);
         form.classList.add('ws-single-count');
         form.insertBefore(steps,stop);form.insertBefore(preview,stop);
         const mid=control('中途回報（繼續計時）',()=>{
-          if(!(Number(qty.value)>0))qty.setCustomValidity('中途回報請填新增件數。若要停表，請按「結束本次」。');
+          if(!(Number(qty.value)>0)){
+            qty.setCustomValidity('中途回報請填新增件數。若要停表，請按「結束本次」。');
+            qty.reportValidity();qty.setCustomValidity('');return;
+          }
           if(qty.reportValidity())send('report',Number(qty.value),{workNote:content.value});
         });
         form.append(mid);
@@ -1332,15 +1402,7 @@
         const supplement=element('details');supplement.append(element('summary','補登上次完成件數'));panel.append(supplement);
         const form=formAction(supplement,'補登完成件數',[['本次完成件數',qty],['生產內容（選填）',content]],
           ()=>send('report',Number(qty.value),{workNote:content.value}));
-        const steps=stack();
-        if(floor)steps.classList.add('ws-steps');
-        for(const amount of [1,5,10]){
-          const step=control('＋'+amount,()=>{
-            qty.value=String(Math.min(remaining,(Number(qty.value)||0)+amount));
-            form.dataset.editing='';
-          });
-          step.setAttribute('aria-label','本次完成數加 '+amount);steps.append(step);
-        }
+        const steps=countSteps(qty,remaining);
         if(floor){
           form.classList.add('ws-report-form');
           form.insertBefore(steps,form.children[1]);

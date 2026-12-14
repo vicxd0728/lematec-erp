@@ -79,13 +79,33 @@ async function check(browser,width){
     const radio=i=>page.locator('input[name=productionLine][value=line'+i+']');
     const crew=page.getByLabel('本次工作人數');
     const start=button('開始生產');
-    await crew.fill('3');await start.click();assert.equal(writes.length,0);
+    const tap=async locator=>width<500?locator.tap():locator.click();
+    for(let i=0;i<4;i++)await tap(button('增加一人'));
+    await tap(button('減少一人'));
+    assert.equal(await crew.inputValue(),'3');await start.click();assert.equal(writes.length,0);
     await radio(1).check();await see('尚無核准版');
     await fits();await shot('line1');
     await start.click();await button('續接原回執').click();
     await see('目前作業 · 產線一');
     assert.deepEqual(writes[0],writes[1]);
     await page.reload();await see('目前作業 · 產線一');
+    const nav=page.locator('.ws-shortcuts');
+    assert.equal(await nav.isVisible(),width<500);
+    if(width<500){
+      await tap(nav.getByText('時段回報'));
+      assert.ok(await page.locator('.ws-shift-report').evaluate(el=>el.open));
+      await tap(nav.getByText('報工作業'));
+    }
+    const qty=page.locator('.ws-single-count input[type=number]');
+    const undo=button('復原上次加件');
+    await tap(button('本次完成數加 5'));await tap(button('本次完成數加 10'));
+    assert.equal(await qty.inputValue(),'15');
+    await tap(undo);assert.equal(await qty.inputValue(),'5');
+    await fits();await shot('count');
+    await tap(undo);assert.equal(await qty.inputValue(),'');
+    await qty.fill('99');await tap(button('本次完成數加 10'));assert.equal(await qty.inputValue(),'100');
+    await tap(undo);assert.equal(await qty.inputValue(),'99');
+    await qty.fill('');assert.ok(await undo.isDisabled());assert.equal(writes.length,2);
     await page.getByText('暫停作業／換線',{exact:true}).click();
     const pause=button('暫停');
     await pause.locator('..').locator('select').selectOption('lineChange');await pause.click();

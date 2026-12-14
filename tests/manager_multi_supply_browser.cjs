@@ -7,14 +7,23 @@ const {spawn}=require('node:child_process'),path=require('node:path'),os=require
  const origin=new URL(url).origin,base=await(await fetch(origin+'/api/manager/today',{headers:{'X-ERP-Pilot-Role':'vic'}})).json();
  const orders=base.orders.slice(0,2);if(orders.length!==2)throw Error('synthetic orders absent');
  const browser=await chromium.launch({headless:true,args:['--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows'],...(process.env.QA_BROWSER_PATH?{executablePath:process.env.QA_BROWSER_PATH}:{})});
- try{for(const width of [1440,390]){
-  const page=await browser.newPage({viewport:{width,height:900}});let writes=0,lost=false,unlinkOperation=null;
+ try{for(const width of [1440,390,320]){
+  const page=await browser.newPage({viewport:{width,height:900},isMobile:width<500,hasTouch:width<500});let writes=0,lost=false,unlinkOperation=null;
+  page.setDefaultTimeout(8000);
+  const shot=async name=>{if(process.env.QA_SHOTS)await page.screenshot({path:path.join(process.env.QA_SHOTS,width+'-manager-'+name+'.png')});};
+  const tap=async item=>width<500?item.tap():item.click();
   let job={id:'00000000-0000-4000-8000-000000000900',material_sku:'QA-PART',status:'加工中',work_number:'QA-JOB',quantity:50,steps:[{type:'加工',supplier:'QA 廠'}],current_step:0,due_date:'2026-12-31',version:1,events:[]};
   let needs=[12,15];
   await page.addInitScript(()=>{localStorage.setItem('lt','test');localStorage.setItem('lr','vic');sessionStorage.setItem('lematec_admin_pin_verified_vic','1');});
   await page.route('**/manager/',async r=>{const response=await r.fetch();await r.fulfill({status:200,contentType:'text/html',body:(await response.text()).replace('data-manager-runtime="local"','data-manager-runtime="erp"')});});
   await page.route('https://green-wave-c22f.vic-e93.workers.dev/**',async r=>{
    const u=new URL(r.request().url());
+   if(u.pathname==='/api/manager/record'){
+    const payload=r.request().postDataJSON();
+    if(payload.orderId!==orders[1].id||payload.issue!=='缺料 · QA-PART 缺 15'||width!==320)throw Error('wrong issue');
+    const response=await fetch(origin+u.pathname,{method:'POST',headers:{'X-ERP-Pilot-Role':'vic','Content-Type':'application/json'},body:JSON.stringify(payload)});
+    return r.fulfill({status:response.status,json:await response.json()});
+   }
    if(u.pathname==='/api/instructions'&&u.searchParams.get('feedback')==='count'&&r.request().method()==='GET')
      return r.fulfill({json:{pending:0}});
    if(u.pathname==='/api/supply/jobs')return r.fulfill({json:{ok:true,rows:[job]}});
@@ -31,7 +40,36 @@ const {spawn}=require('node:child_process'),path=require('node:path'),os=require
    if(u.pathname==='/api/orders/readiness')return r.fulfill({json:{source:'notion+supabase',readAt:new Date().toISOString(),rows:orders.map((o,i)=>({id:o.id,number:o.number,erpStatus:'待領料',state:'shortage',due:'2026-12-20',lines:[{code:'QA-PART',needed:needs[i],stock:0,missing:needs[i]}]}))}});
    const response=await fetch(origin+u.pathname+u.search,{headers:{'X-ERP-Pilot-Role':'vic'}});const body=await response.json();if(u.pathname.endsWith('/today')){body.source='erp';body.synthetic=false;body.orders[0].number=null;delete body.orders[0].done;body.orders[0].daily=10;body.orders[0].batches=[{batch:1,crew:3},{batch:2,handoffId:'qa-receipt',handoffQuantity:5},{batch:3,handoffId:'qa-incomplete'}];}return r.fulfill({status:response.status,json:body});
   });
-  await page.goto(url);await page.getByText('待領料 2 筆',{exact:false}).waitFor();await page.locator('#formal-readiness summary').click();
+  await page.goto(url);await page.getByText('待領料 2 筆',{exact:false}).waitFor();
+  const tile=value=>page.locator('[data-filter="'+value+'"]');
+  await tile('shortage').getByText('2',{exact:true}).waitFor();await shot('overview');
+  await page.locator('#order-search').fill('QA-NO-MATCH');
+  await page.locator('#order-status-filter').selectOption('待領料');
+  await tap(tile('running'));
+  if(await page.locator('#orders article').count()!==Number(await tile('running').locator('strong').innerText())||
+     await page.locator('#order-search').inputValue()||await page.locator('#order-status-filter').inputValue())throw Error('stale search');
+  await tap(page.locator('#clear-filter'));
+  await tap(page.locator('#orders article').filter({hasText:orders[1].number}).getByText('缺料明細'));
+  if(!await page.evaluate(()=>document.activeElement.textContent.includes('QA-PART 需求 15')))throw Error('wrong original order');
+  await tap(page.locator('#formal-readiness-items article').nth(1).getByText('交辦缺料'));
+  const draft=page.locator('#dialog-body form');
+  if(await draft.locator('[name=orderNumber]').inputValue()!==orders[1].number||
+    await draft.locator('[name=issue]').inputValue()!=='缺料 · QA-PART 缺 15'||
+    await draft.locator('[name=owner]').inputValue()||writes)throw Error('incorrect shortage draft');
+  await shot('draft');
+  if(width===320){
+    await draft.locator('[name=owner]').selectOption('物料倉');
+    await tap(draft.getByText('儲存交辦'));
+    await page.locator('#last-receipt').getByText(/異常已儲存/).waitFor();
+    await tap(page.locator('#formal-readiness-items article').nth(1).getByText(/查看首筆異常/));
+    await page.locator('#cases article').getByText('缺料 · QA-PART 缺 15',{exact:true}).waitFor();
+    if(await page.locator('#cases article').count()!==1)throw Error('duplicate assignment');
+  }else await page.locator('#close-dialog').click();
+  await page.locator('#shortage-search').fill('QA-NO-MATCH');
+  await tap(page.locator('.section-nav a[href="#main"]'));
+  await tap(tile('shortage'));
+  if(await page.locator('#formal-readiness-items article').count()!==2)throw Error('filtered shortages');
+  await shot('shortages');
   await page.locator('#orders').getByText('批次 1 · 現場 3 人作業').waitFor();
   await page.locator('#orders').getByText('批次 2 · 已送檢 5 件').waitFor();
   await page.locator('#orders').getByText('批次 3 · 送檢數量待核對').waitFor();
