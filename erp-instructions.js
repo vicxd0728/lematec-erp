@@ -37,7 +37,7 @@
   }
   function btn(id,title,cls=''){return `<button type="button" class="${cls}" data-action="${id}">${title}</button>`;}
   const bom=(p,title='目前 BOM',open=false)=>`<details ${open?'open':''}><summary>${title} · ${p.parts.length} 項（每 1 ${esc(p.unit||'件')}用量）</summary>${
-    p.parts.map(i=>`<div class="line"><span><b>${esc(i.sku)}</b> ${i.name!==i.sku?esc(i.name):''}</span><strong>× ${i.qty} ${esc(i.unit)}</strong></div>`).join('')||'<p>尚無子件，請先核對產品 BOM。</p>'}</details>`;
+    p.parts.map(i=>`<div class="line"><span><b>${esc(i.sku)}</b> ${i.type?'<small>'+esc(i.type)+'</small> ':''}${i.name!==i.sku?esc(i.name):''}</span><strong>× ${i.qty} ${esc(i.unit)}</strong></div>`).join('')||'<p>尚無子件，請先核對產品 BOM。</p>'}</details>`;
   const fields={author:'整理人',prepared:'前置作業',tools:'工具與治具',checks:'品檢條件',pack:'包裝與交接',exception:'異常處理'};
   const info=(name,value)=>value?'<h3>'+name+'</h3><p>'+esc(value)+'</p>':'';
   function guide(c,feedback=false){
@@ -560,10 +560,10 @@
         ${history.length?`<select aria-label="版本紀錄">${history.map(h=>`<option value="${h.n}" ${h.n===c.n?'selected':''}>V.${h.n} · ${labels[h.kind]} · ${date(h.at)}</option>`).join('')}</select>`:''}
         ${!current&&c?'<p class="warn">歷史紀錄，非最新版本。</p>':''}
         ${stale?'<p class="warn">此版用料與現況不同。請比對新舊 BOM 後另存草稿。</p>'+bom(c.product,'本版原始 BOM',true):''}
-        <section><div class="row">${btn('edit',c?.doc?'以此版編輯草稿':'建立草稿','primary')}
-          ${current&&c.kind==='draft'&&(!revision||revision.issue===c.issue)&&!stale&&p.parts.length?btn('approve','覆核並發布'):''}
+        <section><div class="row">${p.canAuthor?btn('edit',c?.doc?'以此版編輯草稿':'建立草稿','primary'):''}
+          ${p.canAuthor&&current&&c.kind==='draft'&&(!revision||revision.issue===c.issue)&&!stale&&p.parts.length?btn('approve','覆核並發布'):''}
           ${active?btn('withdraw','撤下現場 V.'+active.n,'danger'):''}</div>
-          <p class="hint">儲存草稿不會發布。僅適用此料號的通用作業，客製差異請另核對。</p>
+          <p class="hint">${p.canAuthor?'儲存草稿不會發布。僅適用此料號的通用作業，客製差異請另核對。':'僅有 BOM 的組裝成品可建立指導書。S- 商品、半成品、零件及無 BOM 的料件僅供查閱。'}</p>
         </section>${c?.doc?'<h3>'+labels[c.kind]+' V.'+c.n+' · '+esc(c.product.sku)+'</h3>'+guide(c):''}`);
     }
     function editor(){
@@ -663,8 +663,8 @@
   }
   function catalog(host,materials,links){
     const root=shadow(host);
-    const parentIds=new Set(links.map(b=>b.parentId));
-    const items=materials.filter(m=>m.supabaseId).sort((a,b)=>String(a.code).localeCompare(String(b.code),'zh-Hant',{numeric:true}));
+    const parentIds=new Set(links.filter(b=>b.childId&&b.parentId&&b.parentId!==b.childId&&Number(b.qty)>0).map(b=>b.parentId));
+    const items=materials.filter(m=>m.supabaseId&&m.type==='成品'&&m.code?.trim()&&!/^S-/i.test(m.code.trim())&&parentIds.has(m.id)).sort((a,b)=>String(a.code).localeCompare(String(b.code),'zh-Hant',{numeric:true}));
     const owner=TOKEN,role=ROLE;
     const valid=()=>host.isConnected&&owner===TOKEN&&role===ROLE&&['vic','manager'].includes(role);
     if(!valid())return;
@@ -672,27 +672,25 @@
     box.style.cssText='background:#f4f7f8;border-radius:12px;color:#153847';
     root.append(box);
     box.innerHTML=`<div class="row"><h2 class="grow">工作指導書</h2>${btn('inbox','現場留言')}</div>
-      <p class="hint">開啟料號會帶入 BOM。編輯步驟後先存草稿，覆核發布才會顯示在工單。</p>
+      <p class="hint">只列有 BOM 的組裝成品，排除 S- 料號。開啟成品可查看半成品與零件，覆核發布後才會顯示在工單。</p>
       <div class="row">
       <input class="grow" type="search" placeholder="搜尋料號或品名" aria-label="搜尋料號或品名">
-      <select aria-label="料件範圍"><option value="bom">BOM 母件</option><option value="all">全部料件</option></select>
       ${btn('refresh','更新狀態')}</div><p class="hint" data-count role="status"></p>
       <div data-list></div><div class="row">${btn('prev','上一頁')}<span data-page></span>${btn('next','下一頁')}</div>`;
     const get=sel=>box.querySelector(sel);
     const inboxBtn=get('[data-action=inbox]');
     inboxBtn.onclick=()=>openInbox(valid,inbox,refreshBadge);
     if(!items.length){
-      get('[data-count]').textContent='尚未載入正式料件，請重新讀取 ERP。';
+      get('[data-count]').textContent=!materials.length||!links.length?'尚未載入正式料件或 BOM，請重新讀取 ERP。':'目前已載入的資料中沒有符合的組裝成品。';
       get('[data-list]').nextElementSibling.remove();get('input').parentElement.remove();return;
     }
-    const input=get('input'),scope=get('select'),count=get('[data-count]'),list=get('[data-list]');
-    if(!parentIds.size)scope.value='all';
+    const input=get('input'),count=get('[data-count]'),list=get('[data-list]');
     let page=0,version=0,timer;
     const statuses={missing:'未建立',draft:'草稿',active:'已發布',review:'待覆核',withdrawn:'已撤下',error:'待核對'};
     async function draw(){
       if(!valid())return;
       const n=++version,term=input.value.trim().toLowerCase();
-      const matches=items.filter(m=>(scope.value==='all'||parentIds.has(m.id))&&
+      const matches=items.filter(m=>
         (m.code+' '+m.name).toLowerCase().includes(term));
       const pages=Math.max(1,Math.ceil(matches.length/8));
       page=Math.max(0,Math.min(page,pages-1));
@@ -700,7 +698,7 @@
       get('[data-page]').textContent=(page+1)+' / '+pages;
       get('[data-action=prev]').disabled=!page;
       get('[data-action=next]').disabled=page+1>=pages;
-      count.textContent=visible.length?'核對本頁指導書中…':'沒有符合的料件，可切換為全部料件搜尋。';
+      count.textContent=visible.length?'核對本頁指導書中…':'沒有符合的料件，請用組裝成品料號或品名搜尋。';
       list.replaceChildren();
       if(!visible.length)return;
       const cells=visible.map(m=>{
@@ -724,10 +722,9 @@
         cells[i].textContent=statuses[state]+(r?.active?' · 現場 V.'+r.active:'');
         if(['review','error'].includes(state))cells[i].className='warn';
       });
-      count.textContent='已載入清單符合 '+matches.length+' 筆 · 本頁 '+Object.entries(totals).map(([k,v])=>statuses[k]+' '+v).join(' ／ ');
+      count.textContent='組裝成品 '+matches.length+' 筆 · 本頁 '+Object.entries(totals).map(([k,v])=>statuses[k]+' '+v).join(' ／ ');
     }
     input.oninput=()=>{page=0;version++;list.replaceChildren();count.textContent='搜尋中…';clearTimeout(timer);timer=setTimeout(draw,260);};
-    scope.onchange=()=>{page=0;draw();};
     get('[data-action=prev]').onclick=()=>{page--;draw();};
     get('[data-action=next]').onclick=()=>{page++;draw();};
     get('[data-action=refresh]').onclick=()=>{draw();refreshBadge();};

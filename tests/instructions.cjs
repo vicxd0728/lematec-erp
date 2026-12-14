@@ -74,7 +74,7 @@ if(require.main===module){
 }
 async function fixture(){
   const {default:worker,ProductionScheduleGuard}=await import('../cloudflare-worker-green-wave-c22f-FULL-UPDATED.js');
-  const parent={id:id(),sku:'QA-FLT',name:'測試濾芯組',unit:'組'},child={id:id(),sku:'QA-07',name:'測試子件',unit:'KG'};
+  const parent={id:id(),sku:'QA-FLT',material_type:'成品',name:'測試濾芯組',unit:'組'},child={id:id(),sku:'QA-07',material_type:'零件',name:'測試子件',unit:'KG'};
   const header={id:id()},line={id:id(),component_material_id:child.id,quantity:0.0085};
   const order=id(),productId=id(),org=id(),stores=new Map();
   const source={id:order,number:'SFG-QA-001',kind:'assembly',productId,planned:100,erpStatus:'待排程',sku:parent.sku,writable:false};
@@ -395,11 +395,32 @@ if(require.main===module){
     assert.equal((await call(path+'&v=2')).current.n,2);
     assert.equal((await call(floor,'production')).current,null);
   });
+  test('assembly manuals require a finished non-S parent with BOM and retain exact receipts and history',async t=>{
+    const f=await fixture();t.after(f.close);
+    const {parent,child,call,path,command}=f;
+    child.material_type='半成品';
+    const original=await call();
+    assert.equal(original.product.canAuthor,true);
+    assert.equal(original.product.parts[0].type,'半成品');
+    const draft=await command('draft');
+    await call(path,'manager',draft);
+    for(const [sku,type] of [['S-QA','成品'],[' s-test','成品'],['QA','半成品'],['QA','零件'],['QA','外購品'],['QA','']]){
+      parent.sku=sku;parent.material_type=type;
+      const state=await call();
+      assert.equal(state.product.canAuthor,false);
+      assert.equal(state.current.n,1);
+      assert.equal((await call(path,'manager',draft)).duplicate,true);
+      await call(path,'manager',await command('draft'),409);
+      await call(path,'vic',await command('publish'),409);
+      assert.equal((await call()).version,1);
+    }
+  });
   test('ambiguous product or BOM, missing children and linked order fail closed',async t=>{
     const f=await fixture();t.after(f.close);
     const {call,floor,state,command}=f;
     state.headers=[];
-    await call(f.path,'manager',await command('draft'));
+    await call(f.path,'manager',await command('draft'),409);
+    assert.equal((await call()).version,0);
     await call(f.path,'manager',await command('publish'),409);
     state.headers=[{id:id()},{id:id()}];await call(floor,'production',null,409);
     state.headers=[];state.materials.push(f.parent);await call(floor,'production',null,409);

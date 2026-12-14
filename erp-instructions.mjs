@@ -17,7 +17,7 @@ function unique(rows){
 export async function readInstructionBom(all,org,key,byOrder){
   if(!uuid.test(key))fail(400,'找不到有效產品關聯，請回 ERP 核對料件。');
   const read=(table,query)=>all('/rest/v1/'+table+'?organization_id=eq.'+encodeURIComponent(org)+'&'+query);
-  const cols='&archived_at=is.null&select=id,sku,name,unit';
+  const cols='&archived_at=is.null&select=id,sku,name,unit,material_type';
   const parent=unique(await read('materials',(byOrder?'notion_page_id':'id')+'=eq.'+key+cols));
   if(!uuid.test(parent.id)||!parent.sku)fail(409,'料件資料不完整。');
   const headers=await read('bom_headers','parent_material_id=eq.'+parent.id+'&archived_at=is.null&select=id');
@@ -36,13 +36,14 @@ export async function readInstructionBom(all,org,key,byOrder){
     for(const line of lines){
       const m=lookup.get(line.component_material_id),qty=Number(line.quantity);
       if(!m?.sku||!Number.isFinite(qty)||qty<=0)fail(409,'BOM 子件已停用或用量異常，請核對原料表。');
-      parts.push({id:m.id,sku:m.sku,name:m.name,unit:m.unit,qty});
+      parts.push({id:m.id,sku:m.sku,name:m.name,type:m.material_type,unit:m.unit,qty});
     }
     parts.sort((a,b)=>a.id.localeCompare(b.id));
   }
   // A spelling change to a SKU preserves identity. A change to usage or unit does not.
   const fingerprint=await digest([parent.id,parent.unit,headers[0]?.id,parts.map(p=>[p.id,p.qty,p.unit])]);
-  return {id:parent.id,sku:parent.sku,name:parent.name,unit:parent.unit,parts,fingerprint};
+  const canAuthor=parent.material_type==='成品'&&!/^S-/i.test(parent.sku.trim())&&parts.length>0;
+  return {id:parent.id,sku:parent.sku,name:parent.name,unit:parent.unit,parts,fingerprint,canAuthor};
 }
 const string=(v,max=2400)=>{
   if(typeof v!=='string'||v.length>max)fail(400,'請確認內容長度與欄位格式。');
@@ -111,6 +112,8 @@ export async function instructionStorage(request,storage){
           return {saved:prior.n,duplicate:true};
         }
         if(expected!==last||fingerprint!==product.fingerprint)fail(409,'指導書或 BOM 已變動，請備份草稿後重新開啟核對。');
+        // Check after deduplication so an already committed operation can still return its receipt.
+        if(kind!=='withdraw'&&!product.canAuthor)fail(409,'僅能為有 BOM 的組裝成品建立或發布指導書。請核對料件類型、S- 編號與 BOM。');
         const body={};
         if(kind==='draft'){
           if(command.issue!==undefined){

@@ -40,14 +40,22 @@ async function check(browser,width){
       document.querySelector('#loginScreen').style.display='none';
       document.querySelector('#app').style.display='block';
       supabaseInventoryMats=[mapSupabaseInventoryMaterial({...parent,supabase_id:parent.id,notion_page_id:source.productId,stock:20})];
+      for(const [code,type] of [['S-QA','成品'],['QA-F','半成品'],['QA-Y','零件'],['QA-buy','成品']]){
+        supabaseInventoryMats.push(mapSupabaseInventoryMaterial({sku:code,material_type:type,supabase_id:crypto.randomUUID(),notion_page_id:crypto.randomUUID()}));
+      }
       _supabaseInventoryState.loaded=true;_supabaseInventoryState.error='';
-      boms=[{parentId:source.productId,childId:'QA-07',qty:0.0085}];showTab('schedule');
+      boms=[{parentId:source.productId,childId:'QA-07',qty:0.0085}];
+      for(const m of supabaseInventoryMats.slice(1,4))boms.push({parentId:m.id,childId:'QA-07',qty:1});
+      showTab('schedule');
     },{source:f.source,parent:f.parent});
     const tab=page.getByRole('tab',{name:'工作指導書',exact:true});
     await tab.click();
     assert.equal(await tab.getAttribute('aria-selected'),'true');
     const catalog=page.locator('[data-wi-catalog]');
     await catalog.getByText('未建立',{exact:true}).waitFor();
+    assert.equal(await catalog.locator('[data-list] button').count(),1);
+    assert.match(await catalog.locator('[data-list]').innerText(),/QA-FLT/);
+    assert.equal(await catalog.locator('select').count(),0);
     await catalog.locator('input').fill('unknown-123');
     await see('沒有符合的料件');
     await catalog.locator('input').fill('QA-FLT');
