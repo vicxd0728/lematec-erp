@@ -1267,6 +1267,7 @@ td{font-size:16px;padding:16px 17px;}
   background:var(--entry-color,var(--cyan));
 }
 .quick-entry-card:hover{transform:translateY(-2px);border-color:rgba(94,234,212,.32);background:var(--bg2);}
+a.quick-entry-card{text-decoration:none;}
 .quick-entry-card b{display:block;font-size:17px;margin-bottom:7px;}
 .quick-entry-card span{display:block;font-size:13px;line-height:1.45;color:var(--text2);}
 .quick-entry-card small{display:block;margin-top:12px;font-family:var(--f-mono);font-size:12px;color:var(--cyan2);}
@@ -19015,7 +19016,10 @@ function renderDashboard(){
     {tab:'inventory',color:'var(--green2)',title:'庫存主檔',body:'Supabase 主資料查詢、篩選、批量調整、BOM 匯入與 Notion 鏡像狀態。',count:`${dashStats.stockAttention.value} 項需確認`},
     {tab:'ops',color:'var(--amber)',title:'現場看板',body:'快速查看今日待辦、出貨、生產、品檢與補料節點。',count:`${dashStats.todayShip.value} 筆今日出貨`},
   ].filter(e=>dashboardTabAvailable(e.tab));
-  const quickEntries=`<div class="quick-entry-grid">${quickEntryDefs.map(e=>`<button class="quick-entry-card" style="--entry-color:${e.color}" onclick="dashboardGo('${e.tab}','${e.sub||''}')"><b>${e.title}</b><span>${e.body}</span><small>${e.count}</small></button>`).join('')}</div>`;
+  const quickEntries=`<div class="quick-entry-grid" role="group" aria-label="常用入口">
+    ${quickEntryDefs.map(e=>`<button class="quick-entry-card" style="--entry-color:${e.color}" onclick="dashboardGo('${e.tab}','${e.sub||''}')"><b>${e.title}</b><span>${e.body}</span><small>${e.count}</small></button>`).join('')}
+    <a class="quick-entry-card" href="https://lematec-factory-workbench.vic-e93.workers.dev/#home" target="_blank" rel="noopener noreferrer"><b>智慧工廠改革</b><span>查看工作分配、流程規範與會議資料。</span><small>另開工作台 ↗</small></a>
+  </div>`;
 
   return`${dashHero}${dashboardFreshnessStrip()}${renderActionReceiptPanel()}${todoSection}${quickEntries}${annSection}
 
