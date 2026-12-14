@@ -900,6 +900,8 @@ function liveBoard(sql,orders,now){
           state.status==='running'&&now-state.runningSince>=sessionLimitMs;
         batches.push({line:state.productionLine||null,batch:job.batch,quantity:state.quantity,planned:job.quantity,
           state:needsReview?'review':state.status,reason:pauseReasons[state.pause?.reason]||null,
+          pausedAt:state.pause?.startedAt||null,
+          reworkLeft:state.rework?.remaining||0,
           crew:!needsReview?state.staffing.current:null,startedAt:state.status==='running'&&!needsReview?state.runningSince:null});
       }
     }

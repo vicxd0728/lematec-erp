@@ -3,48 +3,124 @@
   const $=id=>document.getElementById(id);
   const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
   const fmt=n=>Number.isFinite(n)?n.toLocaleString('zh-TW'):'—';
-  const modes=['all','line1','line2'];
-  const query=new URLSearchParams(location.search);
-  const office=query.get('view')==='office';
-  const sections=['orders','incoming','supply','outings','announcements'];
-  const role=session()[1];
-  document.querySelector('[data-view=office]').hidden=['ai','production'].includes(role);
-  if(office){
-    document.title='LEMATEC LIVE｜辦公室綜合看板';
-    document.body.classList.add('office');
-    $('gate').querySelector('h1').textContent='正在讀取辦公室看板';
-    $('gate').querySelector('p').textContent='核對出貨、採購、品管、外出及公告';
-    if(role==='qc')document.querySelectorAll('nav a:not([data-view=office])').forEach(a=>a.hidden=true);
-  }
-  let mode=modes.includes(query.get('view'))?query.get('view'):'all';
-  let rotate=query.get('rotate')==='1',snapshot=null,busy=false,page=0,pages=1,autopage=true,turn=0,last=0,failed=false,account='';
   const clock=new Intl.DateTimeFormat('zh-TW',{timeZone:'Asia/Taipei',hourCycle:'h23',hour:'2-digit',minute:'2-digit',second:'2-digit'});
   const stages=['生產中','待排程','待領料','待檢驗','待出貨'];
+  const sections=['orders','incoming','supply','outings','announcements'];
   function session(){try{return [localStorage.getItem('lt')||'',localStorage.getItem('lr')||''];}catch{return ['',''];}}
-  function menu(){
-    if(office){
-      document.querySelector('[data-view=office]').setAttribute('aria-current','page');
-      $('rotate').textContent=autopage?'暫停翻頁':'自動翻頁';
-      $('rotate').setAttribute('aria-pressed',String(!autopage));
-      return;
-    }
-    $('rotate').setAttribute('aria-pressed',String(rotate));
-    $('rotate').textContent=rotate?'停止輪播':'輪播';
-    document.querySelectorAll('[data-view]').forEach(a=>{
-      if(a.dataset.view===mode)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');
-    });
-    document.body.classList.toggle('single',mode!=='all');
-    const url=new URL(location.href);
-    url.search=mode==='all'?'':'?view='+mode;
-    if(rotate)url.searchParams.set('rotate','1');
-    history.replaceState(null,'',url);
+  const [token,role]=session();
+  const floor=['vic','manager','purchase','warehouse','production','sales','viewer','ai'].includes(role);
+  const desk=['vic','manager','purchase','warehouse','sales','viewer','qc'].includes(role);
+  const titles={general:'通用',all:'全廠',line1:'產線一',line2:'產線二',shipping:'出貨',supply:'採購',checks:'品管',office:'辦公室'};
+  const factory=['all','line1','line2'],business=['shipping','supply','checks','office'];
+  const available=Object.keys(titles).filter(k=>k==='general'?desk&&floor:factory.includes(k)?floor:desk);
+  const query=new URLSearchParams(location.search);
+  const screen=/^[1-8]$/.test(query.get('screen'))?query.get('screen'):'1';
+  const key=n=>'lematec-live-v3:'+role+':'+n;
+  const base=available.filter(k=>!['office','line1','line2'].includes(k));
+  const defaults=base.length>=2?base:available;
+  const safeRead=k=>{try{return JSON.parse(localStorage.getItem(k))}catch{return null}};
+  function store(k,data){
+    try{localStorage.setItem(k,JSON.stringify(data));}
+    catch{$('memo').hidden=false;$('memo').textContent='瀏覽器無法儲存設定，僅本次有效。';}
   }
-  function choose(next){mode=next;page=turn=0;autopage=true;menu();draw();}
-  document.querySelectorAll('[data-view]').forEach(a=>a.onclick=e=>{
-    if(office||a.dataset.view==='office'||e.ctrlKey||e.metaKey||e.shiftKey)return;
-    e.preventDefault();rotate=false;choose(a.dataset.view);
-  });
-  $('rotate').onclick=()=>{if(office)autopage=!autopage;else rotate=!rotate;menu();};
+  function profile(n){
+    const v=safeRead(key(n)),seq=available.filter(k=>Array.isArray(v?.queue)&&v.queue.includes(k));
+    return {queue:seq.length>=2?seq:defaults,mode:available.includes(v?.mode)?v.mode:available[0],
+      rotate:v?.rotate??(desk&&floor),seconds:[10,20,30,60].includes(v?.seconds)?v.seconds:20,priority:v?.priority!==false};
+  }
+  let {mode,queue,rotate,seconds,priority}=profile(screen);
+  const direct=query.get('view');
+  if(available.includes(direct)){mode=direct;rotate=false;}
+  if(query.get('rotate')==='1'&&floor){queue=factory;rotate=true;seconds=30;if(!queue.includes(mode))mode='all';}
+  if(rotate&&!queue.includes(mode))mode=queue[0];
+  const urlFor=(n,v)=>'/live/?screen='+n+(v?'&view='+v:'');
+  const remember=()=>{
+    store(key(screen),{mode,queue,rotate,seconds,priority});
+    history.replaceState(null,'',urlFor(screen));
+  };
+  const main=document.querySelector('main'),nav=document.querySelector('nav'),options=$('options');
+  nav.innerHTML=available.map(k=>`<a data-view="${k}" href="${urlFor(screen,k)}">${titles[k]}</a>`).join('');
+  $('slot').innerHTML=Array.from({length:8},(_,i)=>`<option value="${i+1}">螢幕 ${i+1}</option>`).join('');
+  let snapshot,production,officeData,page=0,pages=1,autopage=true,turn=0,left=seconds,busy=false,locked=false;
+  let incidents=[],breaking=null,remaining=0,wait=0;
+  const sources={live:{},office:{}};
+  const officeMode=()=>business.includes(mode);
+  const scope=()=>rotate?queue:[mode];
+  const uses=(what)=>scope().some(k=>k==='general'||(what==='live'?factory:business).includes(k));
+  const needed=()=>Object.keys(sources).filter(uses);
+  const stale=type=>!navigator.onLine||!sources[type].last||sources[type].error||Date.now()-sources[type].last>65000;
+  const relevant=k=>scope().some(v=>v==='general'||v==='office'||(v==='checks'&&['incoming','orders'].includes(k))||(v==='shipping'&&k==='orders')||v===k);
+  const partial=()=>uses('office')&&sections.some(k=>relevant(k)&&officeData?.[k]==null);
+  const unhealthy=()=>needed().some(stale)||partial();
+  function menu(){
+    for(const el of nav.children){
+      if(el.dataset.view===mode)el.setAttribute('aria-current','page');else el.removeAttribute('aria-current');
+    }
+    document.title='LEMATEC LIVE｜'+titles[mode];
+    document.body.classList.toggle('single',['line1','line2'].includes(mode));
+    document.body.classList.toggle('detail',officeMode()&&mode!=='office');
+    $('pin').setAttribute('aria-pressed',String(!rotate));
+    $('rotate').setAttribute('aria-pressed',String(!!rotate));
+    $('priority').setAttribute('aria-pressed',String(priority));
+    $('priority').textContent='異常優先 '+(priority?'開':'關');
+  }
+  const positions=new Map();
+  let dwell=0;
+  function advance(){
+    turn++;
+    if(officeMode()){
+      $('office').querySelectorAll('[data-step]').forEach(b=>{const k=b.dataset.step;offsets[k]=(offsets[k]||0)+1;});
+    }else if(mode!=='general')page=(page+1)%pages;
+  }
+  function switchTo(next,manual=false){
+    if(!available.includes(next))return;
+    if(manual){rotate=false;breaking=null;wait=0;}
+    if(next!==mode){
+      if(!manual&&rotate&&autopage&&left<=0)advance();
+      positions.set(mode,{turn,page});
+      ({turn,page}=positions.get(next)||{turn:0,page:0});
+    }
+    mode=next;autopage=true;left=seconds;dwell=0;
+    if(manual)remember();
+    menu();evaluateAlerts();draw();update();
+    if(needed().some(stale))refresh();
+    if(manual)scrollTo(0,0);
+  }
+  function jump(e){
+    const next=e.target.closest('[data-view]')?.dataset.view;
+    if(!next||e.ctrlKey||e.metaKey||e.shiftKey)return;
+    e.preventDefault();switchTo(next,true);
+  }
+  nav.onclick=jump;$('general').onclick=jump;$('interrupt').onclick=jump;
+  $('pin').onclick=()=>switchTo(mode,true);
+  function play(){
+    rotate=true;breaking=null;switchTo(queue.includes(mode)?mode:queue[0]);remember();
+  }
+  $('rotate').onclick=()=>{if(rotate)switchTo(mode,true);else play()};
+  $('priority').onclick=()=>{priority=!priority;if(!priority)breaking=null;remember();menu();evaluateAlerts();draw();update()};
+  function choices(){
+    const p=$('slot').value===screen?{queue,priority,seconds}:profile($('slot').value);
+    $('choices').innerHTML=available.map(k=>`<label><input type="checkbox" value="${k}" ${p.queue.includes(k)?'checked':''}>${titles[k]}</label>`).join('');
+    $('duration').value=p.seconds;$('urgent').checked=p.priority;validate();
+  }
+  const selection=()=>[...$('choices').querySelectorAll(':checked')].map(e=>e.value);
+  function validate(){
+    $('apply').disabled=selection().length<2;
+    $('hint').textContent=$('apply').disabled?'輪播至少要選兩個畫面。':'按分頁順序播放，手動點選分頁會切換為固定。';
+  }
+  $('settings').onclick=()=>{$('slot').value=screen;choices();options.showModal()};
+  $('slot').onchange=choices;$('choices').onchange=validate;$('close').onclick=()=>options.close();
+  function save(auto){
+    const n=$('slot').value,chosen=selection();
+    const p={queue:chosen.length>=2?chosen:profile(n).queue,priority:$('urgent').checked,seconds:Number($('duration').value),rotate:auto,
+      mode:auto?chosen[0]:mode};
+    if(!p.mode)return;
+    store(key(n),p);options.close();
+    if(n!==screen){location.assign(urlFor(n));return;}
+    ({queue,priority,seconds}=p);mode=p.mode;
+    if(auto)play();else switchTo(mode,true);
+  }
+  $('fixedSave').onclick=()=>save(false);$('apply').onclick=()=>save(true);
   $('prev').onclick=()=>{page=(page+pages-1)%pages;draw();};
   $('next').onclick=()=>{page=(page+1)%pages;draw();};
   $('page').onclick=()=>{autopage=!autopage;draw();};
@@ -113,8 +189,10 @@
     const row=(name,info,style='')=>`<div class="brief"><strong title="${esc(name)}">${esc(name||'未編號')}</strong><span class="${style}">${esc(info)}</span></div>`;
     const dateTag=d=>!d?'未填交期':d<day?'逾期 '+md(d):d===day?'今日到期':md(d)+' 到期';
     const pane=(key,title,summary,rows,empty,size=4)=>{
+      if(mode===key)size=6;
       const n=Math.ceil(rows.length/size),pos=n?(offsets[key]||0)%n:0;
       const next=n>1?`<button data-step="${key}" aria-label="${title}下一頁">${pos+1} / ${n}　›</button>`:'';
+      if(mode!=='office'&&mode!==key)return '';
       return `<section class="desk ${key}"><div class="deskhead"><h2>${title}</h2>${next}</div>
         ${summary?'<div class="totals">'+summary+'</div>':''}
         <div class="briefs">${rows.slice(pos*size,pos*size+size).join('')||'<div class="clear">'+empty+'</div>'}</div></section>`;
@@ -143,15 +221,125 @@
         outside,t?'目前無人在外':'外出資料暫時無法讀取',3),
       pane('announcements','公司公告','',bulletins,a?'目前沒有已發布公告':fault,1)
     ].join('');
+    if(mode==='office')$('office').querySelector('.announcements .deskhead').insertAdjacentHTML('beforeend',`<button id="pauseOffice">${autopage?'暫停翻頁':'自動翻頁'}</button>`);
+    if($('pauseOffice'))$('pauseOffice').onclick=()=>{autopage=!autopage;draw()};
     $('gate').hidden=true;$('office').hidden=false;
   }
+  function listBatches(){
+    return (production?.orders||[]).flatMap(o=>o.batches.map(b=>({...b,sku:o.sku||'',number:o.number,due:o.due})));
+  }
+  // Persist only a deduplication fingerprint, never the order text or credentials.
+  function fingerprint(parts){
+    const s=JSON.stringify(parts);
+    let a=2166136261,b=5381;
+    for(let i=0;i<s.length;i++){a=Math.imul(a^s.charCodeAt(i),16777619);b=Math.imul(b,33)^s.charCodeAt(i);}
+    return (a>>>0).toString(16)+'-'+(b>>>0).toString(16);
+  }
+  const historyKey=key(screen)+':seen';
+  let seen=safeRead(historyKey);
+  if(!Array.isArray(seen))seen=[];
+  function evaluateAlerts(){
+    const scopeNow=scope(),active=[];
+    const add=(id,view,title,detail,action,inScope)=>{
+      active.push({id,view,title,detail,action,inScope});
+    };
+    for(const b of listBatches()){
+      const view=['line1','line2'].includes(b.line)?b.line:'all',name=view==='all'?'未指定產線':titles[view];
+      const shown=['general','all',view].some(k=>scopeNow.includes(k));
+      const ref=[b.number,b.sku,b.batch],detail=[b.number,b.sku,'批次 '+fmt(b.batch),'完成 '+fmt(b.quantity)+' / '+fmt(b.planned)+' 件'].filter(Boolean).join('　');
+      if(b.state==='paused'&&['待料','設備處理'].includes(b.reason))
+        add(fingerprint([...ref,b.reason,b.pausedAt]),view,name+' · '+b.reason+'暫停',detail,
+          b.reason==='待料'?'倉管核對缺料與補料時間，生管確認排程影響。':'現場通知廠長確認設備狀況，生管評估調度。',shown);
+      if(b.reworkLeft>0)add(fingerprint([...ref,'rework']),view,name+' · 待返工 '+fmt(b.reworkLeft)+' 件',detail,'組長確認返工，品管依原批次複檢。',shown);
+    }
+    for(const r of officeData?.orders?.checks||[]){
+      if(r.status==='品檢異常')add('quality:'+fingerprint([r.number,r.due,'quality']),'checks','訂單品檢異常',r.number||'待核對原訂單','品管確認複檢結果，生管追蹤處置。',['general','office','checks'].some(k=>scopeNow.includes(k)));
+    }
+    incidents=active.filter(a=>a.inScope);
+    if(unhealthy()){breaking=null;return;}
+    const kept=seen.filter(id=>active.some(a=>a.id===id)||!uses(id.startsWith('quality:')?'office':'live'));
+    if(kept.length!==seen.length){seen=kept;store(historyKey,seen);}
+    if(breaking){
+      breaking=incidents.find(a=>a.id===breaking.id)||null;
+      if(!breaking){wait=20;left=Math.max(left,8);}
+    }
+    if(!rotate||!priority||breaking||wait||options.open||document.hidden)return;
+    const event=incidents.find(a=>!seen.includes(a.id));
+    if(event){
+      breaking=event;remaining=10;
+      seen=[...seen,event.id].slice(-500);store(historyKey,seen);
+    }
+  }
+  function endAlert(){
+    breaking=null;wait=20;left=Math.max(8,left);draw();update();
+  }
+  $('flag').onclick=()=>{if(incidents.length)switchTo(incidents[turn%incidents.length].view,true)};
+  function displayAlert(){
+    $('flag').hidden=!incidents.length||!!breaking||unhealthy();
+    const a=incidents[turn%incidents.length];
+    $('flag').textContent=a?`${a.title}　${a.detail}　·　查看 ${incidents.length} 項提醒 ›`:'';
+    $('interrupt').hidden=!breaking;
+    if(!breaking){$('interrupt').replaceChildren();return;}
+    const {title,view,detail,action}=breaking;
+    $('interrupt').innerHTML=`<div class="edge"><strong>異常優先　·　共 ${incidents.length} 項</strong><span id="countdown"></span></div>
+      <h1>${esc(title)}</h1><p>${esc(detail)}</p><p>${esc(action)}</p>
+      <div class="edge"><button id="back">返回原畫面</button><button data-view="${view}">固定查看${titles[view]}</button></div>`;
+    $('back').onclick=endAlert;
+  }
+  function general(){
+    const d=officeData||{},o=d.orders,s=d.supply,day=d.day;
+    const all=listBatches();
+    const line=k=>{
+      const jobs=all.filter(b=>b.line===k),b=jobs[turn%jobs.length];
+      if(!b)return `<div class="overviewLine"><h3>${titles[k]}</h3><p>${!production?'產線資料待更新':'沒有已指定產線的進行中批次'}</p></div>`;
+      return `<div class="overviewLine"><div class="edge"><h3>${titles[k]}　${esc(b.sku||'料號待核對')}</h3>
+        <strong class="${b.state==='running'?'good':'warn'}">${esc(label(b))}</strong></div>
+        ${meter(b.quantity,b.planned)}
+        <div class="edge"><span>${esc(b.number)}　·　批次 ${fmt(b.batch)}${b.crew?'　·　'+fmt(b.crew)+' 人':''}</span>
+        <b>${fmt(b.quantity)} / ${fmt(b.planned)} 件　${b.planned?fmt(Math.floor(b.quantity*100/b.planned))+'%':'—'}</b></div></div>`;
+    };
+    const tile=(k,n,text)=>`<button data-view="${k}"><span class="edge">${titles[k]} ↗<b>${fmt(n)}</b></span><small>${esc(text)}</small></button>`;
+    const rows=[];
+    const note=(title,body,cls='blue')=>rows.push(`<div class="todo"><b class="${cls}">${esc(title)}</b><p>${esc(body)}</p></div>`);
+    for(const a of incidents)note(a.title,a.action,'risk');
+    const urgent=s?.filter(r=>r.late).length||0;
+    if(urgent)note('採購逾期 '+urgent+' 筆','廠長與採購確認最新回廠時間。','warn');
+    const late=o?.shipping?.filter(r=>r.ready&&r.due&&r.due<day)||[];
+    if(late.length)note('待出貨逾期 '+late.length+' 筆','業務核對 '+late[0].number+' 出貨安排。','warn');
+    const waiting=production?.orders.filter(r=>r.erpStatus==='生產中'&&!r.batches.length&&!r.shared).length;
+    if(waiting)note('生產中未見計時 '+waiting+' 筆','生管核對批次與產線。');
+    if(o?.checks.length||d.incoming?.length)note('品管待辦','訂單 '+fmt(o?.checks.length)+' 筆　·　入料 '+fmt(d.incoming?.length)+' 筆');
+    const ready=production?.orders.filter(r=>r.erpStatus==='待排程').length;
+    if(ready)note('待排程 '+ready+' 筆','生管安排生產順序。');
+    if(!rows.length)note(unhealthy()?'部分來源待更新':'目前沒有優先提醒','可點選分頁查看各區明細。');
+    const from=turn%Math.ceil(rows.length/3)*3;
+    $('general').innerHTML=`<div class="overview"><section><div class="edge"><h2>兩線生產進度</h2><small>本批完成 / 需求</small></div>${line('line1')}${line('line2')}</section>
+       <section><div class="edge"><h2>優先處理</h2><small>${rows.length>3?from/3+1+' / '+Math.ceil(rows.length/3):'下一步'}</small></div>${rows.slice(from,from+3).join('')}</section></div>
+       <div class="tiles">${tile('shipping',o?.ready,o?'全部待出貨 · 今日已出貨 '+fmt(o.shipped)+' 筆':'訂單待更新')}
+       ${tile('supply',s?.length,s?'追蹤中 · 逾期 '+urgent+' 筆':'採購待更新')}
+       ${tile('checks',o&&d.incoming?o.checks.length+d.incoming.length:null,'訂單 '+fmt(o?.checks.length)+' · 入料 '+fmt(d.incoming?.length))}
+       ${tile('office',d.outings?.expected.length,'人在外 · 公告 '+fmt(d.announcements?.length)+' 則')}</div>`;
+    $('general').hidden=false;
+  }
   function draw(){
-    if(!snapshot)return;
-    if(office)return drawOffice();
+    if(locked)return;
+    main.hidden=true;
+    for(const id of ['office','general'])$(id).hidden=true;
+    displayAlert();
+    if(breaking){$('gate').hidden=true;return;}
+    if(mode==='general'&&(production||officeData)){$('gate').hidden=true;general();return;}
+    snapshot=officeMode()?officeData:production;
+    if(!snapshot){
+      $('gate').hidden=false;
+      $('gate').querySelector('h1').textContent=busy?'正在讀取看板':'暫時無法讀取看板';
+      $('gate').querySelector('p').textContent=busy?'核對 ERP 資料中':'請檢查連線，系統會自動重試。';
+      $('retry').hidden=busy;return;
+    }
+    if(officeMode())return drawOffice();
     const {orders,day}=snapshot;
     const batches=orders.flatMap(o=>o.batches.map(b=>({...b,sku:o.sku||'',number:o.number,due:o.due})));
-    const priority=['review','running','paused','done'];
-    const byLine=line=>batches.filter(b=>b.line===line).sort((a,b)=>priority.indexOf(a.state)-priority.indexOf(b.state));
+    const sequence=['review','running','paused','done'];
+    const byLine=line=>batches.filter(b=>b.line===line).sort((a,b)=>sequence.indexOf(a.state)-sequence.indexOf(b.state));
     let visible;
     if(mode==='all'){
       $('metrics').innerHTML=stages.map(stage=>stat(stage,orders.filter(o=>o.erpStatus===stage).length)).join('');
@@ -165,7 +353,7 @@
       $('scope').textContent='未結訂單逾期 '+overdue+' 筆　·　依原單顯示累計 / 需求';
     }else{
       visible=byLine(mode);
-      $('metrics').innerHTML=priority.map((k,i)=>stat(['待核對','作業中','已停表','待送檢'][i],visible.filter(b=>b.state===k).length)).join('');
+      $('metrics').innerHTML=sequence.map((k,i)=>stat(['待核對','作業中','已停表','待送檢'][i],visible.filter(b=>b.state===k).length)).join('');
       $('lines').innerHTML=panel(mode,visible);
       $('caption').textContent=(mode==='line1'?'產線一':'產線二')+' · 批次進度';
       $('scope').textContent='按最近一次開工產線顯示　·　件數為整批累計';
@@ -177,67 +365,92 @@
       '<div class="noRows">'+(mode==='all'?'目前沒有待排程、生產中或到期的訂單':'目前沒有此產線的未交接批次')+'</div>';
     $('gate').hidden=true;document.querySelector('main').hidden=false;
   }
-  function blocked(title,message,login){
-    $('office').hidden=true;$('office').replaceChildren();
-    snapshot=null;document.querySelector('main').hidden=true;
-    for(const id of ['metrics','lines','rows','scope','caption','sync'])$(id).replaceChildren();
-    $('gate').hidden=false;$('gate').querySelector('h1').textContent=title;$('gate').querySelector('p').textContent=message;
-    $('login').hidden=!login;$('retry').hidden=login;$('notice').hidden=true;$('connection').textContent=login?'尚未連線':'更新失敗';
+  function blocked(message){
+    locked=true;production=officeData=snapshot=null;breaking=null;incidents=[];
+    if(options.open)options.close();
+    main.hidden=true;
+    for(const id of ['office','general','flag','interrupt','notice','memo']){$(id).hidden=true;$(id).replaceChildren();}
+    for(const id of ['metrics','lines','rows','scope','caption','sync','playback'])$(id).replaceChildren();
+    $('gate').hidden=false;$('gate').querySelector('h1').textContent=message;
+    $('gate').querySelector('p').textContent='請登入有此看板權限的 ERP 角色。';
+    $('login').hidden=false;$('retry').hidden=true;$('connection').textContent='尚未連線';
+    for(const id of ['pin','rotate','priority','settings'])$(id).disabled=true;
   }
   function update(){
-    const now=Date.now();$('clock').textContent=clock.format(now);
-    if(!snapshot)return;
-    const stale=failed||!navigator.onLine||now-last>60000;
-    $('notice').hidden=!stale;
-    $('notice').textContent='連線或更新異常，保留上次資料，正在自動重試。';
-    $('connection').textContent=stale?'資料待更新':'已連線';$('connection').className=stale?'warn':'good';
-    if(office&&!stale&&sections.some(k=>snapshot[k]===null)){
-      $('connection').textContent='部分資料待更新';$('connection').className='warn';
-    }
-    $('sync').textContent='台灣時間 '+snapshot.day+'　·　最後同步 '+clock.format(Date.parse(snapshot.readAt))+
-      (office?'　·　出貨依 ERP 實際出貨日統計，不含 C 端專區':'　·　非蝦皮未結訂單');
+    $('clock').textContent=clock.format(Date.now());
+    if(locked)return;
+    const missing=needed().filter(stale);
+    const issue=missing.length||partial();
+    const suspended=!!missing.length;
+    if(issue&&breaking){breaking=null;draw();}
+    if(issue)$('flag').hidden=true;
+    $('notice').hidden=!issue||(!production&&!officeData&&busy);
+    $('notice').textContent=missing.length?missing.map(k=>k==='live'?'生產':'辦公室').join('、')+'連線或更新異常，暫停切換。畫面若有資料為上次快照。':'部分資料待更新，暫停異常插播。';
+    $('connection').textContent=issue?(partial()&&!missing.length?'部分資料待更新':'資料待更新'):'已連線';
+    $('connection').className=issue?'warn':'good';
+    $('sync').textContent=needed().map(k=>{
+      const src=k==='live'?production:officeData;
+      return (k==='live'?'生產 ':'辦公室 ')+(src?src.day+' '+clock.format(Date.parse(src.readAt)):'待更新');
+    }).join('　')+'　·　台灣時間'+(officeMode()?'　·　出貨不含 C 端專區':'');
+    $('playback').textContent='螢幕 '+screen+'　·　'+(suspended?'待更新':breaking?'異常插播':rotate?left+' 秒後 → '+titles[queue[(queue.indexOf(mode)+1)%queue.length]]:'固定顯示');
+    if($('countdown'))$('countdown').textContent=remaining+' 秒後返回'+titles[mode];
   }
-  async function refresh(){
-    if(busy||document.hidden)return;
-    const [token,role]=session();
-    if(!token||!role)return blocked('請先登入 ERP','登入後從「看板」分頁選擇要顯示的看板。',true);
-    const key=JSON.stringify([token,role]);
-    if(account&&account!==key){location.reload();return;}
-    account=key;busy=true;
+  function valid(type,d){
+    if(!d?.day||!Number.isFinite(Date.parse(d.readAt)))return false;
+    if(type==='live')return Array.isArray(d.orders)&&d.orders.every(o=>stages.includes(o.erpStatus)&&Array.isArray(o.batches));
+    return sections.every(k=>k in d)&&sections.some(k=>d[k]!=null)&&
+      ['incoming','supply','announcements'].every(k=>d[k]===null||Array.isArray(d[k]))&&
+      (d.outings===null||Array.isArray(d.outings?.expected))&&
+      (d.orders===null||Array.isArray(d.orders?.checks)&&(d.orders.shipping===null||Array.isArray(d.orders.shipping)));
+  }
+  async function load(type){
     const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),18000);
     try{
-      const res=await fetch('https://green-wave-c22f.vic-e93.workers.dev/api/workstation/'+(office?'office':'live'),{
+      const res=await fetch('https://green-wave-c22f.vic-e93.workers.dev/api/workstation/'+type,{
         cache:'no-store',headers:{Authorization:'Bearer '+token,'X-ERP-Role':role},signal:abort.signal});
-      if(res.status===401||res.status===403)return blocked('無法查看此看板',res.status===401?'登入已失效，請回 ERP 重新登入。':'目前角色無權限，請返回 ERP。',true);
+      if(res.status===401||res.status===403)return blocked(res.status===401?'登入已失效':'無法查看此看板');
       if(!res.ok)throw Error();
-      const data=await res.json();
-      if(!Number.isFinite(Date.parse(data.readAt))||!data.day)throw Error();
-      if(office?sections.some(k=>!(k in data))||sections.every(k=>data[k]===null):
-        !Array.isArray(data.orders)||!data.orders.every(o=>stages.includes(o.erpStatus)&&Array.isArray(o.batches)))throw Error();
-      if(key!==JSON.stringify(session()))return location.reload();
-      snapshot=data;last=Date.now();failed=false;draw();
-    }catch{
-      failed=true;
-      if(!snapshot)blocked('暫時無法讀取看板','請檢查網路，系統也會自動重試。',false);
-    }finally{clearTimeout(timer);busy=false;update();}
+      const d=await res.json();
+      if(!valid(type,d))throw Error();
+      if(locked)return;
+      if(type==='live')production=d;else officeData=d;
+      sources[type]={last:Date.now()};
+    }catch{sources[type].error=true;}
+    finally{clearTimeout(timer);}
+  }
+  async function refresh(){
+    if(busy||document.hidden||locked)return;
+    if(!token||!available.length)return blocked('請先登入 ERP');
+    busy=true;
+    const batch=needed();
+    await Promise.all(batch.map(load));
+    busy=false;
+    if(locked)return;
+    const [t,r]=session();
+    if(t!==token||r!==role){blocked('登入已變更');location.reload();return;}
+    evaluateAlerts();draw();update();
+    if(needed().some(k=>!batch.includes(k)))refresh();
   }
   $('retry').onclick=refresh;
   window.addEventListener('storage',e=>{
-    if(['lt','lr',null].includes(e.key)){blocked('登入已變更','請重新登入。',true);location.reload();}
+    if(['lt','lr',null].includes(e.key)){blocked('登入已變更');location.reload();}
     else if(e.key==='erp-work-changed')refresh();
   });
   document.addEventListener('visibilitychange',refresh);
   window.addEventListener('online',refresh);window.addEventListener('offline',update);
   window.addEventListener('pageshow',e=>{if(e.persisted)location.reload();});
   setInterval(()=>{
-    if(document.hidden||!snapshot)return;
-    if(office){
-      if(!autopage)return;
-      $('office').querySelectorAll('[data-step]').forEach(b=>{const k=b.dataset.step;offsets[k]=(offsets[k]||0)+1;});
-    }else{turn++;if(autopage)page=(page+1)%pages;}
-    draw();
-  },12000);
-  setInterval(()=>{if(!office&&rotate&&snapshot&&!document.hidden)choose(modes[(modes.indexOf(mode)+1)%3]);},30000);
-  setInterval(refresh,30000);setInterval(update,1000);
-  menu();update();refresh();
+    if(!document.hidden&&!locked&&!options.open&&!needed().some(stale)){
+      if(wait>0)wait--;
+      if(!breaking&&autopage&&++dwell===12){dwell=0;advance();draw();}
+      if(breaking){if(--remaining<=0)endAlert();}
+      else if(rotate){
+        if(--left<=0)switchTo(queue[(queue.indexOf(mode)+1)%queue.length]);
+        else if(!wait&&!partial()&&incidents.some(i=>!seen.includes(i.id))&&priority){evaluateAlerts();if(breaking)draw();}
+      }
+    }
+    update();
+  },1000);
+  setInterval(refresh,30000);
+  menu();refresh();update();
 })();

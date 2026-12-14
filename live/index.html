@@ -4,19 +4,37 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="robots" content="noindex,nofollow">
-<title>LEMATEC LIVE｜生產看板</title>
+<title>LEMATEC LIVE｜智慧看板</title>
 <link rel="stylesheet" href="/live/style.css?build=V.LOCAL">
 <script src="/live/app.js?build=V.LOCAL" defer></script>
 </head>
 <body>
 <header>
   <div class="brand"><svg viewBox="0 0 46 36" aria-hidden="true"><path fill="#47e7c6" d="M12 2h11L11 34H0z"/><path fill="#45b6ff" d="M28 2h11L27 34H16z"/><path fill="#e6f4ff" d="M35 24h11l-4 10H31z"/></svg>LEMATEC <em>LIVE</em></div>
-  <nav aria-label="看板模式"><a href="/live/" data-view="all">全廠</a><a href="?view=line1" data-view="line1">產線一</a><a href="?view=line2" data-view="line2">產線二</a><a href="?view=office" data-view="office">辦公室</a></nav>
-  <div class="tools"><button id="rotate">輪播</button><button id="full">全螢幕</button><a href="/?board=1">返回 ERP</a></div>
+  <div class="tools">
+    <button id="pin">固定</button><button id="rotate">輪播</button><button id="priority">異常優先</button>
+    <button id="settings">播放設定</button><button id="full">全螢幕</button><a href="/?board=1">返回 ERP</a>
+  </div>
   <time id="clock"></time>
 </header>
+<div class="strip"><nav aria-label="看板模式"></nav><span id="playback"></span></div>
+<dialog id="options">
+  <div class="edge"><h2>播放設定</h2><button id="close">關閉</button></div>
+  <label class="edge">螢幕設定檔<select id="slot"></select></label>
+  <p>每個瀏覽器獨立記住設定。若一台電腦接多台電視，在各視窗選不同螢幕，並收藏各自的網址。</p>
+  <h3>選擇輪播畫面</h3><div id="choices"></div>
+  <label class="edge">每頁停留<select id="duration"><option>10</option><option>20</option><option>30</option><option>60</option></select>秒</label>
+  <label><input type="checkbox" id="urgent">異常優先，僅限選取範圍</label>
+  <p>待料、設備暫停、返工或品檢異常會插播 10 秒。同一事件只播一次。固定模式僅提醒。</p>
+  <div class="edge"><button id="fixedSave">固定目前頁</button><button id="apply">儲存並輪播</button></div>
+  <p id="hint" role="status"></p>
+</dialog>
+<div id="memo" role="status" hidden></div>
+<button id="flag" hidden></button>
+<section id="interrupt" role="alert" hidden></section>
 <div id="notice" hidden role="alert"></div>
-<section id="gate"><h1>正在讀取生產看板</h1><p>核對 ERP 訂單與現場報工中</p><button id="retry" hidden>重新連線</button><a id="login" hidden href="/?board=1">前往 ERP 登入</a></section>
+<section id="gate"><h1>正在讀取智慧看板</h1><p>核對 ERP 訂單與現場報工中</p><button id="retry" hidden>重新連線</button><a id="login" hidden href="/?board=1">前往 ERP 登入</a></section>
+<section id="general" hidden></section>
 <section id="office" hidden aria-label="辦公室綜合看板"></section>
 <main hidden>
   <div id="metrics"></div>
@@ -26,5 +44,5 @@
     <div id="rows"></div>
   </section>
 </main>
-<footer><b id="connection" role="status">連線中</b><span id="sync"></span><span class="version">看板 V.2　ERP V.LOCAL</span></footer>
+<footer><b id="connection" role="status">連線中</b><span id="sync"></span><span class="version">看板 V.3　ERP V.LOCAL</span></footer>
 </body></html>

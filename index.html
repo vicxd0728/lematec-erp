@@ -10431,8 +10431,9 @@ function renderOpsBoard(){
   const boardState=!complete?'部分資料待確認':totalAction===0?'運作穩定':totalAction<=20?'需留意':'需優先處理';
   return `<div class="ops-board">
     <div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:0 0 12px" data-live-board>
+      <a class="btn btn-blue" style="min-height:46px;display:inline-flex;align-items:center;gap:9px" href="/live/" target="_blank" rel="noopener">開啟智慧看板 V.3 ↗</a>
       ${ROLE==='qc'?'':`
-      <a class="btn btn-blue" style="min-height:46px;display:inline-flex;align-items:center;gap:9px" href="/live/" target="_blank" rel="noopener">開啟全螢幕看板 ↗</a>
+      <a class="btn btn-ghost" style="min-height:46px;display:inline-flex;align-items:center" href="/live/?view=all" target="_blank" rel="noopener">全廠生產 ↗</a>
       <a class="btn btn-ghost" style="min-height:46px;display:inline-flex;align-items:center" href="/live/?view=line1" target="_blank" rel="noopener">產線一 ↗</a>
       <a class="btn btn-ghost" style="min-height:46px;display:inline-flex;align-items:center" href="/live/?view=line2" target="_blank" rel="noopener">產線二 ↗</a>
       `}

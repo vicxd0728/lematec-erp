@@ -6,7 +6,7 @@ const testData=()=>{
  const day='2026-12-14',readAt=new Date().toISOString();
  const work=(number,sku,quantity,line,state,reason,due)=>({number,sku,planned:600,quantity,due,erpStatus:'生產中',
   batches:line?[{line,state,reason,crew:3,batch:1,startedAt:state==='running'?Date.now()-8400000:null,planned:600,quantity}]:[]});
- const orders=[work('QA-2601','QA-SKC-A-01AS',492,'line1','running',null,day),work('QA-2601','QA-LE-FC-A',336,'line2','paused','待料','2026-12-13'),
+ const orders=[work('QA-2601','QA-SKC-A-01AS',492,'line1','running',null,day),work('QA-2601','QA-LE-FC-A',336,'line2','paused','交班','2026-12-13'),
    work('QA-2603','QA-Z-OFIC-01C',null,null,null,null,'2026-12-15')];
  for(const [erpStatus,n] of [['待排程',5],['待領料',13],['待檢驗',2],['待出貨',7]])
    for(let i=0;i<n;i++)orders.push({erpStatus,number:'QA-'+(2700+i),sku:i===1?'<img src=x onerror=alert(1)>':'QA-DTCG-05D-2',planned:180,quantity:null,batches:[],due:'2026-12-17'});
@@ -20,7 +20,7 @@ const testData=()=>{
    const officeData=()=>({
      day:snapshot.day,readAt:new Date().toISOString(),
      orders:{shipped:2,ready:4,shipping:Array.from({length:6},(_,i)=>({number:'QA-TW-120'+i,due:i===0?'2026-12-13':i===1?snapshot.day:'2026-12-16',ready:i<4,sent:i>=4})),
-       checks:[{number:'QA-AS-251',status:'品檢異常'},{number:'QA-AS-252',status:'待檢驗'}]},
+       checks:[{number:'QA-AS-251',status:'待檢驗'},{number:'QA-AS-252',status:'待檢驗'}]},
      incoming:[{number:'QA-IN-109',received:'2026-12-14'},{number:'QA-IN-111',received:'2026-12-14'}],
      supply:partial?null:[{sku:'QA-SKC-07',status:'加工中',stage:true,late:true,due:'2026-12-13'},
        {sku:'QA-FLT-05D',status:'待送出',due:'2026-12-14'},{sku:'QA-Y-112',status:'加工中',due:'2026-12-17'},{sku:'QA-FC-35',status:'待入料'}],
@@ -51,7 +51,7 @@ const testData=()=>{
    await ctx.addInitScript(()=>{
      const original=window.setInterval.bind(window);
      window.qaIntervals=[];
-     window.setInterval=(fn,ms,...args)=>{if(ms===30000)window.qaIntervals.push(fn);if(ms===12000)window.flipTest=fn;return original(fn,ms,...args);};
+     window.setInterval=(fn,ms,...args)=>{if(ms===30000)window.qaIntervals.push(fn);if(ms===12000)window.flipTest=fn;if(ms===1000){window.tick=fn;return 0;}return original(fn,ms,...args);};
    });
    const erp=await ctx.newPage();erp.setDefaultTimeout(6000);
    await erp.goto('https://erp.invalid/');
@@ -62,15 +62,22 @@ const testData=()=>{
      document.querySelector('#mainContent').innerHTML=renderOpsBoard();
    });
    const links=erp.locator('[data-live-board] a');
-   assert.equal(await links.count(),4);
+   assert.equal(await links.count(),5);
    const [p]=await Promise.all([ctx.waitForEvent('page'),links.first().click()]);
    p.setDefaultTimeout(5000);p.on('pageerror',e=>errors.push(e.message));
+   const step=async n=>p.evaluate(n=>{for(let i=0;i<n;i++)window.tick()},n);
+   const poll=async()=>p.evaluate(()=>window.qaIntervals[0]());
+   const mode=()=>p.locator('[aria-current=page]').getAttribute('data-view');
+   await p.locator('.overview').waitFor();
+   await p.screenshot({path:path.join(out,width+'-general.png'),fullPage:true});
+   assert.equal(await mode(),'general');
+   await p.locator('nav [data-view=all]').click();
    await p.locator('.row').first().waitFor();
    assert.equal(await p.locator('article').count(),2);
-   assert.match(await p.locator('#lines').innerText(),/待料/);
+   assert.match(await p.locator('#lines').innerText(),/交班/);
    assert.equal(await p.locator('img').count(),0);
    const fits=async()=>{
-    const bad=await p.evaluate(()=>[...document.querySelectorAll('body,main,article,#queue,#metrics,.row,header')].filter(n=>n.scrollWidth>n.clientWidth+1||innerWidth>1100&&n.scrollHeight>n.clientHeight+1).map(n=>[n.tagName,n.id,n.scrollWidth,n.clientWidth,n.scrollHeight,n.clientHeight]));
+    const bad=await p.evaluate(()=>[...document.querySelectorAll('body,main,article,#queue,#metrics,.row,header,#general,#interrupt,.desk,.overview,.strip,.tiles')].filter(n=>n.scrollWidth>n.clientWidth+1||innerWidth>1100&&n.scrollHeight>n.clientHeight+1).map(n=>[n.tagName,n.id,n.scrollWidth,n.clientWidth,n.scrollHeight,n.clientHeight]));
     assert.deepEqual(bad,[]);
    };
    const shot=name=>p.screenshot({path:path.join(out,width+'-'+name+'.png'),fullPage:true});
@@ -80,13 +87,44 @@ const testData=()=>{
      await p.locator('#full').click();await p.getByText('全螢幕',{exact:true}).waitFor();
    }
    await p.locator('#next').click();assert.equal(await p.locator('img').count(),0);await fits();
-   await p.locator('[data-view=line1]').click();assert.equal(await p.locator('article').count(),1);
+   await p.locator('nav [data-view=line1]').click();assert.equal(await p.locator('article').count(),1);
    assert.doesNotMatch(await p.locator('main').innerText(),/QA-LE-FC-A/);await fits();await shot('line1');
-   await p.locator('[data-view=line2]').click();await fits();
-   await p.locator('#rotate').click();assert.match(p.url(),/rotate=1/);
-   await p.evaluate(()=>window.qaIntervals[0]());
-   assert.equal(await p.locator('[aria-current=page]').getAttribute('data-view'),'all');
-   await p.locator('[data-view=all]').click();
+   await p.locator('nav [data-view=line2]').click();await fits();
+   await p.locator('#settings').click();
+   for(const el of await p.locator('#choices input').all()){
+     const name=await el.getAttribute('value');await el.setChecked(['line1','line2','general','office'].includes(name));
+   }
+   await p.locator('#duration').selectOption('10');await p.locator('#apply').click();
+   await poll();assert.equal(await mode(),'general');
+   await step(10);assert.equal(await mode(),'line1');
+   await p.reload();await p.locator('.overview').waitFor();
+   await step(10);assert.equal(await mode(),'line1');
+   await step(10);assert.equal(await mode(),'line2');
+   await step(10);assert.equal(await mode(),'office');
+   assert.match(await p.locator('.bulletin').innerText(),/盤點/);
+   await step(40);assert.equal(await mode(),'office');
+   assert.match(await p.locator('.bulletin').innerText(),/下一則/);
+   await step(10);assert.equal(await mode(),'general');
+   const b=snapshot.orders[1].batches[0];b.reason='待料';b.pausedAt='2026-12-14T01:00:00Z';
+   await poll();await p.locator('#interrupt').waitFor();await fits();
+   await shot('alert');await step(10);assert.ok(await p.locator('#interrupt').isHidden());
+   await poll();await step(30);assert.ok(await p.locator('#interrupt').isHidden());
+   await p.reload();await p.locator('.overview').waitFor();
+   assert.ok(await p.locator('#interrupt').isHidden());
+   await p.locator('nav [data-view=line2]').click();await poll();
+   b.pausedAt='2026-12-14T02:00:00Z';await poll();await step(35);
+   assert.ok(await p.locator('#interrupt').isHidden());assert.equal(await mode(),'line2');
+   await p.locator('#settings').click();await p.locator('#slot').selectOption('2');await p.locator('#fixedSave').click();
+   await p.waitForURL('**/?screen=2');await p.locator('main').waitFor();assert.equal(await mode(),'line2');
+   await p.reload();await p.locator('main').waitFor();assert.equal(await mode(),'line2');
+   await p.locator('#priority').click();await p.locator('#rotate').click();await poll();
+   assert.ok(await p.locator('#interrupt').isHidden());
+   await p.locator('#priority').click();await p.locator('#interrupt').waitFor();
+   b.reason='交班';await poll();assert.ok(await p.locator('#interrupt').isHidden());
+   for(const v of ['general','shipping','checks','supply','office','all']){
+     await p.locator('nav [data-view='+v+']').click();await poll();await fits();
+     assert.equal(await mode(),v);
+   }
    offline=true;await p.evaluate(()=>dispatchEvent(new Event('online')));await p.locator('#notice').waitFor();await fits();
    offline=false;snapshot.orders.forEach(o=>{o.batches=[];o.quantity=null;});
    await p.evaluate(()=>dispatchEvent(new Event('online')));await p.locator('.empty').first().waitFor();
@@ -101,15 +139,15 @@ const testData=()=>{
    };
    await office.screenshot({path:path.join(out,width+'-office.png'),fullPage:true});
    await checkOffice();
-   await office.locator('#rotate').click();await office.evaluate(()=>window.flipTest());
+   await office.locator('#pauseOffice').click();await office.evaluate(()=>Array.from({length:12},()=>window.tick()));
    assert.match(await office.locator('.bulletin').innerText(),/盤點/);
    await office.locator('[data-step=announcements]').click();
    assert.match(await office.locator('.bulletin').innerText(),/下一則/);
    assert.equal(await office.locator('img').count(),0);await checkOffice();
-   await office.locator('#rotate').click();await office.evaluate(()=>window.flipTest());
+   await office.locator('#pauseOffice').click();await office.evaluate(()=>Array.from({length:12},()=>window.tick()));
    assert.match(await office.locator('.bulletin').innerText(),/盤點/);
    partial=true;await office.evaluate(()=>dispatchEvent(new Event('online')));
-   await office.getByText('部分資料待更新').waitFor();assert.ok(await office.locator('.checks .brief').count());
+   await office.getByText('部分資料待更新',{exact:true}).waitFor();assert.ok(await office.locator('.checks .brief').count());
    offline=true;await office.evaluate(()=>dispatchEvent(new Event('online')));
    await office.locator('#notice').waitFor();await checkOffice();
    partial=offline=false;await office.evaluate(()=>dispatchEvent(new Event('online')));
@@ -118,7 +156,7 @@ const testData=()=>{
    await office.locator('#login').waitFor();assert.equal(await office.locator('.desk').count(),0);
    assert.doesNotMatch(await p.locator('body').innerText(),/QA-2601/);
    assert.deepEqual(errors,[]);assert.deepEqual(writes,[]);
-   console.log(width,'PASS links, switching, overflow, network loss, recovery, logout, no writes',count);
+   console.log(width,'PASS profiles, interruption, dedup, fixed, links, switching, overflow, network loss, recovery, logout, no writes',count);
    await ctx.close();
  }}finally{await browser.close();}
 })();
