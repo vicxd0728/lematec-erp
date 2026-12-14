@@ -1,0 +1,119 @@
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const {DatabaseSync}=require('node:sqlite');
+const {randomUUID:id}=require('node:crypto');
+
+async function fixture(){
+  const {default:worker,ProductionScheduleGuard}=await import('../cloudflare-worker-green-wave-c22f-FULL-UPDATED.js');
+  const parent={id:id(),sku:'QA-FLT',name:'測試濾芯組',unit:'組'},child={id:id(),sku:'QA-07',name:'測試子件',unit:'KG'};
+  const header={id:id()},line={id:id(),component_material_id:child.id,quantity:0.0085};
+  const order=id(),productId=id(),org=id(),stores=new Map();
+  const source={id:order,number:'SFG-QA-001',kind:'assembly',productId,planned:100,erpStatus:'待排程',sku:parent.sku,writable:false};
+  const doc={author:'測試整理人',prepared:'核對樣品與圖面',checks:'確認外觀',steps:[{action:'確認組件',point:'核對標示方向'}]};
+  const state={lines:[line],headers:[header],materials:[parent],refs:[{id:productId}],invalid:[]};
+  const env={SUPABASE_ORGANIZATION_ID:org,SUPABASE_WAREHOUSE_ID:id(),SUPABASE_URL:'https://db.invalid',SUPABASE_SERVICE_ROLE_KEY:'test',
+    PRODUCTION_SCHEDULE_GUARD:{idFromName:n=>n,get(n){
+      if(!stores.has(n)){
+        const db=new DatabaseSync(':memory:');
+        const storage={sql:{exec:(q,...args)=>db.prepare(q).all(...args)},transactionSync(fn){
+          db.exec('BEGIN');try{const result=fn();db.exec('COMMIT');return result;}catch(e){db.exec('ROLLBACK');throw e;}
+        }};
+        const guard=new ProductionScheduleGuard({storage},env);
+        stores.set(n,{db,fetch:(url,init)=>guard.fetch(new Request(url,init))});
+      }
+      return stores.get(n);
+    }}};
+  const original=global.fetch;
+  global.fetch=async(url,opts={})=>{
+    const u=new URL(url),q=u.searchParams;
+    if(!opts.method||opts.method==='GET'){
+      if(u.pathname.startsWith('/v1/databases/'))return Response.json({object:'database',id:u.pathname.split('/').pop()});
+      if(u.pathname==='/v1/pages/'+order)return Response.json({object:'page',id:order,parent:{database_id:'50b7ce68-437e-431f-9a4f-a0d0d65a7b25'},
+        properties:{'訂單號':{title:[{plain_text:source.number}]},'狀態':{select:{name:source.erpStatus}},'成品':{relation:state.refs},'訂購數量':{number:100}}});
+      if(q.get('organization_id')==='eq.'+org){
+        if(u.pathname==='/rest/v1/inventory_balances')return Response.json([]);
+        if(u.pathname==='/rest/v1/pick_lists')return Response.json([]);
+        if(u.pathname==='/rest/v1/materials'&&q.get('select')==='id,sku,notion_page_id')return Response.json([{...parent,notion_page_id:productId}]);
+        if(u.pathname==='/rest/v1/materials'){
+          if(q.get('id')==='in.('+child.id+')')return Response.json([child]);
+          if(q.get('id')==='eq.'+parent.id||q.get('notion_page_id')==='eq.'+productId)return Response.json(state.materials);
+        }
+        if(u.pathname==='/rest/v1/bom_headers'&&q.get('parent_material_id')==='eq.'+parent.id)return Response.json(state.headers);
+        if(u.pathname==='/rest/v1/bom_items'&&q.get('bom_header_id')==='eq.'+header.id)return Response.json(state.lines);
+      }
+    }
+    state.invalid.push(u.pathname);throw Error('Unexpected access '+u.pathname);
+  };
+  const path='/api/instructions?material='+parent.id,floor='/api/workstation/instructions?view=floor&id='+order;
+  const send=(req)=>worker.fetch(req,env);
+  async function call(url=path,role='vic',payload,status=200){
+    const headers=role?{'X-ERP-Role':role,Authorization:'Bearer fixture','Content-Type':'application/json'}:{};
+    const res=await send(new Request('https://erp.invalid'+url,{headers,...(payload?{method:'POST',body:JSON.stringify(payload)}:{})}));
+    const body=await res.json();assert.equal(res.status,status,JSON.stringify(body).slice(0,300));return body;
+  }
+  const command=async(kind,extra={})=>{
+    const d=await call();
+    return {kind,op:id(),expected:d.version,fingerprint:d.product.fingerprint,...(kind==='draft'?{doc}:{confirmed:true,reviewer:'覆核'}),...extra};
+  };
+  return {call,send,path,floor,parent,child,source,state,line,doc,command,db:()=>stores.get('erp-workstation:v1:'+org).db,
+    close(){global.fetch=original;for(const s of stores.values())s.db.close();assert.deepEqual(state.invalid,[]);}};
+}
+module.exports=fixture;
+if(require.main===module){
+  test('real Worker and SQLite: read only exact material, draft invisible, lost reply and concurrent edits, BOM changes and withdrawal',async t=>{
+    const f=await fixture();t.after(f.close);
+    const {call,path,floor,command}=f;
+    await call(path,'',null,401);
+    await call(floor,'',null,401);
+    const draft=await command('draft');
+    await call(path,'production',draft,403);
+    await call(path,'warehouse',draft,403);
+    await call(path,'vic',{...draft,doc:{...f.doc,sample:true}},400);
+    const pair=await Promise.all([call(path,'vic',draft),call(path,'vic',draft)]);
+    assert.deepEqual(pair.map(x=>x.duplicate).sort(),[false,true]);
+    await call(path,'vic',{...draft,op:id()},409);
+    await call(path,'vic',{...draft,doc:{...f.doc,author:'other'}},409);
+    assert.equal((await call(floor,'production')).current,null);
+    assert.equal((await call(floor,'vic')).editable,false);
+    const approve=await command('publish');
+    await call(path,'manager',{...approve,confirmed:false},409);
+    await call(path,'manager',approve);
+    await call(path,'vic',await command('draft'));
+    f.parent.sku='QA-FLT-NEW';
+    const d=await call(floor,'production');
+    assert.equal(d.product.sku,'QA-FLT-NEW');assert.equal(d.product.parts[0].qty,0.0085);
+    assert.equal(d.current.n,2);assert.equal(d.history,undefined);
+    assert.equal((await call(path+'&v=1','qc')).current.n,2);
+    f.line.quantity=0.01;
+    assert.equal((await call(floor,'production')).current,null);
+    await call(path,'vic',await command('publish'),409);
+    await call(path,'vic',await command('withdraw'));
+    assert.equal((await call(path+'&v=2')).current.n,2);
+    assert.equal((await call(floor,'production')).current,null);
+  });
+  test('ambiguous product or BOM, missing children and linked order fail closed',async t=>{
+    const f=await fixture();t.after(f.close);
+    const {call,floor,state,command}=f;
+    state.headers=[];
+    await call(f.path,'manager',await command('draft'));
+    await call(f.path,'manager',await command('publish'),409);
+    state.headers=[{id:id()},{id:id()}];await call(floor,'production',null,409);
+    state.headers=[];state.materials.push(f.parent);await call(floor,'production',null,409);
+    state.materials.pop();state.refs.push({id:id()});await call(floor,'production',null,409);
+    state.refs.pop();f.db().prepare('INSERT INTO floor_order_links VALUES (?,?,?)').run(f.source.id,id(),'{}');
+    await call(floor,'production',null,409);
+  });
+  test('started order never silently switches versions',async t=>{
+    const f=await fixture();t.after(f.close);
+    const {call,path,floor,command,source}=f;
+    await call(path,'vic',await command('draft'));await call(path,'vic',await command('publish'));
+    await call(floor,'production');
+    const batch=id();
+    f.db().prepare('INSERT INTO floor_batches VALUES (?,?,?,?)').run(batch,source.id,JSON.stringify({productId:source.productId}),Date.now());
+    f.db().prepare('INSERT INTO floor_events VALUES (?,?,?)').run(batch,1,JSON.stringify({type:'start',receivedAt:new Date().toISOString()}));
+    assert.equal((await call(floor,'production')).current.n,2);
+    await new Promise(r=>setTimeout(r,10));
+    await call(path,'vic',await command('draft'));await call(path,'vic',await command('publish'));
+    const held=await call(floor,'production');assert.equal(held.current,null);assert.match(held.reason,/開工/);
+  });
+}

@@ -878,10 +878,17 @@
 
   function renderOrder(main){
     const {source,batches}=detail;
+    const instructions=()=>{
+      if(!detail.linkedAssembly&&!source.linkedAssembly?.length&&source.kind!=='other'&&['待領料','待排程','生產中','待檢驗','待出貨'].includes(source.erpStatus)){
+        window.erpInstructions?.attach(main,source,()=>api('instructions?id='+encodeURIComponent(source.id)),
+          ()=>sameSession()&&selected===source.id&&detail?.source?.productId===source.productId);
+      }
+    };
     if(source.kind&&source.kind!=='assembly'&&!source.customerProduction){
       main.append(element('h3',source.number+' · '+(source.sku||'料件待核對')),
         element('p',orderKinds[source.kind]+' · ERP '+source.erpStatus),
         element('p','訂購 '+(source.planned??'—')+' 件 · 交期 '+(source.due||'未填')));
+      instructions();
       if(floor){
         renderProductionDays(main,source,detail.linkedQuantity??batches.reduce((total,batch)=>total+batch.quantity,0));
         renderOrderWork(main,source);
@@ -919,6 +926,7 @@
       main.append(identity);
     }
     if(source.block)main.append(element('p',source.block,'info-warn'));
+    instructions();
     if(detail.staffing)renderStaffing(main,source,batches);
     renderProductionDays(main,source,finished);
     if(floor&&source.kind!=='assembly'&&(source.linkedAssembly?.length||detail.linkedAssembly)){
@@ -1448,5 +1456,5 @@
 
   window.erpWorkstation={allowed,initial,refreshEmbedded,editing,renderQc,openEmbedded(id,history=false,reportFocus=null,staffing=false){
     if(!floor&&allowed())embeddedOrderRequest={id,history,reportFocus,staffing};
-  },reset(){loadSequence++;owner=role=board=detail=selected=activeBatch=pending=embeddedOrderRequest=embeddedReportFocus=null;busy=false;}};
+  },reset(){window.erpInstructions?.reset();loadSequence++;owner=role=board=detail=selected=activeBatch=pending=embeddedOrderRequest=embeddedReportFocus=null;busy=false;}};
 })();

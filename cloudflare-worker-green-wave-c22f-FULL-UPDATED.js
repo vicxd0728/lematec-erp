@@ -3,6 +3,7 @@ import {outingWriters, outingReaders, outingEmployeeNames, outingDayBounds, outi
 import {createManagerPilot,managerPilotStaffRoles} from './erp-manager-pilot.mjs';
 import {buildOrderReadiness, fillMissingOrderSkus} from './erp-order-readiness.mjs';
 import {OrderGate} from './erp-order-gate.mjs';
+import {instructionRequest,instructionStorage} from './erp-instructions.mjs';
 
 export default {
   async scheduled(_controller,env){
@@ -22,6 +23,14 @@ export default {
 
     const roleDenied = await enforceErpRouteRole(request, env, cors, url.pathname, request.method);
     if (roleDenied) return roleDenied;
+    if(url.pathname==='/api/instructions'){
+      if(!(await erpClientAuthorized(request)))return unauthorizedErpClient(cors);
+      const role=cleanText(request.headers.get('X-ERP-Role')).toLowerCase();
+      try{
+        const {organization}=await getSupabaseInventoryContext(env);
+        return instructionRequest({request,env,cors,org:organization.id,role,all:path=>supabaseAll(env,path)});
+      }catch{return Response.json({error:'指導書主檔暫時無法讀取。'},{status:503,headers:cors});}
+    }
     if (url.pathname === '/api/staff-outings' || url.pathname === '/api/staff-outings/roster') {
       return erpStaffOutings(request, env, cors, url);
     }
@@ -595,6 +604,7 @@ export class ProductionScheduleGuard {
     const url=new URL(request.url);
     if(url.pathname==='/order-operation')return this.orderOperation(request);
     if(url.pathname==='/workstation')return workstationStorage(request,this.storage);
+    if(url.pathname==='/instructions')return instructionStorage(request,this.storage);
     if(url.pathname==='/staff-outings')return staffOutingsStorage(request,this.storage);
     if(url.pathname==='/manager'){
       this.managerWorkspace??=createManagerPilot({sql:this.storage.sql,
@@ -1225,7 +1235,8 @@ async function erpWorkstation(request,env,cors,url,orderGuarded=false) {
   const floorView=!!operatorCode||actorRole==='production'||url.searchParams.get('view')==='floor';
   const erpPlanning=!operatorCode&&url.searchParams.get('view')!=='floor'&&url.searchParams.get('planning')==='1';
   const list=request.method==='GET'&&url.pathname==='/api/workstation/orders';
-  const read=request.method==='GET'&&url.pathname==='/api/workstation/order';
+  const instructions=request.method==='GET'&&url.pathname==='/api/workstation/instructions';
+  const read=request.method==='GET'&&(url.pathname==='/api/workstation/order'||instructions);
   const write=request.method==='POST'&&url.pathname==='/api/workstation/events';
   const access=request.method==='GET'&&url.pathname==='/api/workstation/access';
   const accessList=request.method==='GET'&&url.pathname==='/api/workstation/access-codes';
@@ -1353,6 +1364,13 @@ async function erpWorkstation(request,env,cors,url,orderGuarded=false) {
     }
     const order=workstationCandidate(page);
     if(!order||order.id!==id)return reply({error:'找不到相符的 ERP 訂單。'},404);
+    if(instructions){
+      if(!workstationOpenStatuses.includes(order.erpStatus)||order.kind==='other'||!order.productId)
+        return reply({error:'原單狀態或產品關聯待核對，請回 ERP 確認。'},409);
+      const {data,status}=await store({kind:'instruction-origin',source:order,includeOrderWork:true});
+      if(status!==200)return reply(data,status);
+      return instructionRequest({request,env,cors,org:organization.id,role:actorRole,order,asOf:data.asOf,all:path=>supabaseAll(env,path)});
+    }
     if(staffing){
       if(order.kind==='other')return reply({error:'此訂單類型尚無生產工期試算。'},409);
       const {data,status}=await store({kind:'staffing',source:order,command});
@@ -5055,6 +5073,7 @@ async function aiNoteProxyMutationAllowed(method, endpoint, body, scope, token) 
 }
 
 const ERP_ROUTE_ROLES = {
+  '/api/instructions': ['vic','manager'],
   '/api/inventory/sync': ['vic', 'manager', 'sales', 'warehouse', 'purchase'],
   '/api/inventory/adjust': ['vic', 'manager', 'sales', 'warehouse', 'purchase'],
   '/api/inventory/adjust-batch': ['vic', 'manager', 'sales', 'warehouse', 'purchase'],

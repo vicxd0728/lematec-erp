@@ -2275,6 +2275,7 @@ html[data-theme="warm"] #themePanel{
 
 <script src="./erp-action-receipts.js"></script>
 <script src="./erp-purchase-ledger.js"></script>
+<script src="./erp-instructions.js"></script>
 <script src="./erp-workstation.js"></script>
 <style>
 .pl-chart-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.pl-chart{min-width:0}.pl-chart ol{list-style:none;padding:0;margin:0}.pl-chart li{margin:14px 0}.pl-chart li>div:first-child{display:flex;justify-content:space-between;gap:12px;overflow-wrap:anywhere}.pl-chart li b{flex-shrink:0}.pl-bar-track{height:10px;background:var(--bg3);border-radius:6px;overflow:hidden;margin-top:6px}.pl-bar-track span{display:block;height:100%;background:var(--accent,var(--cyan));border-radius:6px}.pl-source-tools{padding:10px 0}.pl-source-tools summary{cursor:pointer;min-height:44px;line-height:44px}.pl-pending-list .btn{min-height:44px}@media(max-width:700px){.pl-chart-grid{grid-template-columns:1fr}}
@@ -20867,6 +20868,7 @@ function renderInventoryRecordContent(mat){
   return `<div data-contract="INVENTORY_RECORD_DETAILS_V1" style="overflow-wrap:anywhere"><h3>料件明細 · ${escapeHtml(mat.code||mat.name||'未編號')}</h3>
     <p class="work-caption">來源：${escapeHtml(getInventoryReadSet().label||'已載入主資料')}。以下為已載入快照；近期異動與相關訂單可能不是完整歷史。</p>
     ${recordDetailFields([['名稱',mat.name],['類型',mat.type],['目前庫存',value(mat.stock)],['安全庫存',value(mat.safe)],['單位',mat.unit],['備註',mat.note]])}
+    ${mat.supabaseId&&typeof ROLE!=='undefined'&&['vic','manager','warehouse','purchase','qc'].includes(ROLE)?`<button type="button" class="btn btn-sm" data-wi-product="${escapeHtml(mat.supabaseId)}" onclick="window.erpInstructions.inventory(this.dataset.wiProduct)">工作指導書與完整 BOM</button>`:''}
     <h4>BOM 關聯 · 作為母件 ${parents.length} 筆／作為子件 ${children.length} 筆</h4>
     <div class="record-detail-fields"><section><b>使用哪些子件（前 10 筆）</b><ul>${bomRows(parents,true)||'<li>本次未查到關聯</li>'}</ul></section><section><b>哪些母件使用它（前 10 筆）</b><ul>${bomRows(children,false)||'<li>本次未查到關聯</li>'}</ul></section></div>
     <h4>相關訂單 · 已載入 ${related.length} 筆，列前 5 筆</h4>

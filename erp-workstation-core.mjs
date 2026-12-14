@@ -881,6 +881,21 @@ function atomicWorkstation(sql,payload,now) {
   sql.exec('CREATE TABLE IF NOT EXISTS floor_order_work (order_id TEXT PRIMARY KEY, body TEXT NOT NULL)');
   sql.exec('CREATE TABLE IF NOT EXISTS floor_order_work_events (request_id TEXT PRIMARY KEY,order_id TEXT NOT NULL,actor TEXT NOT NULL,body TEXT NOT NULL,at INTEGER NOT NULL)');
   const {kind,actorRole,source,command}=payload;
+  if(kind==='instruction-origin'){
+    if(!workstationId.test(source?.id)||!workstationId.test(source.productId))reject(409,'原單缺少有效產品。');
+    if(planningLink(sql,source.id))reject(409,'這張單已關聯組立單，請由原組立單查看作業指導書。');
+    let asOf=null;
+    for(const row of sql.exec('SELECT id,job FROM floor_batches WHERE order_id=?',source.id)){
+      if(JSON.parse(row.job).productId!==source.productId)reject(409,'原單產品與既有批次不一致，請核對後再查閱。');
+      const start=readEvents(sql,row.id).find(event=>event.type==='start');
+      if(start){
+        const at=Date.parse(start.receivedAt);
+        if(!Number.isFinite(at))reject(409,'開工版本無法核對，請聯繫組長。');
+        asOf=asOf===null?at:Math.min(asOf,at);
+      }
+    }
+    return {asOf};
+  }
   if(kind==='staffing'){
     if(!staffingActions.includes(command?.type)||!workstationId.test(source?.id||''))reject(400,'缺少有效的原訂單或試算操作。');
     planningTables(sql);

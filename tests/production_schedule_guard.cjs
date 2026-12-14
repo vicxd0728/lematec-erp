@@ -12,6 +12,7 @@ const source = readFileSync(path.join(__dirname, '../cloudflare-worker-green-wav
   .replace(/^import \{[^\n]+\} from '\.\/erp-manager-pilot\.mjs';\r?\n/m, '')
   .replace(/^import \{[^\n]+\} from '\.\/erp-order-readiness\.mjs';\r?\n/m, '')
   .replace(/^import \{OrderGate\} from '\.\/erp-order-gate\.mjs';\r?\n/m, '')
+  .replace(/^import \{[^\n]+\} from '\.\/erp-instructions\.mjs';\r?\n/m, '')
   .replace(/^export class ProductionScheduleGuard/m, 'class ProductionScheduleGuard');
 
 const id = '55555555-5555-4555-8555-555555555555';

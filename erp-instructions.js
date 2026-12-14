@@ -1,0 +1,275 @@
+// Shared inventory editor and read-only, original-order viewer.
+(()=>{
+  'use strict';
+  const esc=value=>String(value??'').replace(/[&<>"']/g,s=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[s]));
+  const labels={draft:'草稿',publish:'核准版',withdraw:'已撤下'};
+  const date=ms=>new Date(ms).toLocaleString('zh-TW',{hour12:false,timeZone:'Asia/Taipei'});
+  const css=`
+    *{box-sizing:border-box} :host{display:block;color-scheme:light;font:16px/1.55 system-ui,sans-serif}
+    dialog{color:#122f3b;background:#f4f7f8;padding:0;border:0;border-radius:16px;width:min(820px,96vw);max-width:96vw;max-height:92dvh;overflow:auto;overscroll-behavior:contain;box-shadow:0 16px 80px #001d3266}
+    dialog::backdrop{background:#00151fb8}
+    header,.row,.strip{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+    header{position:sticky;top:0;z-index:1;background:#103746;color:white;padding:10px 16px}
+    header b,.grow{flex:1;min-width:115px}
+    main{padding:16px} h2,h3,p{margin:0 0 8px}h2{font-size:21px}h3{font-size:17px}
+    section,details,.strip{margin:12px 0;padding:14px;border:1px solid #cedee2;border-radius:12px;background:white;color:#183641}
+    .strip{padding:10px 14px;border-left:5px solid #078577;line-height:1.4}
+    summary{cursor:pointer;font-weight:bold;padding:5px 0}
+    .hint,small{font-size:14px;color:#425e69} .flag,.warn{padding:10px 12px;border-radius:9px;background:#dcf4ec;color:#135543;margin-bottom:10px;font-weight:600}
+    .warn{background:#fff0d9;color:#773300}
+    .step{border-left:4px solid #008777}.step b{color:#006558}
+    .line{border-top:1px solid #e0ebee;display:flex;justify-content:space-between;gap:10px;padding:8px 0}
+    .line>strong{flex-shrink:0} span,b,p,main,section{overflow-wrap:anywhere}p{white-space:pre-wrap}
+    button,input,textarea,select{font:inherit;max-width:100%;min-height:44px;border:1px solid #94adb5;border-radius:9px;padding:8px 12px;background:white;color:#153847}
+    input,textarea{width:100%}input[type=checkbox]{width:20px;min-height:20px;vertical-align:middle}
+    textarea{display:block;resize:vertical}label{display:block;margin:10px 0;font-weight:600}label textarea,label input{font-weight:400}
+    button,select{cursor:pointer;font-weight:600}button:hover{border-color:#005549} .primary{background:#006e60;border-color:#006e60;color:white}.danger{color:#a92420}
+    a{color:#005f81}img{display:block;max-width:100%;max-height:55vh;margin:10px auto;border-radius:8px}
+    .bar{position:sticky;bottom:0;background:#f4f7f8;padding:10px 0}button:disabled{opacity:.6}
+    @media(max-width:550px){main{padding:12px}section{padding:12px}header{padding:8px 12px}dialog{max-height:96dvh}.row button{flex:auto}}
+  `;
+  function shadow(host){
+    const el=document.createElement('div');
+    host.append(el);
+    const root=el.attachShadow({mode:'open'});
+    root.innerHTML='<style>'+css+'</style>';
+    return root;
+  }
+  function btn(id,title,cls=''){return `<button type="button" class="${cls}" data-action="${id}">${title}</button>`;}
+  const bom=(p,title='目前 BOM',open=false)=>`<details ${open?'open':''}><summary>${title} · ${p.parts.length} 項（每 1 ${esc(p.unit||'件')}用量）</summary>${
+    p.parts.map(i=>`<div class="line"><span><b>${esc(i.sku)}</b> ${i.name!==i.sku?esc(i.name):''}</span><strong>× ${i.qty} ${esc(i.unit)}</strong></div>`).join('')||'<p>尚無子件，請先核對產品 BOM。</p>'}</details>`;
+  const fields={author:'整理人',prepared:'前置作業',tools:'工具與治具',checks:'品檢條件',pack:'包裝與交接',exception:'異常處理'};
+  const info=(name,value)=>value?'<h3>'+name+'</h3><p>'+esc(value)+'</p>':'';
+  function guide(c){
+    const d=c.doc;
+    return `<section>${info('開工前確認',d.prepared)}${info(fields.tools,d.tools)}</section>
+      ${d.steps.map((s,i)=>`<section class="step"><b>步驟 ${i+1} ／ ${d.steps.length}</b><h2>${esc(s.action)}</h2>
+      ${s.photo?`<img alt="步驟 ${i+1} 示意" src="${esc(s.photo)}">`:''}
+      ${info('操作重點',s.point)}${info('原因與常見錯誤',s.why)}
+      ${s.link?`<a href="${esc(s.link)}" target="_blank" rel="noopener noreferrer">查看教學影片或附件 ↗</a>`:''}</section>`).join('')}
+      <section>${['checks','pack','exception'].map(k=>info(fields[k],d[k])).join('')}</section>
+      <p class="hint">整理人 ${esc(d.author||'未填')}　${c.reviewer?'覆核人 '+esc(c.reviewer):''}　${date(c.at)}</p>`;
+  }
+  let live;
+  function reset(){live?.cleanup?.();live?.host.remove();live=null;}
+  function panel(valid,title){
+    reset();
+    const root=live=shadow(document.body);
+    root.host.dataset.wiPanel='';
+    const dialog=document.createElement('dialog');
+    root.append(dialog);
+    dialog.setAttribute('aria-label','工作指導書');
+    dialog.innerHTML='<header><b>'+esc(title)+'</b>'+btn('close','關閉')+'</header><main>正在核對料號與 BOM…</main>';
+    const main=dialog.querySelector('main');
+    const ok=()=>live===root&&valid();
+    let dirty=false,busy=false;
+    const close=()=>{if(!busy&&(!dirty||confirm('尚未儲存，確定捨棄修改？')))reset();};
+    dialog.oncancel=e=>{e.preventDefault();close();};
+    dialog.querySelector('button').onclick=close;
+    dialog.showModal();
+    const render=html=>{if(!ok())return;main.innerHTML=html;dialog.scrollTop=0;};
+    const error=msg=>{
+      if(!ok())return;
+      main.querySelector('[role=alert]')?.remove();
+      const note=document.createElement('p');note.className='warn';note.role='alert';note.textContent=msg;
+      main.prepend(note);dialog.scrollTop=0;
+    };
+    return {root,main,render,error,ok,dirty:v=>dirty=v,busy:v=>{busy=v;main.inert=v;dialog.setAttribute('aria-busy',String(v));}};
+  }
+  const status=d=>d.current?'核准版 V.'+d.current.n:(d.reason||'尚無核准版，請向組長確認。');
+  const productTitle=p=>'<h2>'+esc(p.sku)+'</h2>'+(p.name!==p.sku?'<p>'+esc(p.name)+'</p>':'');
+  function attach(host,source,load,valid){
+    const root=shadow(host);
+    root.host.dataset.wiOrder=source.id;
+    const strip=document.createElement('div');strip.className='strip';root.append(strip);
+    const check=async()=>{
+      if(!valid())throw Error('工單已切換，請重新開啟。');
+      const r=await load();
+      if(!r.ok)throw Error(r.data?.error||'請重新整理工單。');
+      const d=r.data;
+      if(!valid()||d.orderId!==source.id||d.orderProductId!==source.productId||d.editable!==false||!d.product)
+        throw Error('原單產品有異動，請重新讀取工單。');
+      return d;
+    };
+    const label=(msg,action)=>{strip.innerHTML='<div class="grow"><b>工作指導書</b><br><small>'+esc(msg)+'</small></div>'+btn(action,action==='open'?'查看內容':'重新讀取','primary');};
+    async function refresh(){
+      if(!source.productId){strip.textContent='工作指導書 · 原單缺少唯一產品關聯，請通知生管核對。';return;}
+      strip.textContent='正在核對工作指導書…';
+      try{
+        const d=await check();
+        label(d.product.sku+' · BOM '+d.product.parts.length+' 項 · '+status(d),'open');
+      }catch(e){label(e.name==='Error'?e.message:'暫時無法讀取，請檢查連線。','reload');}
+    }
+    strip.onclick=async e=>{
+      if(!e.target.dataset.action)return;
+      if(e.target.dataset.action==='reload')return refresh();
+      const ui=panel(valid,source.number+' · 工作指導書');
+      try{
+        const d=await check();
+        ui.render(productTitle(d.product)+'<div class="'+(d.current?'flag':'warn')+'">'+esc(status(d))+'</div>'+
+          bom(d.product,'工單產品 BOM',!d.current)+(d.current?guide(d.current):''));
+        if(!ui.ok())return;
+        let checking=false;
+        const verify=async()=>{
+          if(live!==ui.root||checking||document.hidden)return;
+          if(!valid())return reset();
+          checking=true;
+          try{
+            const next=await check();
+            if(next.product.fingerprint===d.product.fingerprint&&next.current?.n===d.current?.n&&next.product.sku===d.product.sku)return;
+          }catch{/* An unverified open copy must not keep presenting steps. */}
+          finally{checking=false;}
+          if(ui.ok()){
+            ui.render('<p class="warn">內容已變更或連線中斷，請關閉後重新查閱指導書。</p>');
+            ui.root.cleanup();
+          }
+        };
+        const timer=setInterval(verify,60000);
+        document.addEventListener('visibilitychange',verify);
+        ui.root.cleanup=()=>{clearInterval(timer);document.removeEventListener('visibilitychange',verify);};
+      }catch{ui.render('<p class="warn">無法核對最新版本，請重新開啟工單。若仍無法確認，請洽組長。</p>');}
+    };
+    refresh();
+  }
+  async function compress(file){
+    if(!/^image\/(jpeg|png|webp)$/.test(file.type)||file.size>15000000)throw Error('請選擇 15 MB 以內的 JPG、PNG 或 WebP 照片。');
+    const image=await createImageBitmap(file);
+    const canvas=document.createElement('canvas'),scale=Math.min(1,960/Math.max(image.width,image.height));
+    canvas.width=Math.max(1,Math.round(image.width*scale));canvas.height=Math.max(1,Math.round(image.height*scale));
+    canvas.getContext('2d').drawImage(image,0,0,canvas.width,canvas.height);image.close();
+    return canvas.toDataURL('image/jpeg',0.75);
+  }
+  function inventory(id){
+    const owner=TOKEN,role=ROLE;
+    const ui=panel(()=>TOKEN===owner&&ROLE===role,'工作指導書');
+    const {main,render,ok,error}=ui;
+    let state,doc,pending;
+    const endpoint=PROXY+'/api/instructions?material='+encodeURIComponent(id);
+    async function query(version=0,command){
+      if(!ok())throw Error('請重新登入。');
+      const options={headers:erpWorkerHeaders({'Content-Type':'application/json'}),cache:'no-store',signal:AbortSignal.timeout(24000)};
+      if(command){options.method='POST';options.body=JSON.stringify(command);}
+      const response=await fetch(endpoint+'&v='+version,options);
+      const d=await response.json();
+      if(!response.ok)throw Object.assign(Error(d.error||'存取失敗，請核對登入角色。'),{status:response.status});
+      if(!ok()||(command?!d.saved:d.product?.id!==id))throw Error('回傳內容無法確認。');
+      return d;
+    }
+    async function read(v=0){
+      render('正在核對料號與 BOM…');
+      try{state=await query(v);view();}
+      catch(e){render('<p class="warn">'+esc(e.status?e.message:'讀取失敗，請檢查連線後重新讀取。')+'</p>'+btn('reload','重新讀取'));}
+    }
+    function view(){
+      const {product:p,current:c,version,history,active,changed,editable}=state;
+      doc=null;ui.dirty(false);
+      const top=productTitle(p);
+      if(!editable)return render(top+'<p class="'+(c?'flag':'warn')+'">'+esc(status(state))+'</p>'+bom(p,'目前 BOM',!c)+(c?guide(c):''));
+      const current=c?.n===version,stale=c?.doc&&c.bom!==p.fingerprint;
+      render(top+`<div class="${!active||changed?'warn':'flag'}">${changed?'BOM 已變更，現場已停止顯示舊版。':active?'現場核准版 V.'+active.n:'尚無核准版，現場只顯示 BOM。'}</div>
+        ${bom(p,'目前 BOM',!c)}
+        ${history.length?`<select aria-label="版本紀錄">${history.map(h=>`<option value="${h.n}" ${h.n===c.n?'selected':''}>V.${h.n} · ${labels[h.kind]} · ${date(h.at)}</option>`).join('')}</select>`:''}
+        ${!current&&c?'<p class="warn">歷史紀錄，非最新版本。</p>':''}
+        ${stale?'<p class="warn">此版用料與現況不同。請比對新舊 BOM 後另存草稿。</p>'+bom(c.product,'本版原始 BOM',true):''}
+        <section><div class="row">${btn('edit',c?.doc?'以此版編輯草稿':'建立草稿','primary')}
+          ${current&&c.kind==='draft'&&!stale&&p.parts.length?btn('approve','覆核並發布'):''}
+          ${active?btn('withdraw','撤下現場 V.'+active.n,'danger'):''}</div>
+          <p class="hint">儲存草稿不會發布。僅適用此料號的通用作業，客製差異請另核對。</p>
+        </section>${c?.doc?'<h3>'+labels[c.kind]+' V.'+c.n+' · '+esc(c.product.sku)+'</h3>'+guide(c):''}`);
+    }
+    function editor(){
+      ui.dirty(true);
+      const field=(k,label,value,idx='')=>`<label>${label}<textarea rows="2" data-field="${k}" data-step="${idx}" maxlength="2400">${esc(value)}</textarea></label>`;
+      const section=keys=>keys.map(k=>field(k,fields[k],doc[k])).join('');
+      render(productTitle(state.product)+bom(state.product)+`
+        <details><summary>從本機草稿匯入</summary><p class="hint">僅接受同料號的指導書 JSON。匯入後請依現行 BOM 重新核對。</p><input type="file" accept=".json" data-import></details>
+        <section>${section(['author','prepared','tools'])}</section>
+        ${doc.steps.map((s,i)=>`<section class="step" data-index="${i}"><div class="row"><h3 class="grow">步驟 ${i+1}</h3>
+          ${i?btn('up','上移'):''}${i<doc.steps.length-1?btn('down','下移'):''}${doc.steps.length>1?btn('remove','移除','danger'):''}</div>
+          ${field('action','操作內容',s.action,i)}${field('point','操作重點',s.point,i)}${field('why','原因與常見錯誤',s.why,i)}
+          ${field('link','教學連結（HTTPS）',s.link,i)}
+          ${s.photo?`<img alt="步驟照片" src="${esc(s.photo)}">`+btn('clear','移除照片'):''}
+          <label>步驟照片<input type="file" accept="image/jpeg,image/png,image/webp" data-photo></label></section>`).join('')}
+        ${btn('add','＋ 新增步驟')}<section>${section(['checks','pack','exception'])}</section>
+        <div class="bar row">${btn('save','儲存草稿','primary')}${btn('download','備份草稿')}${btn('cancel','取消')}</div>`);
+    }
+    async function save(payload){
+      if(!pending)pending={...payload,expected:state.version,op:crypto.randomUUID(),fingerprint:state.product.fingerprint};
+      ui.busy(true);
+      try{
+        await query(0,pending);
+        pending=null;ui.dirty(false);
+        await read();
+      }catch(e){
+        if(e.status&&e.status<500){
+          pending=null;
+          if(main.querySelector('[data-action=retry]')){if(doc)editor();else view();}
+          error(e.message);
+        }else{
+          render('<p class="warn">儲存結果待確認。請以同一操作編號再核對一次，避免新增重複版本。</p>'+btn('retry','續接原操作','primary')+(doc?btn('download','備份草稿'):''));
+        }
+      }finally{ui.busy(false);}
+    }
+    main.oninput=e=>{
+      const {step,field}=e.target.dataset;
+      if(field)(step===''?doc:doc.steps[Number(step)])[field]=e.target.value;
+    };
+    main.onchange=async e=>{
+      const t=e.target;
+      if(t.tagName==='SELECT')return read(t.value);
+      if(!t.files?.length)return;
+      const index=t.closest('[data-index]')?.dataset.index;
+      ui.busy(true);
+      try{
+        const f=t.files[0];
+        if(t.hasAttribute('data-import')){
+          if(f.size>1300000)throw Error('檔案過大，請縮減圖片。');
+          const {format,doc:d}=JSON.parse(await f.text());
+          if(format!=='LEMATEC-WI-DRAFT-1'||!d||d.sample||d.code!==state.product.sku||!Array.isArray(d.steps)||!d.steps.length||d.steps.length>50||
+            d.steps.some(s=>!s||typeof s.action!=='string'||s.photo&&!/^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]+=*$/.test(s.photo)))
+            throw Error('草稿格式或料號不符，示範資料也不可匯入。');
+          if(d.scope?.trim())throw Error('含限定適用範圍，請先人工確認是否能作為此料號的通用版。');
+          if(!confirm('匯入將取代畫面中尚未儲存的編輯，確定繼續？'))return;
+          doc=d;
+        }else doc.steps[index].photo=await compress(f);
+        editor();main.querySelector('[data-index="'+index+'"]')?.scrollIntoView({block:'center'});
+      }catch(e){error(e.name==='Error'?e.message:'無法讀取檔案，請確認格式。');}
+      finally{ui.busy(false);t.value='';}
+    };
+    main.onclick=e=>{
+      const a=e.target.dataset.action;
+      if(!a||!ok()||main.inert)return;
+      const i=Number(e.target.closest('[data-index]')?.dataset.index);
+      switch(a){
+        case 'reload':return read();
+        case 'edit':doc=structuredClone(state.current?.doc||{steps:[{}]});return editor();
+        case 'cancel':if(confirm('捨棄未儲存的修改？'))view();return;
+        case 'add':if(doc.steps.length>=50)return error('最多 50 個步驟。');doc.steps.push({});break;
+        case 'remove':if(!confirm('移除這一步？'))return;doc.steps.splice(i,1);break;
+        case 'clear':doc.steps[i].photo='';break;
+        case 'up':case 'down':doc.steps.splice(i+(a==='up'?-1:1),0,doc.steps.splice(i,1)[0]);break;
+        case 'download':{
+          const link=document.createElement('a');
+          const data={format:'LEMATEC-WI-DRAFT-1',doc:{...doc,code:state.product.sku,name:state.product.name}};
+          link.href=URL.createObjectURL(new Blob([JSON.stringify(data)],{type:'application/json'}));
+          link.download=state.product.sku+'-工作指導書草稿.json';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),5000);return;
+        }
+        case 'save':return save({kind:'draft',doc});
+        case 'retry':return save();
+        case 'approve':{
+          const reviewer=prompt('請輸入覆核人姓名。')?.trim();
+          if(reviewer&&confirm('確認 '+state.product.sku+' 草稿 V.'+state.version+' 已核對目前 BOM、步驟與品檢條件，適用此料號所有工單，立即發布？'))
+            return save({kind:'publish',reviewer,confirmed:true});
+          return;
+        }
+        case 'withdraw':if(confirm('撤下 '+state.product.sku+' 現場版 V.'+state.active.n+'？紀錄仍保留。'))return save({kind:'withdraw'});return;
+        default:return;
+      }
+      editor();
+      const target=a==='add'?doc.steps.length-1:a==='up'?i-1:a==='down'?i+1:Math.min(i,doc.steps.length-1);
+      main.querySelector('[data-index="'+target+'"]')?.scrollIntoView({block:'center'});
+    };
+    read();
+  }
+  window.erpInstructions={attach,inventory,reset};
+})();

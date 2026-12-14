@@ -1,0 +1,157 @@
+// Manuals never write to Notion, Supabase, stock or production ledgers.
+// One isolated Durable Object per organization and immutable material ID.
+const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const fail=(status,message)=>{throw Object.assign(new Error(message),{wiStatus:status})};
+const canEdit=role=>['vic','manager'].includes(role);
+const respond=(body,status=200,headers={})=>Response.json(body,{status,headers:{...headers,'Cache-Control':'no-store'}});
+const errorReply=(e,cors)=>respond({error:e.wiStatus?e.message:'指導書或 BOM 暫時無法核對，請重新讀取。'},e.wiStatus||503,cors);
+const utf8=s=>new TextEncoder().encode(s);
+async function digest(obj){
+  const bytes=await crypto.subtle.digest('SHA-256',utf8(JSON.stringify(obj)));
+  return Array.from(new Uint8Array(bytes),x=>x.toString(16).padStart(2,'0')).join('');
+}
+function unique(rows){
+  if(rows.length!==1)fail(409,'產品或 BOM 關聯找不到唯一紀錄，請核對正式主檔。');
+  return rows[0];
+}
+export async function readInstructionBom(all,org,key,byOrder){
+  if(!uuid.test(key))fail(400,'找不到有效產品關聯，請回 ERP 核對料件。');
+  const read=(table,query)=>all('/rest/v1/'+table+'?organization_id=eq.'+encodeURIComponent(org)+'&'+query);
+  const cols='&archived_at=is.null&select=id,sku,name,unit';
+  const parent=unique(await read('materials',(byOrder?'notion_page_id':'id')+'=eq.'+key+cols));
+  if(!uuid.test(parent.id)||!parent.sku)fail(409,'料件資料不完整。');
+  const headers=await read('bom_headers','parent_material_id=eq.'+parent.id+'&archived_at=is.null&select=id');
+  const parts=[];
+  if(headers.length){
+    const header=unique(headers);
+    if(!uuid.test(header.id))fail(409,'BOM 識別碼有誤。');
+    const lines=await read('bom_items','bom_header_id=eq.'+header.id+'&select=id,component_material_id,quantity&order=id');
+    const ids=lines.map(x=>x.component_material_id);
+    if(!lines.length||new Set(ids).size!==ids.length||ids.some(id=>!uuid.test(id)||id===parent.id))
+      fail(409,'BOM 子件缺漏、重複或循環，請先核對料表。');
+    const lookup=new Map();
+    for(let i=0;i<ids.length;i+=50){
+      for(const m of await read('materials','id=in.('+ids.slice(i,i+50).join(',')+')'+cols))lookup.set(m.id,m);
+    }
+    for(const line of lines){
+      const m=lookup.get(line.component_material_id),qty=Number(line.quantity);
+      if(!m?.sku||!Number.isFinite(qty)||qty<=0)fail(409,'BOM 子件已停用或用量異常，請核對原料表。');
+      parts.push({id:m.id,sku:m.sku,name:m.name,unit:m.unit,qty});
+    }
+    parts.sort((a,b)=>a.id.localeCompare(b.id));
+  }
+  // A spelling change to a SKU preserves identity. A change to usage or unit does not.
+  const fingerprint=await digest([parent.id,parent.unit,headers[0]?.id,parts.map(p=>[p.id,p.qty,p.unit])]);
+  return {id:parent.id,sku:parent.sku,name:parent.name,unit:parent.unit,parts,fingerprint};
+}
+const string=(v,max=2400)=>{
+  if(typeof v!=='string'||v.length>max)fail(400,'請確認內容長度與欄位格式。');
+  return v.trim();
+};
+function validateDoc(raw){
+  if(!raw||raw.sample||!Array.isArray(raw.steps)||!raw.steps.length||raw.steps.length>50)fail(400,'請填寫實際產品的 1 至 50 個步驟。');
+  const doc={};
+  for(const k of ['author','prepared','tools','checks','pack','exception'])doc[k]=string(raw[k]??'');
+  doc.steps=raw.steps.map(s=>{
+    const step={};
+    for(const k of ['action','point','why','link'])step[k]=string(s?.[k]??'');
+    if(step.link){
+      let u;try{u=new URL(step.link)}catch{}
+      if(!u||u.protocol!=='https:'||u.username||u.password)fail(400,'教學媒體請填寫有效的 HTTPS 連結。');
+    }
+    step.photo=string(s?.photo??'',1100000);
+    if(step.photo&&!/^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]+=*$/.test(step.photo))fail(400,'照片格式不符，請重新選擇。');
+    return step;
+  });
+  if(utf8(JSON.stringify(doc)).length>1150000)fail(413,'內容超過 1.15 MB，請減少照片或改用影片連結。');
+  return doc;
+}
+export async function instructionStorage(request,storage){
+  try{
+    const {role,product,mode,asOf,revision,command}=await request.json();
+    const admin=mode==='manage'&&canEdit(role);
+    if(!admin&&mode!=='read')fail(403,'沒有指導書管理權限。');
+    if(command&&!admin)fail(403,'現場僅可查閱核准版。');
+    const hash=command?await digest([role,command]):null;
+    const sql=storage.sql;
+    const rows=(query,...args)=>[...sql.exec(query,...args)];
+    const one=(query,...args)=>rows(query,...args)[0];
+    const result=storage.transactionSync(()=>{
+      const exists=one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='wi_history'");
+      if(!exists&&!command)return {version:0,current:null,active:null,missing:true,...(admin?{history:[]}:{} )};
+      if(!exists)sql.exec('CREATE TABLE wi_history (n INTEGER PRIMARY KEY, kind TEXT NOT NULL, at INTEGER NOT NULL, actor TEXT NOT NULL, op TEXT UNIQUE NOT NULL, hash TEXT NOT NULL, bom TEXT NOT NULL, body TEXT NOT NULL)');
+      const last=one('SELECT n FROM wi_history ORDER BY n DESC LIMIT 1')?.n||0;
+      const published=limit=>one("SELECT n,kind,at,actor,bom FROM wi_history WHERE kind IN ('publish','withdraw') AND at<=? ORDER BY n DESC LIMIT 1",limit);
+      const live=published(Number.MAX_SAFE_INTEGER);
+      if(command){
+        const {op,expected,kind,fingerprint}=command;
+        if(!uuid.test(op)||!['draft','publish','withdraw'].includes(kind))fail(400,'無效的指導書操作。');
+        const prior=one('SELECT n,hash FROM wi_history WHERE op=?',op);
+        if(prior){
+          if(prior.hash!==hash)fail(409,'重試內容不同，請重新核對版本。');
+          return {saved:prior.n,duplicate:true};
+        }
+        if(expected!==last||fingerprint!==product.fingerprint)fail(409,'指導書或 BOM 已變動，請備份草稿後重新開啟核對。');
+        const body={};
+        if(kind==='draft'){
+          body.doc=validateDoc(command.doc);
+          body.product=product;
+        }else if(kind==='publish'){
+          const candidate=one('SELECT kind,bom,body FROM wi_history WHERE n=?',last);
+          if(candidate?.kind!=='draft'||candidate.bom!==fingerprint)fail(409,'請先依目前 BOM 儲存新版草稿。');
+          const {doc}=JSON.parse(candidate.body);
+          body.reviewer=string(command.reviewer??'',120);
+          if(!body.reviewer||!doc.author||!doc.prepared||!doc.checks||doc.steps.some(s=>!s.action||!s.point))
+            fail(400,'請補齊整理人、前置作業、各步驟內容與重點、品檢條件及覆核人。');
+          if(!product.parts.length||command.confirmed!==true)fail(409,'缺少有效 BOM 或尚未確認適用範圍。');
+          body.product=product;body.doc=doc;body.source=last;
+        }else if(live?.kind!=='publish')fail(409,'目前沒有已發布版本。');
+        sql.exec('INSERT INTO wi_history VALUES (?,?,?,?,?,?,?,?)',last+1,kind,Date.now(),role,op,hash,fingerprint,JSON.stringify(body));
+        return {saved:last+1,duplicate:false};
+      }
+      const active=live?.kind==='publish'?live:null;
+      const target=asOf?published(asOf):active;
+      const changed=active&&active.bom!==product.fingerprint;
+      const allowed=active&&!changed&&target?.kind==='publish'&&target.n===active.n;
+      const read=n=>{
+        const r=one('SELECT n,kind,at,actor,bom,body FROM wi_history WHERE n=?',n);
+        if(!r)fail(404,'找不到指定版本。');
+        const {body,...meta}=r;
+        return {...meta,...JSON.parse(body)};
+      };
+      if(admin)return {version:last,active,changed:!!changed,current:read(revision||last),
+        history:rows('SELECT n,at,kind,actor FROM wi_history ORDER BY n DESC')};
+      return {current:allowed?read(active.n):null,reason:changed?'BOM 已變更，請主管重新覆核指導書。':
+        active&&!allowed?'開工時與目前核准版不同，請先向組長核對版本。':!active?'尚無核准版，請向組長確認。':''};
+    });
+    return respond(result);
+  }catch(e){return errorReply(e)}
+}
+export async function instructionRequest({request,env,cors,all,org,role,order,asOf}){
+  try{
+    const url=new URL(request.url),write=request.method==='POST';
+    const admin=!order&&canEdit(role);
+    if((!admin&&write)||(!order&&!admin&&!['warehouse','purchase','qc'].includes(role)))fail(403,'此角色沒有指導書管理權限。');
+    if(!['GET','POST'].includes(request.method))fail(405,'不支援此操作。');
+    const key=order?order.productId:url.searchParams.get('material');
+    let command;
+    if(write){
+      if(!request.headers.get('Content-Type')?.startsWith('application/json')||Number(request.headers.get('Content-Length'))>1300000)
+        fail(400,'請檢查草稿格式與照片大小。');
+      const raw=await request.text();
+      if(raw.length>1300000)fail(413,'草稿過大，請減少照片。');
+      try{command=JSON.parse(raw)}catch{fail(400,'無法解析草稿。')}
+      if(!command?.op)fail(400,'缺少操作識別碼。');
+    }
+    const product=await readInstructionBom(all,org,key,!!order);
+    const binding=env.PRODUCTION_SCHEDULE_GUARD;
+    const stub=binding.get(binding.idFromName('erp-wi:v1:'+org+':'+product.id));
+    const response=await stub.fetch('https://erp-internal/instructions',{method:'POST',body:JSON.stringify({
+      mode:admin?'manage':'read',role,product,command,asOf,revision:admin?Number(url.searchParams.get('v')):0
+    })});
+    const result=await response.json();
+    if(!response.ok)return respond(result,response.status,cors);
+    if(write)return respond(result,200,cors);
+    return respond({...result,product,editable:admin,orderId:order?.id||null,orderProductId:order?.productId||null,asOf:asOf||null},200,cors);
+  }catch(e){return errorReply(e,cors)}
+}

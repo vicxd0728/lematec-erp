@@ -56,6 +56,7 @@ jobs:
           cp index.html _publish/index.html
           cp erp-action-receipts.js _publish/erp-action-receipts.js
           cp erp-purchase-ledger.js _publish/erp-purchase-ledger.js
+          cp erp-instructions.js _publish/erp-instructions.js
           cp erp-workstation.js _publish/erp-workstation.js
           mkdir -p _publish/workstation
           cp erp-workstation-floor.html _publish/workstation/index.html
@@ -75,6 +76,7 @@ jobs:
               raise SystemExit('ERP version marker missing or duplicated')
           version = f"V.{os.environ['ERP_PAGES_RUN_NUMBER']}"
           source = source.replace('src="./erp-purchase-ledger.js"', f'src="./erp-purchase-ledger.js?build={version}"')
+          source = source.replace('src="./erp-instructions.js"', f'src="./erp-instructions.js?build={version}"')
           source = source.replace('src="./erp-workstation.js"', f'src="./erp-workstation.js?build={version}"')
           path.write_text(source.replace(marker, f'<span class="topbar-version" data-erp-version>{version}</span>'), encoding='utf-8', newline='\n')
           floor_path = Path('_publish/workstation/index.html')
@@ -86,7 +88,7 @@ jobs:
           if floor.count(floor_marker) != 1:
               raise SystemExit('Standalone floor build marker missing or duplicated')
           floor = floor.replace(floor_marker, f'<span data-floor-build>ERP {version}</span>')
-          for asset in ('erp-workstation.js', 'erp-workstation-floor.js'):
+          for asset in ('erp-workstation.js', 'erp-workstation-floor.js', 'erp-instructions.js'):
               floor = floor.replace(f'src="/{asset}"', f'src="/{asset}?build={version}"')
           floor_path.write_text(floor, encoding='utf-8', newline='\n')
           manager_path = Path('_publish/manager/index.html')
@@ -203,6 +205,8 @@ jobs:
               with urlopen(Request(base + path, headers={'User-Agent': 'lematec-floor-release/1.0'}), timeout=15) as response:
                   return response.read().decode('utf-8')
 
+          instruction_path = '/erp-instructions.js?build=' + build_version
+          expected_instructions = Path('_publish/erp-instructions.js').read_text(encoding='utf-8')
           for _ in range(10):
               try:
                   home = get('/workstation/?verify=' + str(time.time_ns()))
@@ -214,6 +218,7 @@ jobs:
                   if (home == expected_floor and 'id="floor-login-link"' in home and 'id="floor-code"' not in home
                       and 'class="erp-home-link" href="/">返回 ERP</a>' in home
                       and all(path + build_version in home for path in scripts)
+                      and instruction_path in home and get(instruction_path) == expected_instructions
                       and '/api/workstation/access?view=floor' in floor_script
                       and '/api/workstation/' in workstation_script
                       and 'renderCheckpoints' in workstation_script and 'renderQc' in workstation_script
