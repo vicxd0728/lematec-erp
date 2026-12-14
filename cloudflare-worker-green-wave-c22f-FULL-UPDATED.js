@@ -691,6 +691,7 @@ export class ProductionScheduleGuard {
         }
         if(direct.ok)return {state:'confirmed',value:input.kind==='proxy'?{status:direct.status,body:await direct.clone().text()}:undefined};
         const failure=await direct.clone().json().catch(()=>null);
+        if(input.kind==='workstation'&&input.body?.type==='handoff'&&failure?.code==='handoff_source_changed')return {state:'confirmed'};
         if(failure?.code==='order_rejected_before_write'||failure?.startConflict?.receipt)return {state:'rejected-before-write'};
         // Only an authentication/format failure is certainly before mutation.
         if([400,401,403,404,405,413,415,429].includes(direct.status))return {state:'rejected-before-write'};
@@ -1011,10 +1012,11 @@ async function erpOrderReadiness(request,env,cors) {
   }
   try{
     const [orders,context]=await Promise.all([
-      workstationOrderPages(erpBearerToken(request),['待領料','待排程']),getSupabaseInventoryContext(env),
+      workstationOrderPages(erpBearerToken(request),new URL(request.url).searchParams.get('production')==='1'?workstationOpenStatuses:['待領料','待排程']),getSupabaseInventoryContext(env),
     ]);
     const rows=await readOrderReadiness(env,context,orders);
-    return reply({ok:true,source:'notion+supabase',readAt:new Date().toISOString(),rows});
+    return reply({ok:true,source:'notion+supabase',readAt:new Date().toISOString(),rows,
+      ...(new URL(request.url).searchParams.get('production')==='1'?{stages:orders.map(({id,productId,planned,erpStatus})=>({id,productId,planned,erpStatus}))}:{})});
   }catch{
     return reply({error:'正式訂單或領料資料暫時無法核對。'},503);
   }
@@ -1278,11 +1280,13 @@ async function erpWorkstation(request,env,cors,url,orderGuarded=false) {
     (command.type==='staffing-baseline'&&actorRole==='production'))){
     return reply({error:'目前角色不可執行這項工時操作。'},403);
   }
-  if(write&&floorView&&!orderWork&&!staffing&&!planningCommand&&!markStarted&&!markIssued&&!floorActions.includes(command?.type))return reply({error:'此操作須由主管在 ERP 處理。'},403);
+  const transfer=write&&command?.type==='handoff';
+  if(transfer&&!['manager','vic'].includes(actorRole)&&(floorView||!['purchase','warehouse'].includes(actorRole)))return reply({error:'請由廠長或 Vic 確認送檢。'},403);
+  if(write&&floorView&&!orderWork&&!staffing&&!planningCommand&&!markStarted&&!markIssued&&!transfer&&!floorActions.includes(command?.type))return reply({error:'此操作須由主管在 ERP 處理。'},403);
   const lookup=instructions&&request.method==='GET'&&url.searchParams.get('feedback')==='all'?cleanText(url.searchParams.get('lookup')):'';
   let id=cleanText(write?command?.orderId:url.searchParams.get('id')).toLowerCase();
   if((summary||read||write)&&!lookup&&!workstationId.test(id))return reply({error:'缺少有效的原訂單 ID。'},400);
-  if(!orderGuarded&&write&&['start','mark-production','mark-issued'].includes(command?.type)){
+  if(!orderGuarded&&write&&['start','mark-production','mark-issued','handoff'].includes(command?.type)){
     return guardedOrderOperation(request,env,cors,id,'workstation',command);
   }
   const reportDay=summary?url.searchParams.get('report_day'):null;
@@ -1335,7 +1339,8 @@ async function erpWorkstation(request,env,cors,url,orderGuarded=false) {
       return reply(data,status);
     }
     if(list){
-      const orders=await workstationOrderPages(notionToken);
+      const originalRows=await workstationOrderPages(notionToken);
+      const orders=await managerResolveOrderSkus(env,organization.id,originalRows).catch(()=>originalRows);
       const showReadiness=!operatorCode&&(erpPlanning||independent);
       const [{data,status},readiness]=await Promise.all([
         store({kind:'list',erpPlanning,includeOrderWork:independent||erpPlanning,
@@ -1349,7 +1354,8 @@ async function erpWorkstation(request,env,cors,url,orderGuarded=false) {
       catch{issued=null;}
       const readinessById=new Map((readiness||[]).map(order=>[order.id,order]));
       return reply({source:'notion',readAt:new Date().toISOString(),reportPeriod:data.period,orders:orders.map(order=>({...order,
-        progress:erpPlanning||independent||order.kind==='assembly'?data.totals[order.id]||null:null,reporting:data.reporting?.[order.id]||null,
+        progress:erpPlanning||independent||order.kind==='assembly'?data.totals[order.id]||
+          (!data.links?.[order.id]&&data.orderWork?.[order.id]?.progress?{quantity:data.orderWork[order.id].progress.quantity}:null):null,reporting:data.reporting?.[order.id]||null,
         ...(showReadiness?{materialCheck:readinessById.get(order.id)||null}:{}),
         ...(erpPlanning?{daily:data.daily?.[order.id],linkedAssembly:data.links?.[order.id],
           floorPlan:data.orderWork?.[order.id]?.plan??null,
@@ -1391,7 +1397,7 @@ async function erpWorkstation(request,env,cors,url,orderGuarded=false) {
     }
     if(summary){
       const {data,status}=await store({kind:'order-summary',source:{id:order.id,erpStatus:order.erpStatus},reportDay});
-      return reply(data,status);
+      return reply(status===200?{...data,erpStatus:order.erpStatus,planned:order.planned,productId:order.productId}:data,status);
     }
     const customerProduction=(erpPlanning||independent||markStarted||markIssued)&&['domestic','overseas'].includes(order.kind);
     if(read&&!workstationOpenStatuses.includes(order.erpStatus)&&!((customerProduction||order.kind==='assembly')&&url.searchParams.get('history')==='1')){
@@ -1407,6 +1413,10 @@ async function erpWorkstation(request,env,cors,url,orderGuarded=false) {
       try{linkedOrder=workstationCandidate(await corderRecoveryNotion(notionToken,command.assemblyId));}
       catch(error){if(error.notionStatus!==404)throw error;}
       if(linkedOrder?.id!==command.assemblyId)return reply({error:'找不到相符的原組立單。'},404);
+    }
+    if(!workstationFloorStatus(order.erpStatus)&&order.erpStatus!=='待領料'&&order.productId&&!order.sku){
+      const [resolved]=await managerResolveOrderSkus(env,organization.id,[order]).catch(()=>[order]);
+      order.sku=resolved.sku;
     }
     const issue=await workstationSource(env,organization.id,order);
     if(markIssued){
@@ -1454,7 +1464,9 @@ async function erpWorkstation(request,env,cors,url,orderGuarded=false) {
         catch{source.planning={reason:'正式庫存暫時無法核對。'};}
       }
     }
-    if(command?.type==='start')orderMayHaveWritten=true;
+    if(transfer&&!['生產中','待檢驗'].includes(order.erpStatus))
+      return reply({error:'原單已離開生產階段，請重新核對。',code:'order_rejected_before_write'},409);
+    if(command?.type==='start'||transfer)orderMayHaveWritten=true;
     const {data,status}=await store({kind:orderWork?'order-work-event':read?'read':'event',source,command,floorView,erpPlanning,linkedOrder,includeOrderWork:independent});
     if(source.planning)delete source.planning.releasedClaims;
     if(status===200&&customerProduction)source.writable=data.customerReady===true;
@@ -1468,16 +1480,29 @@ async function erpWorkstation(request,env,cors,url,orderGuarded=false) {
           startConflict:settled.data},409);
       }
     }
+    if(status===200&&transfer&&data.event?.requestId===command.requestId){
+      const batches=data.batches;
+      // Advance only the original order after the final, fully evidenced handoff.
+      const complete=batches.length>0&&batches.every(b=>b.status==='handedOff'&&b.handoff?.handoffQuantity===b.job.quantity&&
+        b.job.orderId===id&&b.job.productId===order.productId&&b.job.orderQuantity===order.planned&&b.sourceMatches)&&
+        batches.reduce((n,b)=>n+b.quantity,0)===order.planned;
+      if(complete&&!data.duplicate&&order.erpStatus==='生產中'){
+        const next=await workstationAdvanceOrder(notionToken,order,'生產中','待檢驗',{trackStart:true});
+        if(next!=='待檢驗')return reply({error:'已登記交接，但原單有異動，未變更狀態。請主管核對原單。',code:'handoff_source_changed'},409);
+        source.erpStatus=next;source.writable=false;source.block='已送檢，等待品管判定。';
+      }
+      data.transferState=source.erpStatus==='待檢驗'?'sent':data.totals?.handedOff===order.planned?'review':'partial';
+    }
     // Workstation storage rolls back the submitted event on a 409. A normal
     // validation conflict must not strand this order in the unknown fence.
-    if(status===409&&command?.type==='start'&&data?.code==='workstation_rejected_before_write')return reply({...data,code:'order_rejected_before_write'},status);
+    if(status===409&&(transfer||command?.type==='start')&&data?.code==='workstation_rejected_before_write')return reply({...data,code:'order_rejected_before_write'},status);
     return reply(status===200?{...data,source}:data,status);
   }catch{
     if(list)return reply({error:'暫時無法讀取生產訂單。請按「重新讀取」。'},503);
     if(summary||overdue)return reply({error:'生產回報暫時無法讀取，請重新載入。'},503);
     if(activate)return reply({error:'暫時無法完成裝置啟用，請在這個畫面點「重新連線」。'},503);
     return reply({error:orderMayHaveWritten?'暫時無法確認原訂單或領料。請重新讀取，已送出操作請續接原回執。':'暫時無法確認原訂單或領料，尚未送出操作，請重新讀取。',
-      ...((write&&['start','mark-production','mark-issued'].includes(command?.type))?{code:orderMayHaveWritten?'order_result_unknown':'order_rejected_before_write'}:{})},503);
+      ...((write&&['start','mark-production','mark-issued','handoff'].includes(command?.type))?{code:orderMayHaveWritten?'order_result_unknown':'order_rejected_before_write'}:{})},503);
   }
 }
 

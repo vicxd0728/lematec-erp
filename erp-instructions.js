@@ -424,7 +424,7 @@
         throw Error('原單產品有異動，請重新讀取工單。');
       return d;
     };
-    const label=(msg,action)=>{strip.innerHTML='<div class="grow"><b>工作指導書</b><br><small>'+esc(msg)+'</small></div>'+btn(action,action==='open'?'查看內容':'重新讀取','primary')+(action==='reload'?btn('history','歷史留言'):'');};
+    const label=(msg,action)=>{strip.innerHTML='<div class="grow"><b>工作指導書</b><br><small>'+esc(msg)+'</small></div>'+btn(action,action==='open'?'查看內容':'重新讀取','primary')+(action==='reload'?btn('history','歷史留言'):btn('issue','回報問題'));};
     async function refresh(){
       if(!source.productId){strip.textContent='工作指導書 · 原單缺少唯一產品關聯，請通知生管核對。';return;}
       strip.textContent='正在核對工作指導書…';
@@ -437,6 +437,7 @@
       if(!e.target.dataset.action)return;
       if(e.target.dataset.action==='reload')return refresh();
       if(e.target.dataset.action==='history')return history(source.number,load,valid);
+      const report=e.target.dataset.action==='issue';
       const ui=panel(valid,source.number+' · 工作指導書');
       try{
         const d=await check();
@@ -472,7 +473,7 @@
           };
         }
         if(d.adoption&&d.current)box.after(Object.assign(document.createElement('p'),{textContent:'本批由 '+actorName(d.adoption.actor)+' 於 '+date(d.adoption.at)+' 確認 · '+d.adoption.reason}));
-        if(d.cache.get()){box.hidden=false;feedbackPanel(ui,box,load,d);}
+        if(d.cache.get()||report){box.hidden=false;feedbackPanel(ui,box,load,d);if(report)box.scrollIntoView({block:'start'});}
         ui.main.onclick=e=>{
           const ask=e.target.dataset.ask;
           if(!ask&&e.target.dataset.action!=='questions')return;

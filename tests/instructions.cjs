@@ -131,6 +131,48 @@ async function fixture(){
 }
 module.exports=fixture;
 if(require.main===module){
+  test('supervisor handoff advances only once after all batches of the same order, with fresh product proof',async t=>{
+    const f=await fixture();t.after(f.close);
+    const {state,source,call}=f;
+    state.issued=true;source.erpStatus='生產中';
+    const page='https://api.notion.com/v1/pages/'+source.id;
+    const read=global.fetch,changes=[];
+    global.fetch=async(url,options={})=>{
+      if(new URL(url).searchParams.get('notion_page_id')==='in.('+source.productId+')')
+        return Response.json([{...f.parent,notion_page_id:source.productId}]);
+      if(url===page&&options.method==='PATCH'){
+        const fields=JSON.parse(options.body).properties;
+        assert.deepEqual(Object.keys(fields),['狀態']);
+        source.erpStatus=fields['狀態'].select.name;
+        changes.push(source.erpStatus);
+        return read(page);
+      }
+      return read(url,options);
+    };
+    const path='/api/workstation/events?planning=1';
+    for(const size of [30,70]){
+      const workUnitId=id();
+      const action=(type,expectedVersion,extra={})=>({type,expectedVersion,orderId:source.id,workUnitId,
+        requestId:id(),quantityDelta:0,occurredAt:new Date().toISOString(),...extra});
+      await call(path,'manager',action('dispatch',0,{requestId:workUnitId,batchQuantity:size}));
+      await call(path,'manager',action('start',1,{productionLine:'line1',crewSize:2}));
+      const done=await call(path,'manager',action('end_session',2,{quantityDelta:size,workNote:'QA'}));
+      const batch=done.batches.find(b=>b.job.workUnitId===workUnitId);
+      const handoff=action('handoff',3,{finishEventId:batch.finishEventId,reason:'QA'});
+      if(size===70){
+        state.refs=[{id:id()}];
+        await call(path,'manager',handoff,409);
+        assert.deepEqual(changes,[]);
+        state.refs=[{id:source.productId}];
+      }
+      const result=await call(path,'manager',handoff);
+      assert.equal(result.transferState,size===30?'partial':'sent');
+      assert.equal((await call(path,'manager',handoff)).duplicate,true);
+      assert.deepEqual(changes,size===30?[]:['待檢驗']);
+    }
+  });
+}
+if(require.main===module){
   test('one JPEG per question, original-order isolation and exact receipt retries, including pre-photo threads',async t=>{
     const f=await fixture();t.after(f.close);
     const {call,floor,source,state}=f;

@@ -1165,6 +1165,11 @@ test('standalone daily customer progress uses changes in cumulative amounts and 
     {day:'2026-12-08',quantity:-1,target:null,hasRecords:true},{day:'2026-12-07',quantity:5,target:null,hasRecords:true},
   ]);
   assert.equal(result.orderWork.progress.quantity,4);
+  const summary=await send({kind:'order-summary',source:customer});
+  assert.equal(summary.hasActivity,true);
+  assert.equal(summary.daily.quantity,-1);
+  assert.equal(summary.total.quantity,4);
+  assert.equal(summary.total.activeMs,null);
   assert.equal(result.productionDays.days[2].hasRecords,false);
 });
 

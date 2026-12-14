@@ -317,9 +317,8 @@ async function loadFormalReadiness(){
   }finally{formalReadinessBusy=false;}
 }
 
-async function load(day=current?.day){
-  loadFormalReadiness();
-  loadShortageSupply();
+async function load(day=current?.day,ordersOnly=false){
+  if(!ordersOnly){loadFormalReadiness();loadShortageSupply();}
   if(isLoading)return;
   isLoading=true;get('refresh').disabled=true;
   say(hosted?'正在讀取正式 ERP 資料…':'正在讀取試行資料…');
@@ -329,7 +328,7 @@ async function load(day=current?.day){
     const data=await request(taskMode?'tasks':'today'+selected);
     if(hosted&&(data.synthetic!==false||data.source!=='erp'))throw Error('正式資料尚未接通。');
     current=data;
-    if(hosted&&!taskMode)loadShortageSupply();
+    if(hosted&&!taskMode&&!ordersOnly)loadShortageSupply();
     if(previous!==current.day){filter='all';orderLimit=25;get('order-search').value='';get('order-status-filter').value='';}
     if(taskMode)renderTasks();
     else render();
@@ -493,6 +492,10 @@ function orderRow(order){
   }
   const actions=add(article,'div','','row-actions');
   actions.append(button('查看原單',()=>showOrder(order.id)));
+  if(hosted&&['manager','vic'].includes(role)&&order.erpStatus==='生產中'&&order.batches?.some(batch=>batch.status==='done')){
+    const send=add(actions,'a','核對完工送檢','button');
+    send.href='/workstation/?order='+encodeURIComponent(order.id);
+  }
   if(editingAllowed())actions.append(button('交辦異常',()=>editCase(order)));
   return article;
 }
@@ -791,15 +794,20 @@ setInterval(()=>{
   if(document.visibilityState==='visible')refreshInstructionInbox();
   if(document.visibilityState==='visible')loadFormalReadiness();
   if(document.visibilityState==='visible')loadShortageSupply();
-  if(!get('main').hidden&&document.visibilityState==='visible'&&!dialog.open&&!sending&&!pending&&!get('main').contains(document.activeElement))load();
 },60000);
+function refreshManagerOrders(){
+  if(!get('main').hidden&&document.visibilityState==='visible'&&!dialog.open&&!sending&&!pending&&!get('main').contains(document.activeElement))load(current?.day,true);
+}
+setInterval(refreshManagerOrders,20000);
 document.addEventListener('visibilitychange',()=>{
+  refreshManagerOrders();
   if(document.visibilityState==='visible')refreshInstructionInbox();
   if(document.visibilityState==='visible')loadFormalReadiness();
 });
 if(hosted){
   if(shortageLinkPending)showLinkReceipt('前一筆缺料關聯結果尚未確認，請續接原關聯。');
   window.addEventListener('storage',event=>{
+    if(event.key==='erp-work-changed')refreshManagerOrders();
     if(event.storageArea===localStorage&&['lt','lr',null].includes(event.key))location.reload();
   });
   if(!token)signIn(taskMode?'請用倉管、生管、品管或採購角色登入 ERP。':'請用現有 ERP 登入，並完成廠長或 Vic 角色的登入驗證。');

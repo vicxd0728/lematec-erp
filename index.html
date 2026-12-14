@@ -19256,12 +19256,22 @@ function orderWorkDecision(o){
 let orderReadinessSnapshot=null,orderReadinessRequest=null;
 function loadOrderReadiness(){
   if(!TOKEN||orderReadinessRequest)return orderReadinessRequest||Promise.resolve();
-  const request=fetch(PROXY+'/api/orders/readiness',{
+  const owner=TOKEN,role=ROLE;
+  const before=new Map(orders.map(o=>[o.id,o.status]));
+  const request=fetch(PROXY+'/api/orders/readiness?production=1',{
     headers:erpWorkerHeaders(),cache:'no-store',signal:AbortSignal.timeout(18000),
   }).then(async response=>{
     const data=await response.json();
     if(!response.ok||data.source!=='notion+supabase'||!Array.isArray(data.rows)||!data.readAt)throw Error('來源資料未確認');
-    if(orderReadinessRequest===request){
+    if(orderReadinessRequest===request&&TOKEN===owner&&ROLE===role){
+      const stages=new Map((data.stages||[]).map(row=>[canonicalPageId(row.id),row]));
+      for(const order of orders){
+        const stage=stages.get(canonicalPageId(order.id));
+        if(!stage||!stage.productId||order.hasMany||order.status!==before.get(order.id)||order.qty!==stage.planned||
+           canonicalPageId(stage.productId)!==canonicalPageId(order.productId)||!erpOrderInProductionScope(order))continue;
+        if(['待領料','待排程','生產中','待檢驗'].includes(order.status)&&['待領料','待排程','生產中','待檢驗','待出貨'].includes(stage.erpStatus))
+          order.status=stage.erpStatus;
+      }
       orderReadinessSnapshot={rows:new Map(data.rows.map(row=>[canonicalPageId(row.id),row])),readAt:data.readAt,at:Date.now()};
     }
   }).catch(()=>{
@@ -19733,11 +19743,15 @@ async function loadOrderProgress(id,{includeProduction=false,reportDay=''}={}){
       if(!Array.isArray(rows))return {label:labels[index],result:'格式異常'};
       return {label:labels[index],result:index===0&&rows.length>=5000?`至少 ${rows.length} 筆，可能未完整`:`${rows.length} 筆紀錄${rows.length?'':'（未查到）'}`};
     });
-    const report=reporting.status==='fulfilled'?reporting.value:false;
+    const production=validatedProductionReport(id,reporting.status==='fulfilled'?reporting.value:false);
+    return {order,events,issues,sourceSummary,production,readAt:new Date().toISOString()};
+}
+function validatedProductionReport(id,report){
     const validDuration=ms=>ms===null||(Number.isFinite(ms)&&ms>=0);
-    const validMetrics=value=>Number.isSafeInteger(value?.quantity)&&value.quantity>=0&&validDuration(value.activeMs)&&validDuration(value.pausedMs);
+    const validMetrics=(value,daily=false)=>Number.isSafeInteger(value?.quantity)&&(daily||value.quantity>=0)&&validDuration(value.activeMs)&&validDuration(value.pausedMs);
     const production=report===null?null:(report&&canonicalPageId(report.orderId)===canonicalPageId(id)&&
-      typeof report.hasActivity==='boolean'&&Number.isFinite(Date.parse(report.readAt))&&validMetrics(report.daily)&&validMetrics(report.total)&&
+      typeof report.hasActivity==='boolean'&&Number.isFinite(Date.parse(report.readAt))&&
+      validMetrics(report.daily,true)&&validMetrics(report.total)&&
       (report.daily.target===null||(Number.isSafeInteger(report.daily.target)&&report.daily.target>0)))?report:false;
     if(production){
       const checkpoints=report.checkpoints;
@@ -19746,7 +19760,7 @@ async function loadOrderProgress(id,{includeProduction=false,reportDay=''}={}){
         validDuration(row.activeMs)&&validDuration(row.pausedMs)&&typeof row.content==='string';
       production.checkpoints=Array.isArray(checkpoints)&&checkpoints.every(validCheckpoint)?checkpoints:null;
     }
-    return {order,events,issues,sourceSummary,production,readAt:new Date().toISOString()};
+    return production;
 }
 async function openOrderTimeline(id,reportFocus=null){
   if(!TOKEN||!orders.some(o=>o.id===id))return;
@@ -19760,6 +19774,37 @@ async function openOrderTimeline(id,reportFocus=null){
     if(!active())return;
     host.innerHTML=renderOrderTimeline(order,events,issues,sourceSummary,production,reportFocus);
     host.querySelector('[data-timeline-refresh]').onclick=()=>openOrderTimeline(id,reportFocus);
+    const root=host.querySelector('[data-contract="ORDER_TIMELINE_V1"]');
+    const owner=TOKEN,role=ROLE;
+    let reading=false;
+    if(root&&production!==null)root.refreshProduction=async()=>{
+      const current=()=>owner===TOKEN&&role===ROLE&&root.isConnected&&document.getElementById('modalBg').classList.contains('open');
+      if(reading||!current())return;
+      reading=true;
+      try{
+        const res=await fetch(PROXY+'/api/workstation/order-summary?id='+encodeURIComponent(id)+
+          (reportFocus?.day?'&report_day='+encodeURIComponent(reportFocus.day):''),{
+          headers:erpWorkerHeaders(),cache:'no-store',signal:AbortSignal.timeout(15000)});
+        const report=res.ok&&validatedProductionReport(id,await res.json());
+        if(!current())return;
+        if(!report)throw Error();
+        if(report.erpStatus!==order.status||report.planned!==order.qty||
+          canonicalPageId(report.productId)!==canonicalPageId(production?.productId??report.productId)||
+          (reportFocus&&JSON.stringify(report.selectedReport)!==JSON.stringify(production?.selectedReport))){
+          return openOrderTimeline(id,reportFocus);
+        }
+        const area=root.querySelector('[data-timeline-production]');
+        if(!area)return;
+        const expanded=[...area.querySelectorAll('details')].map(node=>node.open);
+        area.outerHTML=renderTimelineProduction(order,report);
+        root.querySelectorAll('[data-timeline-production] details').forEach((node,i)=>node.open=!!expanded[i]);
+      }catch{
+        if(current()){
+          const area=root.querySelector('[data-timeline-production]');
+          if(area&&!area.querySelector('[data-sync-warning]'))area.insertAdjacentHTML('afterbegin','<p data-sync-warning>更新失敗，仍顯示上次資料，請重新載入。</p>');
+        }
+      }finally{reading=false;}
+    };
     if(reportFocus){
       const target=host.querySelector('[data-timeline-report-focus]');
       const report=production?.selectedReport;
@@ -30781,22 +30826,25 @@ window.onload=async ()=>{
   }
 };
 
-document.addEventListener('visibilitychange',refreshVisibleProduction);
-document.addEventListener('visibilitychange',()=>{
-  if(!document.hidden&&(CURRENT_TAB==='orders'||CURRENT_TAB==='schedule'&&progressCenterView==='orders')){
+function refreshProductionScreens(event){
+  if(!TOKEN||document.hidden)return;
+  if(isModalOpen()){
+    document.querySelector('#modalInner [data-contract="ORDER_TIMELINE_V1"]')?.refreshProduction?.();
+    return;
+  }
+  if(event?.type!=='erp-work-changed')refreshVisibleProduction();
+  if(CURRENT_TAB==='orders'||CURRENT_TAB==='schedule'&&progressCenterView==='orders'){
     const tab=CURRENT_TAB;
     loadOrderReadiness().then(()=>renderLoadedTab(tab));
   }
-});
-setInterval(refreshVisibleProduction,60000);
+}
+document.addEventListener('visibilitychange',refreshProductionScreens);
+window.addEventListener('storage',e=>{if(e.key==='erp-work-changed')refreshProductionScreens(e);});
+window.addEventListener('erp-work-changed',refreshProductionScreens);
+window.addEventListener('online',refreshProductionScreens);
+setInterval(refreshProductionScreens,20000);
 setInterval(()=>{
   if(!document.hidden&&CURRENT_TAB==='schedule'&&canManageInstructions())window.erpInstructions?.refreshBadge?.();
-},60000);
-setInterval(()=>{
-  if(!document.hidden&&(CURRENT_TAB==='orders'||CURRENT_TAB==='schedule'&&progressCenterView==='orders')){
-    const tab=CURRENT_TAB;
-    loadOrderReadiness().then(()=>renderLoadedTab(tab));
-  }
 },60000);
 setInterval(()=>{
   const panel=staffOutingsPanels[CURRENT_TAB];

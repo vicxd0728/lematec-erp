@@ -270,13 +270,21 @@ summary { cursor: pointer; min-height: 48px; padding: 12px 0; font-weight: 700; 
 @media(max-width: 350px) {
   .ws-row .ws-number { font-size: .9rem; }
 }
+.ws-actions form.ws-single-count { grid-template-columns:minmax(0,1fr) auto; align-items:end; }
+.ws-single-count output,.ws-single-count details,.ws-single-count>button { grid-column:1/-1; }
+.ws-single-count>button { width:100%; }
+.ws-single-count output { color:#075744; font-weight:700; }
+.ws-single-count label[hidden] { display:none!important; }
+.ws-extra summary { min-height:44px; }
+.ws-toolbar input[type=search] { width:100%; min-width:0; }
+@media(max-width:380px){.ws-actions .ws-steps button {padding-inline:4px;} .ws-steps {gap:4px!important;}}
 </style>
 <script defer src="/erp-workstation-floor.js"></script>
 <script defer src="/erp-instructions.js"></script>
 <script defer src="/erp-workstation.js"></script>
 </head>
 <body>
-<header><div class="header"><div class="brand"><strong>LEMATEC · 生管工作站</strong><span class="version"><span data-floor-version>V.14</span> · <span data-floor-build>ERP V.LOCAL</span></span></div>
+<header><div class="header"><div class="brand"><strong>LEMATEC · 生管工作站</strong><span class="version"><span data-floor-version>V.15</span> · <span data-floor-build>ERP V.LOCAL</span></span></div>
   <div class="session"><a class="erp-home-link" href="/">返回 ERP</a><span id="floor-person" hidden></span><button id="floor-logout" type="button" hidden>登出工作站</button></div></div></header>
 <main>
   <section id="floor-signin" class="card">

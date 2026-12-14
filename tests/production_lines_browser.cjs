@@ -100,13 +100,13 @@ async function check(browser,width){
     await page.reload();
     const card=page.locator('[data-wi-order]');
     await card.getByText(/開工時與目前核准版不同/).waitFor();
-    await card.locator('button').click();
+    await card.locator('[data-action=open]').click();
     const panel=page.locator('[data-wi-panel]');
     await panel.getByText(/主管核對本批新版/).click();
     await panel.getByLabel('本批適用原因').fill('已核對本批圖面');
     await panel.locator('[data-action=adopt]').click();
     await card.getByText(/核准版 V.2/).waitFor();
-    await card.locator('button').click();await see('已核對本批圖面');
+    await card.locator('[data-action=open]').click();await see('已核對本批圖面');
     await fits();await shot('adopted');
     assert.equal(f.db().prepare('SELECT COUNT(*) AS n FROM floor_events').get().n,5);
     assert.deepEqual(errors,[]);

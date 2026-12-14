@@ -218,7 +218,7 @@ export function openLedger(events, append, job) {
         typeof occurredAt !== 'string' || !Number.isFinite(Date.parse(occurredAt))) {
       reject(400, '操作資料不完整。請重新讀取工單後再操作。');
     }
-    if(workNote.length>240||(workNote&&!['start','report'].includes(type)))reject(400,'生產內容最多 240 字，可填於開工或回報。');
+    if(workNote.length>240||(workNote&&!['start','report','end_session'].includes(type)))reject(400,'生產內容最多 240 字，可填於開工或回報。');
     const countsCrew=['start','resume','crew_change'].includes(type);
     const opening=type==='start'||type==='resume';
     const line=command.productionLine;
@@ -1062,6 +1062,14 @@ function atomicWorkstation(sql,payload,now) {
     const link=planningLink(sql,orderId);
     const executionRows=link?[...sql.exec('SELECT * FROM floor_batches WHERE order_id=?',link.id)]:rows;
     const {daily,total}=productionActivity(sql,link?.id||orderId,period,now,executionRows);
+    // Older customer orders stored cumulative counts without a timed batch.
+    // Once a batch exists its opening quantity already includes this count.
+    const manual=!link&&!executionRows.length&&orderWorkRow(sql,orderId)?.progress;
+    if(manual){
+      total.quantity=manual.quantity;
+      daily.quantity=recentProduction(sql,orderId,[],now,true).days[0].quantity;
+      total.activeMs=total.pausedMs=daily.activeMs=daily.pausedMs=null;
+    }
     const receiptsByBatch=new Map();
     const checkpoints=executionRows.flatMap(row=>{
       const {batch}=JSON.parse(row.job);
@@ -1080,7 +1088,7 @@ function atomicWorkstation(sql,payload,now) {
     const selected=payload.reportDay?checkpointReportDays(settings,now).find(item=>item.day===payload.reportDay):null;
     const selectedReport=selected?{day:selected.day,shifts:selected.day===period.day?shiftReports:shiftsFor(selected)}:null;
     delete daily.plan;
-    return {orderId,assemblyNumber:link?.number||null,hasActivity:executionRows.length>0||daily.target!==null,
+    return {orderId,assemblyNumber:link?.number||null,hasActivity:!!manual||executionRows.length>0||daily.target!==null,
       daily,total,checkpoints,shiftReports,...(payload.reportDay?{selectedReport}:{}),readAt:new Date(now).toISOString()};
   }
   const linkedAssembly=(payload.erpPlanning||payload.includeOrderWork)?planningLink(sql,orderId):null;
@@ -1150,7 +1158,8 @@ function atomicWorkstation(sql,payload,now) {
   }
   const firstStart=(floorMode||payload.erpPlanning||payload.includeOrderWork)&&command.type==='start'&&command.expectedVersion===0&&command.workUnitId===command.requestId;
   const autoCreate=firstStart&&!rows.length;
-  if(floorMode&&!floorActions.includes(command.type))reject(403,'此角色不可操作這項生產功能。');
+  const supervisorTransfer=command.type==='handoff'&&['vic','manager'].includes(actorRole)&&!actorAccess;
+  if(floorMode&&!supervisorTransfer&&!floorActions.includes(command.type))reject(403,'此角色不可操作這項生產功能。');
   if(firstStart&&!row&&!autoCreate)reject(409,'這張工單已有批次，請重新讀取後選取該批次。');
   const existingEvents=row?readEvents(sql,row.id):[];
   const prior=existingEvents.find(event=>event.requestId===command.requestId);
