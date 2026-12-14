@@ -279,7 +279,9 @@
       showReadTime();
     }else{
       const link=element('a','開啟現場子系統','btn btn-ghost');
-      link.href='/workstation/';link.target='_blank';link.rel='noopener';header.append(link);
+      link.href='/workstation/';
+      if(!['vic','manager'].includes(activeRole())){link.target='_blank';link.rel='noopener';}
+      header.append(link);
       main.dataset.view=selected?'detail':'queue';
       const hero=element('header','','erp-floor-heading');
       const copy=element('div');
