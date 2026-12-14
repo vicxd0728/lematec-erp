@@ -36,9 +36,13 @@ async function check(browser,width){
     await page.goto('https://erp.invalid/');
     await page.evaluate(({source,parent})=>{
       TOKEN='fixture';ROLE='vic';
-      document.getElementById('modalInner').innerHTML=renderInventoryRecordContent(mapSupabaseInventoryMaterial({...parent,supabase_id:parent.id,notion_page_id:source.productId}));
-      openSharedModal();
+      document.querySelector('#loginScreen').style.display='none';
+      document.querySelector('#app').style.display='none';
+      supabaseInventoryMats=[mapSupabaseInventoryMaterial({...parent,supabase_id:parent.id,notion_page_id:source.productId,stock:20,safety_stock:5})];
+      _supabaseInventoryState.loaded=true;_supabaseInventoryState.error='';
+      const host=document.createElement('div');host.style='position:fixed;inset:0;overflow:auto';document.body.append(host);host.innerHTML=renderInventory();
     },{source:f.source,parent:f.parent});
+    await page.locator('[data-material-id]').click();
     const button=a=>page.locator('[data-action="'+a+'"]');
     const panel=page.locator('[data-wi-panel]');
     const see=async(text)=>panel.getByText(text,{exact:false}).first().waitFor();
@@ -49,6 +53,14 @@ async function check(browser,width){
       if(k!=='steps')await page.locator('[data-field="'+k+'"]').fill(v);
     }
     await button('add').click();await button('remove').last().click();
+    const photo=await page.evaluate(()=>{
+      const canvas=document.createElement('canvas');canvas.width=360;canvas.height=75;
+      const ctx=canvas.getContext('2d');ctx.fillStyle='#daf2ed';ctx.fillRect(0,0,360,75);
+      ctx.fillStyle='#164b4d';ctx.font='bold 19px sans-serif';ctx.fillText('QA-07    ↑    合成驗收圖',40,45);
+      return canvas.toDataURL('image/jpeg').split(',')[1];
+    });
+    await page.locator('[data-photo]').setInputFiles({name:'fixture.jpg',mimeType:'image/jpeg',buffer:Buffer.from(photo,'base64')});
+    await panel.locator('img').waitFor();
     await fits();await button('save').click();await button('retry').click();
     await button('approve').waitFor();assert.equal(writes[0][1],writes[1][1]);
     assert.equal((await f.call(f.floor,'production')).current,null);
@@ -60,6 +72,7 @@ async function check(browser,width){
     await card.getByText(/核准版 V.2/).waitFor();
     await shoot('order');await card.locator('button').click();
     await see('核對標示方向');await fits();
+    assert.equal(await panel.locator('img').evaluate(async img=>{await img.decode();return img.naturalWidth;}),360);
     assert.equal(await button('edit').count(),0);
     await panel.locator('summary').click();await see('0.0085 KG');await shoot('floor');
     f.line.quantity=0.01;
