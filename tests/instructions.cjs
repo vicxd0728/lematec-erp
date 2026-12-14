@@ -62,6 +62,46 @@ async function fixture(){
 }
 module.exports=fixture;
 if(require.main===module){
+  test('order comments are scoped, version checked, and retried without new guide versions or duplicate replies',async t=>{
+    const f=await fixture();t.after(f.close);
+    const {call,floor,path,command}=f;
+    const inbox='/api/instructions?feedback=pending',thread=floor+'&feedback=all';
+    await call(inbox,'warehouse',null,403);
+    await call(inbox,'production',null,403);
+    await call(thread,'',null,401);
+    await call(thread,'ai',null,403);
+    await call(path,'vic',await command('draft'));
+    await call(path,'manager',await command('publish'));
+    const d=await call(floor,'production');
+    const msg={op:id(),step:1,message:'這張照片方向相反？',material:d.product.id,version:d.current.n,fingerprint:d.product.fingerprint};
+    await call(thread,'production',{...msg,version:1},409);
+    await call(thread,'production',{...msg,step:2},409);
+    await call(thread,'production',{...msg,material:id()},409);
+    await call(thread,'production',{...msg,message:' '},400);
+    const pair=await Promise.all([call(thread,'production',msg),call(thread,'production',msg)]);
+    assert.deepEqual(pair.map(r=>r.saved),[1,1]);
+    await call(thread,'production',{...msg,message:'different'},409);
+    const list=await call(inbox,'manager');
+    assert.equal(list.pending,1);
+    assert.equal(list.rows[0].number,f.source.number);
+    assert.equal(list.rows[0].topic,'步驟 1 · 確認組件');
+    assert.equal(list.rows[0].version,2);
+    const answer={message:'請看圖面，已通知組長。',op:id(),id:1};
+    await call(inbox,'production',answer,403);
+    await call(thread,'production',answer,409);
+    await call(inbox,'manager',answer);
+    assert.equal((await call(inbox,'manager',answer)).duplicate,true);
+    await call(inbox,'vic',{...answer,op:id()},409);
+    assert.equal((await call(inbox)).pending,0);
+    assert.equal((await call(thread,'production')).rows[0].answer,answer.message);
+    assert.equal((await call()).version,2);
+    f.line.quantity=0.01;
+    assert.equal((await call(thread,'production',msg)).duplicate,true);
+    await call(thread,'production',{...msg,op:id()},409);
+    const held=await call(floor,'production');
+    await call(thread,'production',{...msg,op:id(),step:0,version:0,fingerprint:held.product.fingerprint});
+    assert.equal((await call(inbox)).pending,1);
+  });
   test('real Worker and SQLite: read only exact material, draft invisible, lost reply and concurrent edits, BOM changes and withdrawal',async t=>{
     const f=await fixture();t.after(f.close);
     const {call,path,floor,command}=f;

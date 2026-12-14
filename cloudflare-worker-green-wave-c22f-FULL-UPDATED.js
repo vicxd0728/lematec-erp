@@ -3,7 +3,7 @@ import {outingWriters, outingReaders, outingEmployeeNames, outingDayBounds, outi
 import {createManagerPilot,managerPilotStaffRoles} from './erp-manager-pilot.mjs';
 import {buildOrderReadiness, fillMissingOrderSkus} from './erp-order-readiness.mjs';
 import {OrderGate} from './erp-order-gate.mjs';
-import {instructionRequest,instructionStorage} from './erp-instructions.mjs';
+import {instructionRequest,instructionStorage,instructionFeedbackStorage} from './erp-instructions.mjs';
 
 export default {
   async scheduled(_controller,env){
@@ -605,6 +605,7 @@ export class ProductionScheduleGuard {
     if(url.pathname==='/order-operation')return this.orderOperation(request);
     if(url.pathname==='/workstation')return workstationStorage(request,this.storage);
     if(url.pathname==='/instructions')return instructionStorage(request,this.storage);
+    if(url.pathname==='/instruction-feedback')return instructionFeedbackStorage(request,this.storage);
     if(url.pathname==='/staff-outings')return staffOutingsStorage(request,this.storage);
     if(url.pathname==='/manager'){
       this.managerWorkspace??=createManagerPilot({sql:this.storage.sql,
@@ -1235,8 +1236,9 @@ async function erpWorkstation(request,env,cors,url,orderGuarded=false) {
   const floorView=!!operatorCode||actorRole==='production'||url.searchParams.get('view')==='floor';
   const erpPlanning=!operatorCode&&url.searchParams.get('view')!=='floor'&&url.searchParams.get('planning')==='1';
   const list=request.method==='GET'&&url.pathname==='/api/workstation/orders';
-  const instructions=request.method==='GET'&&url.pathname==='/api/workstation/instructions';
-  const read=request.method==='GET'&&(url.pathname==='/api/workstation/order'||instructions);
+  const instructions=url.pathname==='/api/workstation/instructions'&&(request.method==='GET'||
+    (request.method==='POST'&&url.searchParams.has('feedback')));
+  const read=(request.method==='GET'&&url.pathname==='/api/workstation/order')||instructions;
   const write=request.method==='POST'&&url.pathname==='/api/workstation/events';
   const access=request.method==='GET'&&url.pathname==='/api/workstation/access';
   const accessList=request.method==='GET'&&url.pathname==='/api/workstation/access-codes';

@@ -908,7 +908,7 @@
     const {source,batches}=detail;
     const instructions=()=>{
       if(!detail.linkedAssembly&&!source.linkedAssembly?.length&&source.kind!=='other'&&['待領料','待排程','生產中','待檢驗','待出貨'].includes(source.erpStatus)){
-        window.erpInstructions?.attach(main,source,()=>api('instructions?id='+encodeURIComponent(source.id)),
+        window.erpInstructions?.attach(main,source,(query='',body)=>api('instructions?id='+encodeURIComponent(source.id)+query,body),
           ()=>sameSession()&&selected===source.id&&detail?.source?.productId===source.productId);
       }
     };

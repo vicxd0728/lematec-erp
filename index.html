@@ -14411,13 +14411,16 @@ function renderProgressCenter(){
   if(ROLE!=='production')tabs.push(['supply','🔗 供應鏈追蹤'],['legacy','📅 生產排程']);
   if(canViewProductionQueue())tabs.push(['productionQueue','待安排生產']);
   if(window.erpWorkstation?.allowed())tabs.push(['workstation','現場生產']);
-  if(canManageInstructions())tabs.push(['wi','工作指導書']);
+  if(canManageInstructions()){
+    tabs.push(['wi','工作指導書']);
+    if(window.erpInstructions?.refreshBadge)queueMicrotask(()=>window.erpInstructions.refreshBadge());
+  }
   else if(progressCenterView==='wi')progressCenterView='orders';
   const managerPath=canViewProductionQueue()?'/manager/?embed=1':
     MANAGER_TASK_ROLES.includes(ROLE)?'/manager/?view=tasks&embed=1':'';
   const managerLabel=canViewProductionQueue()?'廠長工作站':'異常待辦';
   if(managerPath)tabs.push(['managerWork',managerLabel]);
-  const nav=`<div style="display:flex;gap:6px;flex-wrap:wrap;margin:0 0 16px"><div style="display:flex;gap:6px;flex-wrap:wrap" role="tablist" aria-label="進度中心檢視">${tabs.map(([key,label])=>`<button type="button" class="btn ${progressCenterView===key?'btn-blue':'btn-ghost'} btn-sm" role="tab" aria-selected="${progressCenterView===key}" onclick="setProgressCenterView('${key}')">${label}</button>`).join('')}</div></div>`;
+  const nav=`<div style="display:flex;gap:6px;flex-wrap:wrap;margin:0 0 16px"><div style="display:flex;gap:6px;flex-wrap:wrap" role="tablist" aria-label="進度中心檢視">${tabs.map(([key,label])=>`<button type="button" class="btn ${progressCenterView===key?'btn-blue':'btn-ghost'} btn-sm" role="tab" data-progress-view="${key}" aria-selected="${progressCenterView===key}" onclick="setProgressCenterView('${key}')">${label}</button>`).join('')}</div></div>`;
   const intro=`<div class="info-warn" style="margin-bottom:14px;background:rgba(45,212,191,.07);border-color:rgba(45,212,191,.22);color:var(--text)"><b>進度中心</b>：訂單狀態來自現有訂單；外包流轉與庫存出入是不同紀錄，不能用「加工完成」取代品檢或入庫。</div>`;
   if(progressCenterView==='wi'&&canManageInstructions()){
     queueMicrotask(()=>{
@@ -30786,6 +30789,9 @@ document.addEventListener('visibilitychange',()=>{
   }
 });
 setInterval(refreshVisibleProduction,60000);
+setInterval(()=>{
+  if(!document.hidden&&CURRENT_TAB==='schedule'&&canManageInstructions())window.erpInstructions?.refreshBadge?.();
+},60000);
 setInterval(()=>{
   if(!document.hidden&&(CURRENT_TAB==='orders'||CURRENT_TAB==='schedule'&&progressCenterView==='orders')){
     const tab=CURRENT_TAB;

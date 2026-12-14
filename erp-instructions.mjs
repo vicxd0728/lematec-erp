@@ -157,19 +157,109 @@ async function catalogPage(keys,env,org,role,all){
   }
   return {rows};
 }
+// One inbox per organization. Comments have no effect on guide revisions or order events.
+export async function instructionFeedbackStorage(request,storage){
+  try{
+    const {role,scope,command,filter,before,context}=await request.json();
+    const admin=scope==='inbox'&&canEdit(role);
+    if(!admin&&(scope!=='order'||!uuid.test(context?.orderId)||!uuid.test(context?.material)))fail(403,'無法確認留言權限。');
+    const sql=storage.sql;
+    const rows=(q,...args)=>[...sql.exec(q,...args)];
+    const one=(...args)=>rows(...args)[0];
+    const result=storage.transactionSync(()=>{
+      if(!one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='wi_messages'")){
+        if(!command)return {pending:0,rows:[]};
+        sql.exec(`CREATE TABLE wi_messages (
+          n INTEGER PRIMARY KEY, op TEXT UNIQUE NOT NULL, actor TEXT NOT NULL, at INTEGER NOT NULL,
+          orderId TEXT NOT NULL, number TEXT NOT NULL, material TEXT NOT NULL, sku TEXT NOT NULL,
+          version INTEGER NOT NULL, fingerprint TEXT NOT NULL, step INTEGER NOT NULL, topic TEXT NOT NULL, question TEXT NOT NULL,
+          replyOp TEXT UNIQUE, responder TEXT, repliedAt INTEGER, answer TEXT)`);
+        sql.exec('CREATE INDEX wi_by_order ON wi_messages(orderId,material,n)');
+        sql.exec('CREATE INDEX wi_pending ON wi_messages(repliedAt,n)');
+      }
+      if(command){
+        const {op}=command;
+        const message=string(command.message,800);
+        if(!uuid.test(op)||!message)fail(400,'請輸入 1 至 800 字留言。');
+        const prior=one('SELECT * FROM wi_messages WHERE op=? OR replyOp=?',op,op);
+        if(prior){
+          const same=admin?prior.replyOp===op&&prior.responder===role&&prior.n===command.id&&prior.answer===message:
+            prior.op===op&&prior.actor===role&&prior.orderId===context.orderId&&prior.material===context.material&&
+            prior.version===command.version&&prior.fingerprint===command.fingerprint&&prior.step===command.step&&prior.question===message;
+          if(!same)fail(409,'操作編號已使用，請重新讀取留言。');
+          return {saved:prior.n,duplicate:true};
+        }
+        if(admin){
+          if(!Number.isSafeInteger(command.id)||!one('SELECT n FROM wi_messages WHERE n=? AND repliedAt IS NULL',command.id))
+            fail(409,'這則留言已回覆或不存在，請重新查看。');
+          sql.exec('UPDATE wi_messages SET replyOp=?, responder=?, repliedAt=?, answer=? WHERE n=?',op,role,Date.now(),message,command.id);
+          return {saved:command.id};
+        }
+        if(context.invalid)fail(409,'指導書版本、步驟或 BOM 已變更，請重新開啟原工單核對。');
+        const {orderId,number,material,sku,topic}=context;
+        sql.exec(`INSERT INTO wi_messages(op,actor,at,orderId,number,material,sku,version,fingerprint,step,topic,question)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,op,role,Date.now(),orderId,number,material,sku,command.version,command.fingerprint,command.step,topic,message);
+        return {saved:one('SELECT n FROM wi_messages WHERE op=?',op).n};
+      }
+      const where=admin?'1=1':'orderId=? AND material=?';
+      const args=admin?[]:[context.orderId,context.material];
+      const pending=one('SELECT COUNT(*) AS total FROM wi_messages WHERE '+where+' AND repliedAt IS NULL',...args).total;
+      if(filter==='count')return {pending};
+      const clause=filter==='pending'?' AND repliedAt IS NULL':filter==='answered'?' AND repliedAt IS NOT NULL':'';
+      const list=rows(`SELECT n,actor,at,number,material,sku,version,topic,question,responder,repliedAt,answer
+        FROM wi_messages WHERE ${where}${clause} AND n<? ORDER BY n DESC LIMIT 11`,...args,before);
+      return {pending,rows:list.slice(0,10),next:list.length>10?list[9].n:null};
+    });
+    return respond(result);
+  }catch(e){return errorReply(e)}
+}
+async function feedbackRequest({request,env,cors,org,role,order,product,current}){
+  const q=new URL(request.url).searchParams;
+  const before=Number(q.get('before')||Number.MAX_SAFE_INTEGER);
+  if(!Number.isSafeInteger(before)||before<1)fail(400,'請重新整理留言清單。');
+  if(!order&&!canEdit(role))fail(403,'只有主管能查看全部留言。');
+  let command;
+  if(request.method==='POST'){
+    if(!/^application\/json(?:;|$)/i.test(request.headers.get('Content-Type')||'')||Number(request.headers.get('Content-Length'))>8192)
+      fail(400,'請檢查留言格式與長度。');
+    const raw=await request.text();
+    if(raw.length>8192)fail(413,'留言過長，請縮短內容。');
+    try{command=JSON.parse(raw)}catch{}
+    if(!uuid.test(command?.op)||!string(command.message,800))fail(400,'請確認留言內容與操作編號。');
+  }
+  let context;
+  if(order){
+    context={orderId:order.id,number:order.number,material:product.id,sku:product.sku};
+    if(command){
+      const {step,version,fingerprint}=command;
+      if(command.material!==product.id)fail(409,'工單產品已變更，請重新核對。');
+      context.invalid=version!==(current?.n||0)||fingerprint!==product.fingerprint||
+        !Number.isInteger(step)||step< -1||step>(current?.doc.steps.length||0)||(!current&&step!==0);
+      if(!context.invalid)context.topic=step===0?'整份指導書／BOM':step===-1?'前置作業':
+        '步驟 '+step+' · '+current.doc.steps[step-1].action.slice(0,100);
+    }
+  }
+  const binding=env.PRODUCTION_SCHEDULE_GUARD;
+  const stub=binding.get(binding.idFromName('erp-wi-feedback:v1:'+org));
+  const r=await stub.fetch('https://erp-internal/instruction-feedback',{method:'POST',
+    body:JSON.stringify({scope:order?'order':'inbox',role,context,command,before,filter:q.get('feedback')})});
+  return respond(await r.json(),r.status,cors);
+}
 export async function instructionRequest({request,env,cors,all,org,role,order,asOf}){
   try{
     const url=new URL(request.url),write=request.method==='POST';
     const admin=!order&&canEdit(role);
-    if((!admin&&write)||(!order&&!admin&&!['warehouse','purchase','qc'].includes(role)))fail(403,'此角色沒有指導書管理權限。');
+    const feedback=url.searchParams.has('feedback');
+    if((!admin&&write&&!(order&&feedback))||(!order&&!admin&&!['warehouse','purchase','qc'].includes(role)))fail(403,'此角色沒有指導書管理權限。');
     if(!['GET','POST'].includes(request.method))fail(405,'不支援此操作。');
+    if(feedback&&!order)return await feedbackRequest({request,env,cors,org,role});
     if(url.searchParams.has('catalog')){
       if(!admin||write)fail(403,'僅主管可查閱指導書管理清單。');
       return respond(await catalogPage(url.searchParams.get('catalog').split(','),env,org,role,all),200,cors);
     }
     const key=order?order.productId:url.searchParams.get('material');
     let command;
-    if(write){
+    if(write&&!feedback){
       if(!request.headers.get('Content-Type')?.startsWith('application/json')||Number(request.headers.get('Content-Length'))>1300000)
         fail(400,'請檢查草稿格式與照片大小。');
       const raw=await request.text();
@@ -185,6 +275,7 @@ export async function instructionRequest({request,env,cors,all,org,role,order,as
     })});
     const result=await response.json();
     if(!response.ok)return respond(result,response.status,cors);
+    if(feedback)return await feedbackRequest({request,env,cors,org,role,order,product,current:result.current});
     if(write)return respond(result,200,cors);
     return respond({...result,product,editable:admin,orderId:order?.id||null,orderProductId:order?.productId||null,asOf:asOf||null},200,cors);
   }catch(e){return errorReply(e,cors)}
