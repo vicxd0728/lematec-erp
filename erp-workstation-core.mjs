@@ -871,6 +871,45 @@ function changeOrderWork(sql,{source,command,actorRole},now,rows,linkedAssembly)
   return {event:{requestId,eventId:requestId},duplicate:false,orderWork:publicOrderWork(current)};
 }
 
+// One projection of the existing ledger. Never run the clock, create a
+// checkpoint, or return staff notes, access codes or event payloads to a TV.
+function liveBoard(sql,orders,now){
+  const day=reportPeriods(reportSettings(sql),now);
+  const rows=orders.map(order=>{
+    const {id,planned,productId,erpStatus}=order;
+    const link=planningLink(sql,id);
+    const execution=link?.id||id;
+    const jobs=[...sql.exec('SELECT id,job FROM floor_batches WHERE order_id=?',execution)];
+    const manual=!link&&!jobs.length?orderWorkRow(sql,id)?.progress:null;
+    const snapshots=jobs.map(row=>({job:JSON.parse(row.job),events:readEvents(sql,row.id)}));
+    const valid=productId&&Number.isSafeInteger(planned)&&planned>0&&
+      snapshots.every(({job})=>job.orderId===execution&&job.productId===productId&&job.orderQuantity===planned);
+    const plan=sql.exec('SELECT body FROM floor_daily_plans WHERE order_id=? AND day=?',execution,day.day);
+    const record=[...plan][0];
+    const target=record&&JSON.parse(record.body);
+    const {daily,total}=measureProduction(day,now,snapshots,target);
+    const quantity=manual?.quantity??(jobs.length?total.quantity:null);
+    if(!valid||quantity>planned)return {review:true,quantity:null,batches:[]};
+    const batches=[];
+    // Shared assembly is counted only at its actual execution order.
+    if(!link&&['待排程','生產中'].includes(erpStatus)){
+      for(const {job,events} of snapshots){
+        const state=project(events,job);
+        if(!['running','paused','done','review'].includes(state.status))continue;
+        const needsReview=state.timing.state==='invalid'||state.status==='review'||
+          state.status==='running'&&now-state.runningSince>=sessionLimitMs;
+        batches.push({line:state.productionLine||null,batch:job.batch,quantity:state.quantity,planned:job.quantity,
+          state:needsReview?'review':state.status,reason:pauseReasons[state.pause?.reason]||null,
+          crew:!needsReview?state.staffing.current:null,startedAt:state.status==='running'&&!needsReview?state.runningSince:null});
+      }
+    }
+    return {quantity,shared:!!link,batches,
+      today:!link&&target?.productId===productId&&target.orderQuantity===planned&&target.target>0?
+        {quantity:daily.quantity,target:target.target}:null};
+  });
+  return {rows,day:day.day,readAt:new Date(now).toISOString()};
+}
+
 function atomicWorkstation(sql,payload,now) {
   accessTable(sql);
   if(payload.kind==='access-activate')return activateAccess(sql,payload,now);
@@ -888,10 +927,11 @@ function atomicWorkstation(sql,payload,now) {
   sql.exec('CREATE TABLE IF NOT EXISTS floor_staffing_baseline_events (request_id TEXT PRIMARY KEY, signature TEXT NOT NULL, body TEXT NOT NULL)');
   sql.exec('CREATE TABLE IF NOT EXISTS floor_totals (order_id TEXT PRIMARY KEY, body TEXT NOT NULL)');
   productionTables(sql);
-  if(payload.erpPlanning||payload.includeOrderWork||['order-work-event','order-summary','order-overdue'].includes(payload.kind))planningTables(sql);
+  if(payload.erpPlanning||payload.includeOrderWork||['order-work-event','order-summary','order-overdue','live'].includes(payload.kind))planningTables(sql);
   sql.exec('CREATE TABLE IF NOT EXISTS floor_order_work (order_id TEXT PRIMARY KEY, body TEXT NOT NULL)');
   sql.exec('CREATE TABLE IF NOT EXISTS floor_order_work_events (request_id TEXT PRIMARY KEY,order_id TEXT NOT NULL,actor TEXT NOT NULL,body TEXT NOT NULL,at INTEGER NOT NULL)');
   const {kind,actorRole,source,command}=payload;
+  if(kind==='live')return liveBoard(sql,payload.orders,now);
   if(kind==='instruction-origin'){
     if(!workstationId.test(source?.id)||!workstationId.test(source.productId))reject(409,'原單缺少有效產品。');
     if(planningLink(sql,source.id))reject(409,'這張單已關聯組立單，請由原組立單查看作業指導書。');
@@ -1235,7 +1275,7 @@ export async function workstationStorage(request,storage) {
     const payload=await request.json();
     const activation=payload.actorRole==='floor-invite'&&payload.kind==='access-activate';
     const qcAccess=['qc','qc-cron'].includes(payload.actorRole)&&String(payload.kind).startsWith('qc-');
-    const summary=['order-summary','order-overdue'].includes(payload.kind);
+    const summary=['order-summary','order-overdue','live'].includes(payload.kind);
     if(summary&&!orderProgressRoles.includes(payload.actorRole))reject(403,'目前角色不可查看訂單報工。');
     if(!summary&&!activation&&!qcAccess&&!workstationRoles.includes(payload.actorRole)&&payload.actorRole!=='floor')reject(403,'目前角色不可使用生產回報。');
     if(['event','read'].includes(payload.kind)){

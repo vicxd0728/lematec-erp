@@ -37,6 +37,7 @@ self.addEventListener('fetch', (event) => {
 
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
+  if (url.origin === self.location.origin && (url.pathname === '/live' || url.pathname.startsWith('/live/'))) return;
   if (url.origin === self.location.origin && (url.pathname === '/manager' || url.pathname.startsWith('/manager/'))) return;
 
   if (request.mode === 'navigate') {

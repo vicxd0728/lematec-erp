@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<title>LEMATEC LIVE｜生產看板</title>
+<link rel="stylesheet" href="/live/style.css?build=V.LOCAL">
+<script src="/live/app.js?build=V.LOCAL" defer></script>
+</head>
+<body>
+<header>
+  <div class="brand"><svg viewBox="0 0 46 36" aria-hidden="true"><path fill="#47e7c6" d="M12 2h11L11 34H0z"/><path fill="#45b6ff" d="M28 2h11L27 34H16z"/><path fill="#e6f4ff" d="M35 24h11l-4 10H31z"/></svg>LEMATEC <em>LIVE</em></div>
+  <nav aria-label="看板模式"><a href="/live/" data-view="all">全廠</a><a href="?view=line1" data-view="line1">產線一</a><a href="?view=line2" data-view="line2">產線二</a></nav>
+  <div class="tools"><button id="rotate">輪播</button><button id="full">全螢幕</button><a href="/?board=1">返回 ERP</a></div>
+  <time id="clock"></time>
+</header>
+<div id="notice" hidden role="alert"></div>
+<section id="gate"><h1>正在讀取生產看板</h1><p>核對 ERP 訂單與現場報工中</p><button id="retry" hidden>重新連線</button><a id="login" hidden href="/?board=1">前往 ERP 登入</a></section>
+<main hidden>
+  <div id="metrics"></div>
+  <section id="lines" aria-label="產線現況"></section>
+  <section id="queue">
+    <div class="sectionHead"><h2 id="caption"></h2><span id="scope"></span><div id="pages"><button id="prev" aria-label="上一頁">‹</button><button id="page" aria-label="切換自動翻頁"></button><button id="next" aria-label="下一頁">›</button></div></div>
+    <div id="rows"></div>
+  </section>
+</main>
+<footer><b id="connection" role="status">連線中</b><span id="sync"></span><span class="version">看板 V.1　ERP V.LOCAL</span></footer>
+</body></html>

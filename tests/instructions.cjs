@@ -130,6 +130,52 @@ async function fixture(){
     close(){global.fetch=original;for(const s of stores.values())s.db.close();assert.deepEqual(state.invalid,[]);}};
 }
 module.exports=fixture;
+if(require.main===module)test('live screen is authenticated, strictly read only, SKU-linked and excludes staff content',async t=>{
+  const f=await fixture();t.after(f.close);
+  const {call,source,state}=f;
+  state.issued=true;source.erpStatus='生產中';
+  const route='/api/workstation/live',read=global.fetch;
+  const second=id(),other=id();
+  global.fetch=async(url,options={})=>{
+    if(url.includes('databases/')&&url.endsWith('/query')){
+      const row=await (await read('https://api.notion.com/v1/pages/'+source.id)).json();
+      const sibling=structuredClone(row);
+      sibling.id=second;sibling.properties['成品'].relation=[{id:other}];
+      return Response.json({results:[row,sibling],has_more:false});
+    }
+    if(new URL(url).searchParams.get('notion_page_id')?.startsWith('in.'))
+      return Response.json([{...f.parent,notion_page_id:source.productId},{notion_page_id:other,sku:'SECOND'}]);
+    return read(url,options);
+  };
+  await call(route,'',null,401);
+  await call(route,'invalid',null,403);
+  await call(route,'vic',{},405);
+  const first=await call(route,'viewer');
+  assert.equal(first.orders.length,2);assert.equal(first.orders[0].batches.length,0);
+  const unit=id();
+  const act=(type,expectedVersion,extra={})=>call('/api/workstation/events?view=floor','production',{
+    type,workUnitId:unit,orderId:source.id,requestId:id(),expectedVersion,quantityDelta:0,
+    occurredAt:new Date().toISOString(),...extra});
+  await act('start',0,{requestId:unit,productionLine:'line1',crewSize:3,workNote:'PRIVATE-NOTE'});
+  await act('report',2,{quantityDelta:20});
+  await act('pause',3,{pauseReason:'lineChange'});
+  await act('resume',4,{productionLine:'line2',crewSize:4});
+  const before=f.db().prepare('SELECT COUNT(*) AS n FROM floor_events').get().n;
+  const data=await call(route,'sales');
+  assert.equal(data.orders[0].sku,source.sku);
+  assert.equal(data.orders[0].quantity,20);
+  assert.equal(data.orders[0].batches[0].line,'line2');
+  assert.equal(data.orders[0].batches[0].crew,4);
+  assert.equal(data.orders[1].sku,'SECOND');
+  assert.equal(data.orders[1].quantity,null);
+  assert.equal(f.db().prepare('SELECT COUNT(*) AS n FROM floor_events').get().n,before);
+  assert.ok(!JSON.stringify(data).includes(source.id));
+  assert.doesNotMatch(JSON.stringify(data),/PRIVATE-NOTE|actor|token|requestId|customer/i);
+  state.refs=[{id:other}];
+  const changed=await call(route,'manager');
+  assert.equal(changed.orders[0].review,true);
+  assert.deepEqual(changed.orders[0].batches,[]);
+});
 if(require.main===module){
   test('supervisor handoff advances only once after all batches of the same order, with fresh product proof',async t=>{
     const f=await fixture();t.after(f.close);

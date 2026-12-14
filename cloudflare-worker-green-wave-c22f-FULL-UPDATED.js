@@ -1228,6 +1228,25 @@ async function erpWorkstation(request,env,cors,url,orderGuarded=false) {
   if(!activate&&!operatorCode&&!(await erpClientAuthorized(request)))return unauthorizedErpClient(cors);
   const actorRole=activate?'floor-invite':operatorCode?'floor':cleanText(request.headers.get('X-ERP-Role')).toLowerCase();
   const qcPath=url.pathname.slice('/api/workstation/'.length);
+  if(qcPath==='live'){
+    if(request.method!=='GET')return reply({error:'看板僅供查看。'},405);
+    if(operatorCode||!orderProgressRoles.includes(actorRole))return reply({error:'目前角色不可查看生產看板。'},403);
+    try{
+      const {organization}=await getSupabaseInventoryContext(env);
+      const orders=await workstationOrderPages(erpBearerToken(request));
+      const binding=env.PRODUCTION_SCHEDULE_GUARD;
+      const store=binding.get(binding.idFromName('erp-workstation:v1:'+organization.id));
+      const [resolved,result]=await Promise.all([
+        managerResolveOrderSkus(env,organization.id,orders),
+        store.fetch('https://erp-internal/workstation',{method:'POST',body:JSON.stringify({kind:'live',actorRole,
+          orders:orders.map(({id,productId,planned,erpStatus})=>({id,productId,planned,erpStatus}))})}),
+      ]);
+      const data=await result.json();
+      if(!result.ok||data.rows?.length!==orders.length)throw Error('missing snapshot');
+      return reply({day:data.day,readAt:data.readAt,orders:resolved.map(({number,sku,erpStatus,planned,due},i)=>
+        ({number,sku,erpStatus,planned,due,...data.rows[i]}))});
+    }catch{return reply({error:'暫時無法核對看板資料。'},503);}
+  }
   const summary=request.method==='GET'&&qcPath==='order-summary';
   const overdue=request.method==='GET'&&qcPath==='order-overdue';
   if((summary||overdue)&&!orderProgressRoles.includes(actorRole))return reply({error:'目前角色不可查看訂單報工。'},403);

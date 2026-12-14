@@ -8097,7 +8097,8 @@ async function startApp(){
   const entry=new URLSearchParams(location.search);
   const supplyEntry=ROLE!=='production'&&ROLES[ROLE].tabs.includes('schedule')&&entry.get('supply')==='1';
   const shortageEntry=ROLES[ROLE].tabs.includes('orders')&&entry.get('shortage')==='1';
-  const homepage=shortageEntry?'orders':ROLE==='production'||supplyEntry?'schedule':'dashboard';
+  const homepage=shortageEntry?'orders':ROLE==='production'||supplyEntry?'schedule':
+    entry.get('board')==='1'&&ROLES[ROLE].tabs.includes('ops')?'ops':'dashboard';
   CURRENT_TAB=homepage;
   if(shortageEntry){
     Object.assign(getOrderFilters(),{q:'',type:'all',status:'shortage',date:'0',hide:true,deadline:''});
@@ -10429,6 +10430,11 @@ function renderOpsBoard(){
   const statusColor=!complete?'var(--amber)':totalAction===0?'var(--green2)':totalAction<=8?'var(--amber)':'var(--red2)';
   const boardState=!complete?'部分資料待確認':totalAction===0?'運作穩定':totalAction<=20?'需留意':'需優先處理';
   return `<div class="ops-board">
+    ${ROLE==='qc'?'':`<div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:0 0 12px" data-live-board>
+      <a class="btn btn-blue" style="min-height:46px;display:inline-flex;align-items:center;gap:9px" href="/live/" target="_blank" rel="noopener">開啟全螢幕看板 ↗</a>
+      <a class="btn btn-ghost" style="min-height:46px;display:inline-flex;align-items:center" href="/live/?view=line1" target="_blank" rel="noopener">產線一 ↗</a>
+      <a class="btn btn-ghost" style="min-height:46px;display:inline-flex;align-items:center" href="/live/?view=line2" target="_blank" rel="noopener">產線二 ↗</a>
+    </div>`}
     <div class="ops-hero">
       <div>
         <div class="ops-eyebrow">LEMATEC LIVE BOARD</div>
