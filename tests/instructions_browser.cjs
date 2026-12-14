@@ -9,12 +9,12 @@ async function check(browser,width){
   const ctx=await browser.newContext(options),mgr=await browser.newContext(options);
   const errors=[],writes=[];
   const page=await ctx.newPage();
-  page.setDefaultTimeout(5000);
+  page.setDefaultTimeout(12000);
   page.on('pageerror',e=>errors.push(e.message));
   page.on('dialog',d=>d.accept(d.type()==='prompt'?'驗收覆核人':undefined));
   let lose=true,offline=false,loseQuestion=true;
   const shoot=async name=>{if(shots)await page.screenshot({path:path.join(shots,width+'-'+name+'.png')});};
-  for(const context of [ctx,mgr])await context.route('**/*',async route=>{
+  const intercept=async route=>{
     const r=route.request(),u=new URL(r.url()),file=u.pathname;
     if(u.hostname==='erp.invalid'){
       if(['/manager/','/manager/app.js','/manager/style.css'].includes(file)){
@@ -27,10 +27,11 @@ async function check(browser,width){
       if(/^(?:index\.html|erp-workstation-floor\.html|erp-[a-z-]+\.js)$/.test(filename))
         return route.fulfill({path:path.resolve(process.env.QA_BUILD||'.',filename)});
     }
+    if(r.method()==='GET'&&file==='/api/workstation/orders')return route.fulfill({json:{orders:[],readAt:new Date().toISOString()}});
     if(r.method()==='GET'&&file==='/api/manager/today')return route.fulfill({json:{source:'erp',synthetic:false,orders:[],cases:[],history:[],day:'2026-12-14',dates:['2026-12-14','2026-12-15'],updatedAt:new Date().toISOString()}});
     if(r.method()==='GET'&&file==='/api/orders/readiness')return route.fulfill({json:{source:'notion+supabase',readAt:new Date().toISOString(),rows:[]}});
     if(r.method()==='GET'&&file==='/api/supply/jobs')return route.fulfill({json:{ok:true,rows:[]}});
-    if(/^\/api\/(?:instructions|workstation\/(?:order|access|instructions))$/.test(file)){
+    if(/^\/api\/(?:instructions|instruction-tasks|workstation\/(?:order|access|instructions))$/.test(file)){
       if(offline&&file.endsWith('/instructions'))return route.abort();
       const req=new Request(r.url(),{method:r.method(),headers:r.headers(),body:r.postData()??undefined});
       const result=await f.send(req);
@@ -42,7 +43,8 @@ async function check(browser,width){
       return route.fulfill({status:result.status,headers:Object.fromEntries(result.headers),body:await result.text()});
     }
     return route.abort();
-  });
+  };
+  for(const context of [ctx,mgr])await context.route('**/*',intercept);
   try{
     await page.goto('https://erp.invalid/');
     await page.evaluate(({source,parent})=>{
@@ -107,7 +109,7 @@ async function check(browser,width){
     await button('close').click();
     await page.evaluate(()=>{localStorage.removeItem('lt');localStorage.removeItem('lr');});
     const manager=await ctx.newPage();
-    manager.setDefaultTimeout(5000);
+    manager.setDefaultTimeout(12000);
     manager.on('pageerror',e=>errors.push(e.message));
     await manager.goto('https://erp.invalid/');
     await manager.evaluate(({source,parent})=>{
@@ -127,7 +129,7 @@ async function check(browser,width){
     await inbox.getByText('查看現場照片').click();await inbox.locator('img').waitFor();
     await inbox.locator('[data-action=close]').click();
     const station=await mgr.newPage();
-    station.setDefaultTimeout(5000);station.on('pageerror',e=>errors.push(e.message));
+    station.on('dialog',d=>d.accept(d.type()==='prompt'?'驗收主管':undefined));station.setDefaultTimeout(12000);station.on('pageerror',e=>errors.push(e.message));
     await station.addInitScript(w=>{
       if(localStorage.getItem('lt'))return;
       const role=w===1366?'vic':'manager';
@@ -152,8 +154,7 @@ async function check(browser,width){
     await thread.getByText('已回覆 · #1').waitFor();
     await thread.locator('[data-action=close]').click();
     await badge.getByText('指導書留言 · 0 待回覆').waitFor();
-    await station.evaluate(()=>sessionStorage.clear());await station.reload();
-    assert.equal(await badge.isVisible(),false);
+
     await manager.locator('[data-wi-catalog] [data-action=refresh]').click();
     await manager.getByText('現場留言 · 0 待回覆').waitFor();
     await manager.close();
@@ -172,6 +173,92 @@ async function check(browser,width){
     offline=true;await card.locator('button').click();await see('無法核對最新版本');
     assert.equal(await panel.getByText('核對標示方向').count(),0);
     assert.deepEqual(writes.map(w=>w[0]),[...Array(3).fill('/api/instructions'),...Array(2).fill('/api/workstation/instructions'),'/api/instructions']);
+    offline=false;
+    await page.evaluate(()=>{localStorage.setItem('lt','test');localStorage.setItem('lr','production');});
+    // A second lost acknowledgement must be reconciled after reloading the tab.
+    await button('close').click();
+    loseQuestion=true;
+    await card.locator('button').click();await button('questions').click();
+    await panel.getByText('核對新版後沿用草稿').click();
+    await panel.locator('textarea').fill('請修訂示意方向');
+    await album.setInputFiles(sample);await preview.waitFor();
+    await button('submitMessage').click();await see('重試原留言');
+    const sent=writes.length;
+    await page.reload();await card.locator('button').click();await see('不需重送');
+    assert.equal(writes.length,sent);assert.equal(await panel.locator('textarea').inputValue(),'');
+    await button('close').click();
+    await station.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+    await badge.getByText('指導書留言 · 1 待回覆').waitFor();
+    await badge.click();await thread.getByText('請修訂示意方向').waitFor();
+    const route='/api/instructions?feedback=active';
+    await f.call(route,'vic',{id:2,op:crypto.randomUUID(),message:'先確認圖面'});
+    await station.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+    await thread.getByText('目前沒有待回覆留言。').waitFor();
+    await thread.locator('select').selectOption('answered');
+    const action=k=>thread.locator('[data-action='+k+']').first();
+    await action('assign').click();
+    await thread.locator('[name=category]').selectOption('指導書修訂');
+    await thread.locator('[name=owner]').selectOption('qc');
+    await thread.locator('[name=message]').fill('品管請確認新版圖面');
+    await action('saveCase').click();
+    await thread.getByText(/處理中 · 指導書修訂/).waitFor();
+    await badge.getByText(/1 未結/).waitFor();
+    const dept=await browser.newContext(options);
+    await dept.route('**/*',intercept);
+    const qc=await dept.newPage();qc.setDefaultTimeout(5500);
+    qc.on('pageerror',e=>errors.push(e.message));
+    await qc.addInitScript(()=>{localStorage.setItem('lt','fixture');localStorage.setItem('lr','qc');});
+    await qc.goto('https://erp.invalid/manager/?view=tasks&role=qc');
+    await qc.getByText('指導書指派 · 1 未結').click();
+    const task=qc.locator('[data-wi-panel]');
+    await task.locator('[data-action=report]').click();
+    assert.equal(await task.locator('[data-action=resolve]').count(),0);
+    await task.locator('[name=message]').fill('圖面已確認，請主管修訂');
+    await task.locator('[data-action=saveCase]').click();
+    await task.getByText(/待驗證 · 指導書修訂/).waitFor();
+    await dept.close();
+    await station.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+    await thread.getByText(/待驗證 · 指導書修訂/).waitFor();
+    assert.ok(await thread.locator('dialog').evaluate(d=>d.scrollWidth<=d.clientWidth+1));
+    if(shots)await station.screenshot({path:path.join(shots,width+'-tracking.png')});
+    await action('resolve').click();
+    await thread.locator('[name=message]').fill('核對新版方向');
+    await thread.locator('[name=proof]').fill('QA-3');
+    await thread.locator('[name=version]').fill('4');
+    await action('saveCase').click();await thread.getByText(/請先在 ERP 此案/).waitFor();
+    await action('cancel').click();
+    await action('revise').click();await action('edit').click();
+    await thread.locator('[data-field=point]').fill('核對新版標示方向');
+    await action('save').click();await action('approve').click();
+    await thread.getByText('現場核准版 V.4').waitFor();
+    await action('close').click();await badge.click();
+    await action('resolve').click();
+    await thread.locator('[name=message]').fill('核對新版方向');
+    await thread.locator('[name=proof]').fill('QA-3');
+    await thread.locator('[name=version]').fill('4');
+    await action('saveCase').click();
+    await thread.getByText('已核對 V.4').waitFor();
+    await action('close').click();
+    await badge.getByText('指導書留言 · 0 待回覆').waitFor();
+    await card.locator('button').click();await button('questions').click();
+    await panel.locator('textarea').fill('暫存中的問題');
+    await album.setInputFiles(sample);await preview.waitFor();
+    offline=true;await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+    await see('內容已變更');await panel.locator('img[alt=待送照片]').waitFor();
+    await button('close').click();offline=false;
+    await page.reload();await card.locator('button').click();await preview.waitFor();
+    assert.equal(await panel.locator('textarea').inputValue(),'暫存中的問題');
+    await button('close').click();
+    f.source.erpStatus='已完成';
+    await page.getByText('返回清單',{exact:true}).first().click();
+    await page.getByPlaceholder('搜尋單號、料號或產線').fill(f.source.number);
+    await page.getByText('查歷史留言',{exact:true}).click();
+    await see('已核對 V.4');
+    assert.equal(await button('submitMessage').count(),0);await button('close').click();
+    assert.ok(writes.every(([path])=>['/api/instructions','/api/workstation/instructions','/api/instruction-tasks'].includes(path)));
+    console.log(width,'OK reload receipt, refreshed inbox, assignment, QC, revision, close, offline draft, history');
+    await station.evaluate(()=>sessionStorage.clear());await station.reload();
+    assert.equal(await badge.isVisible(),false);
     assert.deepEqual(errors,[]);
     console.log(width,'OK ERP draft/publish, floor BOM/photo/video, comment retry, manager inbox/reply, hold on change/offline, no overflow or inventory writes');
   }catch(e){

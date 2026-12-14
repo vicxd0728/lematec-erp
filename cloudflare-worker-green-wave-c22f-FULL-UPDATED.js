@@ -23,7 +23,7 @@ export default {
 
     const roleDenied = await enforceErpRouteRole(request, env, cors, url.pathname, request.method);
     if (roleDenied) return roleDenied;
-    if(url.pathname==='/api/instructions'){
+    if(url.pathname==='/api/instructions'||url.pathname==='/api/instruction-tasks'){
       if(!(await erpClientAuthorized(request)))return unauthorizedErpClient(cors);
       const role=cleanText(request.headers.get('X-ERP-Role')).toLowerCase();
       try{
@@ -1237,7 +1237,7 @@ async function erpWorkstation(request,env,cors,url,orderGuarded=false) {
   const erpPlanning=!operatorCode&&url.searchParams.get('view')!=='floor'&&url.searchParams.get('planning')==='1';
   const list=request.method==='GET'&&url.pathname==='/api/workstation/orders';
   const instructions=url.pathname==='/api/workstation/instructions'&&(request.method==='GET'||
-    (request.method==='POST'&&url.searchParams.has('feedback')));
+    (request.method==='POST'&&(url.searchParams.has('feedback')||url.searchParams.has('adopt'))));
   const read=(request.method==='GET'&&url.pathname==='/api/workstation/order')||instructions;
   const write=request.method==='POST'&&url.pathname==='/api/workstation/events';
   const access=request.method==='GET'&&url.pathname==='/api/workstation/access';
@@ -1279,8 +1279,9 @@ async function erpWorkstation(request,env,cors,url,orderGuarded=false) {
     return reply({error:'目前角色不可執行這項工時操作。'},403);
   }
   if(write&&floorView&&!orderWork&&!staffing&&!planningCommand&&!markStarted&&!markIssued&&!floorActions.includes(command?.type))return reply({error:'此操作須由主管在 ERP 處理。'},403);
-  const id=cleanText(write?command?.orderId:url.searchParams.get('id')).toLowerCase();
-  if((summary||read||write)&&!workstationId.test(id))return reply({error:'缺少有效的原訂單 ID。'},400);
+  const lookup=instructions&&request.method==='GET'&&url.searchParams.get('feedback')==='all'?cleanText(url.searchParams.get('lookup')):'';
+  let id=cleanText(write?command?.orderId:url.searchParams.get('id')).toLowerCase();
+  if((summary||read||write)&&!lookup&&!workstationId.test(id))return reply({error:'缺少有效的原訂單 ID。'},400);
   if(!orderGuarded&&write&&['start','mark-production','mark-issued'].includes(command?.type)){
     return guardedOrderOperation(request,env,cors,id,'workstation',command);
   }
@@ -1358,6 +1359,13 @@ async function erpWorkstation(request,env,cors,url,orderGuarded=false) {
         ...((independent||erpPlanning)?{issueState:planned.includes(order)?issued?(issued.has(order.id)?'issued':'pending'):'unknown':null}:{}),
       }))});
     }
+    if(lookup){
+      const binding=env.PRODUCTION_SCHEDULE_GUARD;
+      const channel=binding.get(binding.idFromName('erp-wi-feedback:v1:'+organization.id));
+      const match=await channel.fetch('https://erp-internal/instruction-feedback',{method:'POST',body:JSON.stringify({scope:'lookup',lookup})});
+      id=(await match.json()).orderId;
+      if(!workstationId.test(id||''))return reply({error:'無法唯一核對留言，請確認完整單號或從原工單查看。'},409);
+    }
     let page;
     try{page=await corderRecoveryNotion(notionToken,id);}
     catch(error){
@@ -1367,11 +1375,14 @@ async function erpWorkstation(request,env,cors,url,orderGuarded=false) {
     const order=workstationCandidate(page);
     if(!order||order.id!==id)return reply({error:'找不到相符的 ERP 訂單。'},404);
     if(instructions){
-      if(!workstationOpenStatuses.includes(order.erpStatus)||order.kind==='other'||!order.productId)
+      if(lookup&&order.number!==lookup)return reply({error:'原單號已變更，請由原工單查看。'},409);
+      const thread=request.method==='GET'&&url.searchParams.has('feedback');
+      if((!workstationOpenStatuses.includes(order.erpStatus)&&!(thread&&order.erpStatus==='已完成'))||order.kind==='other'||!order.productId)
         return reply({error:'原單狀態或產品關聯待核對，請回 ERP 確認。'},409);
-      const {data,status}=await store({kind:'instruction-origin',source:order,includeOrderWork:true});
+      if(thread)return instructionRequest({request,env,cors,org:organization.id,role:actorRole,order,all:path=>supabaseAll(env,path)});
+      const {data,status}=await store({kind:'instruction-origin',source:order,batchId:url.searchParams.get('batch'),includeOrderWork:true});
       if(status!==200)return reply(data,status);
-      return instructionRequest({request,env,cors,org:organization.id,role:actorRole,order,asOf:data.asOf,all:path=>supabaseAll(env,path)});
+      return instructionRequest({request,env,cors,org:organization.id,role:actorRole,order,batch:data.batch,asOf:data.asOf,all:path=>supabaseAll(env,path)});
     }
     if(staffing){
       if(order.kind==='other')return reply({error:'此訂單類型尚無生產工期試算。'},409);
@@ -5076,6 +5087,7 @@ async function aiNoteProxyMutationAllowed(method, endpoint, body, scope, token) 
 
 const ERP_ROUTE_ROLES = {
   '/api/instructions': ['vic','manager'],
+  '/api/instruction-tasks': ['warehouse','purchase','production','qc'],
   '/api/inventory/sync': ['vic', 'manager', 'sales', 'warehouse', 'purchase'],
   '/api/inventory/adjust': ['vic', 'manager', 'sales', 'warehouse', 'purchase'],
   '/api/inventory/adjust-batch': ['vic', 'manager', 'sales', 'warehouse', 'purchase'],

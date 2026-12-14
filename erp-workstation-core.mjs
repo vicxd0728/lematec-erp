@@ -895,17 +895,23 @@ function atomicWorkstation(sql,payload,now) {
   if(kind==='instruction-origin'){
     if(!workstationId.test(source?.id)||!workstationId.test(source.productId))reject(409,'原單缺少有效產品。');
     if(planningLink(sql,source.id))reject(409,'這張單已關聯組立單，請由原組立單查看作業指導書。');
-    let asOf=null;
+    const batches=[];
     for(const row of sql.exec('SELECT id,job FROM floor_batches WHERE order_id=?',source.id)){
       if(JSON.parse(row.job).productId!==source.productId)reject(409,'原單產品與既有批次不一致，請核對後再查閱。');
-      const start=readEvents(sql,row.id).find(event=>event.type==='start');
+      const events=readEvents(sql,row.id);
+      const start=events.find(event=>event.type==='start');
+      const batch={id:row.id,label:JSON.parse(row.job).batch||row.id,at:null,open:false};
+      batches.push(batch);
       if(start){
         const at=Date.parse(start.receivedAt);
         if(!Number.isFinite(at))reject(409,'開工版本無法核對，請聯繫組長。');
-        asOf=asOf===null?at:Math.min(asOf,at);
+        batch.at=at;
+        batch.open=['running','paused','review'].includes(events.at(-1).to);
       }
     }
-    return {asOf};
+    const batch=payload.batchId?batches.find(b=>b.id===payload.batchId):batches.length===1?batches[0]:null;
+    if(!batch&&(payload.batchId||batches.length>1))reject(409,'請選擇本次作業批次，再開啟指導書。');
+    return {asOf:batch?.at||null,batch};
   }
   if(kind==='staffing'){
     if(!staffingActions.includes(command?.type)||!workstationId.test(source?.id||''))reject(400,'缺少有效的原訂單或試算操作。');

@@ -79,7 +79,7 @@
   }
   const status=d=>d.current?'核准版 V.'+d.current.n:(d.reason||'尚無核准版，請向組長確認。');
   const productTitle=p=>'<h2>'+esc(p.sku)+'</h2>'+(p.name!==p.sku?'<p>'+esc(p.name)+'</p>':'');
-  const actorName=role=>({vic:'Vic',manager:'廠長',warehouse:'倉管',purchase:'採購',production:'生管／現場',floor:'現場'})[role]||'現場';
+  const actorName=role=>({vic:'Vic',manager:'廠長',warehouse:'倉管',purchase:'採購',qc:'品管',production:'生管／現場',floor:'現場'})[role]||'現場';
   async function inbox(query,body){
     const r=await fetch(PROXY+'/api/instructions?'+query.slice(1),{
       headers:erpWorkerHeaders({'Content-Type':'application/json'}),cache:'no-store',signal:AbortSignal.timeout(18000),
@@ -92,37 +92,125 @@
     const tab=document.querySelector('[data-progress-view="wi"]');
     if(!tab)return;
     const owner=TOKEN,role=ROLE,n=++countRequest;
-    let count=null;
+    let count=null,stats;
     try{
       const r=await inbox('&feedback=count');
-      if(r.ok&&Number.isInteger(r.data.pending))count=r.data.pending;
+      if(r.ok&&Number.isInteger(r.data.pending)){count=r.data.pending;stats=r.data;}
     }catch{/* Never present an unknown count as zero. */}
     if(n!==countRequest||!tab.isConnected||owner!==TOKEN||role!==ROLE)return;
-    tab.textContent='工作指導書'+(count?' · '+count+' 待回覆':'');
+    syncInbox(stats);
+    const extra=stats?.active?' · '+stats.active+' 未結':'';
+    tab.textContent='工作指導書'+(count?' · '+count+' 待回覆':'')+extra;
     const btn=document.querySelector('[data-wi-catalog]')?.firstElementChild?.shadowRoot?.querySelector('[data-action=inbox]');
     if(btn){
-      btn.textContent='現場留言 · '+(count===null?'待查':count+' 待回覆');
-      btn.className=count?'warn':'';
+      btn.textContent='現場留言 · '+(count===null?'待查':count+' 待回覆')+extra;
+      btn.className=count||stats?.active?'warn':'';
     }
   }
-  function openInbox(valid,send,changed){
+  function syncInbox(stats){live?.sync?.(stats);}
+  function history(number,send,valid){
+    const ui=panel(valid,number+' · 歷史留言');
+    ui.render('');
+    feedbackPanel(ui,ui.main,send,{history:true});
+  }
+  function openInbox(valid,send,changed,tasks=false){
     if(!valid())return;
     const ui=panel(valid,'工作指導書');
     ui.render('');
-    feedbackPanel(ui,ui.main,send,null,changed);
+    ui.sessionValid=valid;
+    feedbackPanel(ui,ui.main,send,null,changed,tasks);
     changed();
   }
-  function feedbackPanel(ui,box,send,manual,changed){
+  function feedbackPanel(ui,box,send,manual,changed,tasks=false){
     const admin=!manual;
-    let filter=admin?'pending':'all',seq=0,pending=null;
+    let filter=tasks?'active':admin?'pending':'all',seq=0,pending=null,stamp,first=true;
+    const sync=stats=>{
+      if(!ui.ok()||!stats||stamp===stats.stamp)return;
+      if(select.disabled){notice.textContent='其他人已更新清單，已保留輸入。請先核對最新狀態。';return;}
+      if(stamp!==undefined)list();
+    };
     const steps=manual?.current?.doc.steps||[];
-    box.innerHTML=`<div class="row"><h3 class="grow">${admin?'現場留言':'留言給主管'}</h3>
-      ${admin?'<select aria-label="回覆狀態"><option value="pending">待回覆</option><option value="answered">已回覆</option></select>':''}
+    box.innerHTML=`<div class="row"><h3 class="grow">${tasks?'我的指派':admin?'現場留言':manual.history?'歷史留言與回覆':'留言給主管'}</h3>
+      ${admin?'<select aria-label="回覆狀態"><option value="pending">待回覆</option><option value="active">異常追蹤</option><option value="answered">一般已回覆</option><option value="closed">已結案</option></select>':''}
       ${btn('refreshMessages','重新讀取')}</div>
       <div data-form></div><p role="status"></p><div data-thread></div>`;
     const messages=box.querySelector('[data-thread]'),notice=box.querySelector('[role=status]'),form=box.querySelector('[data-form]');
     const refresh=box.querySelector('[data-action=refreshMessages]'),select=box.querySelector('select');
     const query=()=>'&feedback='+filter;
+    function actions(row,m){
+      const events=m.events||[],last=events.at(-1),closed=last?.action==='close';
+      const labels={assign:'指派',report:'處理回報',close:'已結案'};
+      const today=new Date(Date.now()+28800000).toISOString().slice(0,10);
+      if(last){
+        const late=!closed&&last.due<today;
+        row.insertAdjacentHTML('beforeend',`<section class="${late?'warn':'flag'}">
+          <b>${closed?'已結案':late?'已逾期':last.action==='report'?'待驗證':'處理中'} · ${esc(last.category)} · ${actorName(last.owner)}</b>
+          <p>期限 ${esc(last.due)}</p>
+          <p>${esc(last.body)}</p>${last.proof?info('驗證證據',last.proof):''}
+          ${closed&&last.version?'<b>已核對 V.'+last.version+'</b>':''}
+          <details><summary>處理紀錄（${events.length}）</summary>${events.map(v=>`<p><small>${date(v.at)} · ${actorName(v.actor)}</small><br>
+          ${labels[v.action]} · ${actorName(v.owner)} · ${esc(v.due)}<br>${esc(v.body)} ${esc(v.proof)}</p>`).join('')}</details></section>`);
+      }
+      if(!admin||closed)return;
+      const bar=document.createElement('div');bar.className='row';
+      if(!tasks)bar.innerHTML=btn('assign',last?'重新指派':'轉異常追蹤');
+      if(last){
+        bar.innerHTML+=btn('report','回報處理','primary');
+        if(!tasks){
+          if(last.category==='指導書修訂'){
+            bar.innerHTML+=`<p>請從此案開啟指導書，修訂草稿並覆核發布後，再以新核准版號結案。</p>`;
+            bar.innerHTML+=btn('revise','開啟原指導書');
+          }
+          bar.innerHTML+=btn('resolve','驗證結案');
+        }
+      }
+      row.append(bar);
+      bar.onclick=e=>{
+        if(!e.target.dataset.action||!ui.ok())return;
+        if(e.target.dataset.action==='revise')return inventory(m.material,changed,{send,valid:ui.sessionValid,issue:m.n});
+        const action=e.target.dataset.action==='resolve'?'close':e.target.dataset.action;
+        ++seq;select.disabled=refresh.disabled=true;messages.replaceChildren(row);
+        row.querySelector('[data-action=reply]')?.remove();
+        const revise=last?.category==='指導書修訂';
+        const choices=(items,value,label)=>items.map(k=>`<option value="${esc(k)}" ${k===value?'selected':''}>${label(k)}</option>`).join('');
+        bar.onclick=null;
+        bar.innerHTML=`<div class="grow">
+          ${action==='assign'?`<label>異常類別<select name="category">${choices(revise?['指導書修訂']:['組裝','品質','物料','指導書修訂'],last?.category,esc)}</select></label>
+          <label>主責角色<select name="owner"><option value="">選擇主責</option>${choices(['production','qc','warehouse','purchase','manager','vic'],last?.owner,actorName)}</select></label>
+          <label>處理期限<input type="date" name="due" min="${today}" value="${last?.due>=today?last.due:today}"></label>`:''}
+          <label>${action==='close'?'驗證結果':action==='assign'?'異常說明與下一步':'處理進度'}<textarea name="message" maxlength="800"></textarea></label>
+          ${action==='close'?`<label>驗證證據或紀錄編號<input name="proof" maxlength="500"></label>
+            ${revise?'<label>新核准版號（僅填數字）<input type="number" min="1" name="version"></label>':''}`:''}
+          <p role="status"></p><div class="row">${btn('saveCase',action==='close'?'確認結案':'送出'+labels[action],'primary')}${btn('cancel','取消')}</div></div>`;
+        const field=k=>bar.querySelector('[name='+k+']')?.value.trim();
+        const status=bar.querySelector('[role=status]'),save=bar.querySelector('[data-action=saveCase]');
+        bar.oninput=()=>ui.dirty(true);
+        bar.querySelector('[data-action=cancel]').onclick=()=>{ui.dirty(false);select.disabled=refresh.disabled=false;list();};
+        save.onclick=async()=>{
+          if(!ui.ok()||save.disabled)return;
+          pending??={action,id:m.n,op:crypto.randomUUID(),material:m.material,expected:last?.seq||0,answered:!!m.answer,
+            message:field('message'),category:field('category')||last?.category,owner:field('owner'),due:field('due'),proof:field('proof'),version:Number(field('version')||0)};
+          ui.busy(true);save.disabled=true;
+          try{
+            const r=await send(query(),pending);
+            if(!ui.ok())return;
+            if(!r.ok&&r.status<500&&r.status!==408){
+              status.textContent=r.data.error;pending=null;
+              for(const f of bar.querySelectorAll('[name]'))f.disabled=false;
+              return;
+            }
+            if(!r.ok||r.data.saved!==m.n)throw Error();
+            pending=null;ui.dirty(false);select.disabled=refresh.disabled=false;
+            filter=select.value=action==='close'?'closed':'active';
+            notice.textContent='已記錄 · #'+m.n;list();changed?.();
+          }catch{
+            status.textContent='尚未確認送達，請依原內容重試。';
+            for(const f of bar.querySelectorAll('[name]'))f.disabled=true;
+          }finally{ui.busy(false);save.disabled=false;}
+        };
+        bar.scrollIntoView({block:'center'});
+      };
+    }
     function composer(target,id){
       target.innerHTML=`${admin?'':`<label>問題位置<select aria-label="問題位置"><option value="0">整份指導書／BOM</option>
         ${steps.length?'<option value="-1">前置作業</option>':''}
@@ -174,6 +262,62 @@
         refresh.disabled=value;
         for(const b of messages.querySelectorAll('button'))if(b!==submit)b.disabled=value;
       };
+      const cache=manual?.cache,old=cache?.get();
+      const persist=()=>{
+        if(!cache)return true;
+        const draft=input.value||photo||pending?{text:input.value,step:Number(step.value),photo,pending,
+          version:manual.current?.n||0,fingerprint:manual.product.fingerprint}:null;
+        if(!cache.set(draft)){status.textContent='分頁儲存空間不足，請保留畫面、減少照片或清理舊草稿。';return false;}
+        return true;
+      };
+      const discard=()=>{
+        pending=null;input.value='';step.value='0';setPhoto();lock(false);ui.dirty(false);submit.textContent='送出留言';persist();
+      };
+      if(cache){
+        input.oninput=()=>{persist();ui.dirty(false);};
+        step.onchange=persist;
+        if(old){
+          pending=old.pending;input.value=old.text||'';
+          const mismatch=(manual.current?.n||0)!==old.version||manual.product.fingerprint!==old.fingerprint;
+          step.value=mismatch?'0':String(old.step);
+          if(old.photo){
+            photo=old.photo;
+            attach.querySelector('[data-preview]').hidden=false;
+            attach.querySelector('img').src=photo;
+          }
+          if(pending||mismatch){
+            lock(true);submit.disabled=true;
+            const recover=document.createElement('button');recover.type='button';
+            recover.textContent='核對新版後沿用草稿';
+            recover.onclick=()=>{
+              if(!ui.ok()||!confirm('已核對最新內容，將沿用照片與文字並重新選擇問題位置？'))return;
+              pending=null;lock(false);submit.disabled=false;step.value='0';persist();recover.remove();status.textContent='請重新確認問題位置與內容。';
+            };
+            if(mismatch&&!pending){status.textContent='版本已變動，請先核對新版。';status.after(recover);}
+            if(pending){
+              submit.textContent='重試原留言';
+              const reconcile=async()=>{
+                status.textContent='正在核對原留言收據…';
+                try{
+                  const r=await send(query()+'&receipt='+pending.op);
+                  if(!ui.ok()||!target.isConnected)return;
+                  if(!r.ok||!Object.hasOwn(r.data,'saved'))throw Error();
+                  if(r.data.saved){
+                    discard();status.textContent='已送達主管留言區 · #'+r.data.saved+'，不需重送。';
+                    submit.disabled=false;
+                  }else if(mismatch){
+                    status.textContent='未查到收據且版本已變更。請重新核對，不會自動重送。';
+                    status.after(recover);
+                  }else{
+                    status.textContent='未查到收據，可重試原留言。';submit.disabled=false;
+                  }
+                }catch{status.textContent='收據仍待查，請關閉後重新查閱。';}
+              };
+              reconcile();
+            }
+          }else status.textContent='已還原本分頁草稿。';
+        }
+      }
       if(admin)target.querySelector('[data-action=cancelReply]').onclick=()=>{lock(false);ui.dirty(false);list();};
       submit.onclick=async()=>{
         if(!ui.ok()||submit.disabled)return;
@@ -181,12 +325,13 @@
         pending??={op:crypto.randomUUID(),message:input.value.trim()||'請協助確認附圖。',...(admin?{id}:{
           photo,
           version:manual.current?.n||0,material:manual.product.id,fingerprint:manual.product.fingerprint,step:Number(step.value)})};
+        if(!persist()){pending=null;return;}
         lock(true);submit.disabled=true;ui.busy(true);status.textContent='送出中…';
         try{
           const r=await send(query(),pending);
           if(!ui.ok())return;
           if(!r.ok&&r.status<500&&r.status!==408){
-            pending=null;lock(false);status.textContent=r.data.error||'請核對內容後重試。';return;
+            pending=null;lock(false);persist();status.textContent=r.data.error||'請核對內容後重試。';return;
           }
           if(!r.ok||!r.data.saved)throw Error();
           const receipt='已'+(admin?'回覆':'送達主管留言區')+' · #'+r.data.saved;
@@ -207,8 +352,17 @@
       try{
         const r=await send(query()+(before?'&before='+before:''));
         if(!ui.ok()||token!==seq)return;
-        if(!r.ok||!Array.isArray(r.data.rows))throw Error();
-        note.textContent=r.data.rows.length||before?'':admin?(filter==='pending'?'目前沒有待回覆留言。':'尚無已回覆留言。'):'這張工單還沒有留言。';
+        if(!r.ok||!Array.isArray(r.data.rows)){note.textContent=r.data?.error||'讀取失敗，請重新讀取。';return;}
+        if(admin&&!before){
+          stamp=r.data.stamp||'empty';
+          select.querySelector('[value=active]').textContent='異常追蹤（'+(r.data.active||0)+'）';
+          if(!tasks){
+            select.querySelector('[value=pending]').textContent='待回覆（'+r.data.pending+'）';
+            if(first&&!r.data.pending&&r.data.active){first=false;filter=select.value='active';return list();}
+          }
+          first=false;
+        }
+        note.textContent=r.data.rows.length||before?'':admin?(filter==='pending'?'目前沒有待回覆留言。':'此類別目前沒有紀錄。'):'這張工單還沒有留言。';
         for(const m of r.data.rows){
           const row=document.createElement('section');
           row.innerHTML=`<h3>#${m.n} · ${esc(m.number)} · ${esc(m.sku)}</h3>
@@ -230,11 +384,11 @@
           };
           const reply=row.querySelector('[data-action=reply]');
           if(reply)reply.onclick=()=>{
-            ++seq;messages.replaceChildren(row);reply.remove();
+            ++seq;messages.replaceChildren(row);reply.remove();row.querySelector('[data-action=assign]')?.remove();
             select.disabled=refresh.disabled=true;
             const target=document.createElement('div');row.append(target);composer(target,m.n);target.querySelector('textarea').focus();
           };
-          messages.append(row);
+          actions(row,m);messages.append(row);
         }
         if(r.data.next){
           const next=document.createElement('button');next.dataset.more='';next.textContent='更早留言';next.onclick=()=>list(r.data.next);messages.append(next);
@@ -242,11 +396,22 @@
       }catch{if(ui.ok()&&token===seq)note.textContent='讀取留言失敗，請重新讀取。';}
     }
     refresh.onclick=()=>list();
-    if(admin)select.onchange=()=>{filter=select.value;notice.textContent='';list();};
-    else composer(form);
+    if(admin){
+      if(tasks)for(const option of select.querySelectorAll('[value=pending],[value=answered]'))option.remove();
+      select.value=filter;select.onchange=()=>{filter=select.value;notice.textContent='';list();};
+      ui.root.sync=sync;
+    }else if(!manual.history)composer(form);
     list();
   }
-  function attach(host,source,load,valid){
+  async function draftCache(identity,d){
+    const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([identity,d.orderId,d.product.id])));
+    const key='wi-draft-'+Array.from(new Uint8Array(bytes),v=>v.toString(16).padStart(2,'0')).join('');
+    return {
+      get(){try{return JSON.parse(sessionStorage.getItem(key)||'null');}catch{return null;}},
+      set(v){try{if(v)sessionStorage.setItem(key,JSON.stringify(v));else sessionStorage.removeItem(key);return true;}catch{return false;}}
+    };
+  }
+  function attach(host,source,load,valid,identity){
     const root=shadow(host);
     root.host.dataset.wiOrder=source.id;
     const strip=document.createElement('div');strip.className='strip';root.append(strip);
@@ -259,7 +424,7 @@
         throw Error('原單產品有異動，請重新讀取工單。');
       return d;
     };
-    const label=(msg,action)=>{strip.innerHTML='<div class="grow"><b>工作指導書</b><br><small>'+esc(msg)+'</small></div>'+btn(action,action==='open'?'查看內容':'重新讀取','primary');};
+    const label=(msg,action)=>{strip.innerHTML='<div class="grow"><b>工作指導書</b><br><small>'+esc(msg)+'</small></div>'+btn(action,action==='open'?'查看內容':'重新讀取','primary')+(action==='reload'?btn('history','歷史留言'):'');};
     async function refresh(){
       if(!source.productId){strip.textContent='工作指導書 · 原單缺少唯一產品關聯，請通知生管核對。';return;}
       strip.textContent='正在核對工作指導書…';
@@ -271,19 +436,48 @@
     strip.onclick=async e=>{
       if(!e.target.dataset.action)return;
       if(e.target.dataset.action==='reload')return refresh();
+      if(e.target.dataset.action==='history')return history(source.number,load,valid);
       const ui=panel(valid,source.number+' · 工作指導書');
       try{
         const d=await check();
-        ui.render(productTitle(d.product)+'<div class="'+(d.current?'flag':'warn')+'">'+esc(status(d))+'</div>'+
+        d.cache=await draftCache(identity,d);
+        ui.render(productTitle(d.product)+(d.batch?'<p>作業批次 · '+esc(d.batch.label)+'</p>':'')+'<div class="'+(d.current?'flag':'warn')+'">'+esc(status(d))+'</div>'+
           btn('questions','留言與回覆')+'<section data-questions hidden></section>'+
           bom(d.product,'工單產品 BOM',!d.current)+(d.current?guide(d.current,true):''));
         if(!ui.ok())return;
         const box=ui.main.querySelector('[data-questions]');
+        if(d.candidate){
+          const c=d.candidate,pane=document.createElement('section');
+          pane.innerHTML=`<details><summary>主管核對本批新版 · ${esc(d.batch.label)} → V.${c.version}</summary>
+            <p>原版 ${c.from?'V.'+c.from:'未發布'}。以下僅供核對，確認後才供本批使用。</p>
+            ${guide({...c,at:c.at})}
+            <label>本批適用原因<input maxlength="400"></label>${btn('adopt','確認本批採用新版','primary')}</details>`;
+          box.after(pane);
+          const reason=pane.querySelector('input'),apply=pane.querySelector('button');
+          let op;
+          apply.onclick=async()=>{
+            if(!ui.ok()||apply.disabled)return;
+            if(!reason.value.trim())return ui.error('請說明本批為何適用新版。');
+            if(!confirm('確認 '+d.batch.label+' 改用 V.'+c.version+'？其他批次不變。'))return;
+            op??={op:crypto.randomUUID(),kind:'adopt',material:d.product.id,batch:d.batch.id,confirmed:true,reason:reason.value.trim(),
+              from:c.from,version:c.version,fingerprint:d.product.fingerprint};
+            ui.busy(true);reason.readOnly=true;
+            try{
+              const result=await load('&adopt=1',op);
+              if(!ui.ok())return;
+              if(!result.ok||result.data.saved!==c.version){ui.error(result.data.error||'請重新開啟確認版本。');return;}
+              reset();await refresh();
+            }catch{ui.error('結果未確認，請用原操作重試或重新查閱。');}
+            finally{ui.busy(false);}
+          };
+        }
+        if(d.adoption&&d.current)box.after(Object.assign(document.createElement('p'),{textContent:'本批由 '+actorName(d.adoption.actor)+' 於 '+date(d.adoption.at)+' 確認 · '+d.adoption.reason}));
+        if(d.cache.get()){box.hidden=false;feedbackPanel(ui,box,load,d);}
         ui.main.onclick=e=>{
           const ask=e.target.dataset.ask;
           if(!ask&&e.target.dataset.action!=='questions')return;
           if(box.hidden){box.hidden=false;feedbackPanel(ui,box,load,d);}
-          if(ask&&!box.querySelector('select').disabled&&!box.querySelector('textarea').value.trim())box.querySelector('select').value=ask;
+          if(ask&&!box.querySelector('select').disabled&&!box.querySelector('textarea').value.trim()){box.querySelector('select').value=ask;box.querySelector('select').onchange();}
           box.scrollIntoView({block:'center'});
         };
         let checking=false;
@@ -293,15 +487,20 @@
           checking=true;
           try{
             const next=await check();
-            if(next.product.fingerprint===d.product.fingerprint&&next.current?.n===d.current?.n&&next.product.sku===d.product.sku)return;
+            if(next.product.fingerprint===d.product.fingerprint&&next.current?.n===d.current?.n&&next.product.sku===d.product.sku&&
+              next.batch?.id===d.batch?.id&&next.candidate?.version===d.candidate?.version)return;
           }catch{/* An unverified open copy must not keep presenting steps. */}
           finally{checking=false;}
           if(ui.ok()){
             const draft=box.querySelector('textarea')?.value||'';
+            const image=box.querySelector('[data-preview]:not([hidden]) img')?.src;
             ui.render('<p class="warn">內容已變更或連線中斷，請關閉後重新查閱指導書。</p>');
+            if(image){
+              const img=new Image();img.alt='待送照片';img.src=image;ui.main.append(img);
+            }
             if(draft){
               const label=document.createElement('label'),copy=document.createElement('textarea');
-              label.textContent='請先複製留言，重開後檢查是否已送達。';
+              label.textContent='重開後會核對本分頁草稿與收據，可先複製留言。';
               copy.value=draft;copy.readOnly=true;copy.rows=4;label.append(copy);ui.main.append(label);
             }
             ui.root.cleanup();
@@ -322,14 +521,20 @@
     canvas.getContext('2d').drawImage(image,0,0,canvas.width,canvas.height);image.close();
     return canvas.toDataURL('image/jpeg',0.75);
   }
-  function inventory(id,refresh){
-    const owner=TOKEN,role=ROLE;
-    const ui=panel(()=>TOKEN===owner&&ROLE===role,'工作指導書');
+  function inventory(id,refresh,revision){
+    const owner=revision?null:TOKEN,role=revision?null:ROLE;
+    const ui=panel(revision?.valid||(()=>TOKEN===owner&&ROLE===role),revision?'指導書修訂 · 留言 #'+revision.issue:'工作指導書');
     const {main,render,ok,error}=ui;
     let state,doc,pending;
-    const endpoint=PROXY+'/api/instructions?material='+encodeURIComponent(id);
+    const endpoint=revision?null:PROXY+'/api/instructions?material='+encodeURIComponent(id);
     async function query(version=0,command){
       if(!ok())throw Error('請重新登入。');
+      if(revision){
+        const r=await revision.send('&material='+encodeURIComponent(id)+'&v='+version,command);
+        if(!r.ok)throw Object.assign(Error(r.data.error||'請重新讀取指導書。'),{status:r.status});
+        if(!ok()||(command?!r.data.saved:r.data.product?.id!==id))throw Error('回傳內容無法確認。');
+        return r.data;
+      }
       const options={headers:erpWorkerHeaders({'Content-Type':'application/json'}),cache:'no-store',signal:AbortSignal.timeout(24000)};
       if(command){options.method='POST';options.body=JSON.stringify(command);}
       const response=await fetch(endpoint+'&v='+version,options);
@@ -346,7 +551,7 @@
     function view(){
       const {product:p,current:c,version,history,active,changed,editable}=state;
       doc=null;ui.dirty(false);
-      const top=productTitle(p);
+      const top=productTitle(p)+(c?.issue?'<p>此版本關聯留言 #'+esc(c.issue)+'</p>':'');
       if(!editable)return render(top+'<p class="'+(c?'flag':'warn')+'">'+esc(status(state))+'</p>'+bom(p,'目前 BOM',!c)+(c?guide(c):''));
       const current=c?.n===version,stale=c?.doc&&c.bom!==p.fingerprint;
       render(top+`<div class="${!active||changed?'warn':'flag'}">${changed?'BOM 已變更，現場已停止顯示舊版。':active?'現場核准版 V.'+active.n:'尚無核准版，現場只顯示 BOM。'}</div>
@@ -355,7 +560,7 @@
         ${!current&&c?'<p class="warn">歷史紀錄，非最新版本。</p>':''}
         ${stale?'<p class="warn">此版用料與現況不同。請比對新舊 BOM 後另存草稿。</p>'+bom(c.product,'本版原始 BOM',true):''}
         <section><div class="row">${btn('edit',c?.doc?'以此版編輯草稿':'建立草稿','primary')}
-          ${current&&c.kind==='draft'&&!stale&&p.parts.length?btn('approve','覆核並發布'):''}
+          ${current&&c.kind==='draft'&&(!revision||revision.issue===c.issue)&&!stale&&p.parts.length?btn('approve','覆核並發布'):''}
           ${active?btn('withdraw','撤下現場 V.'+active.n,'danger'):''}</div>
           <p class="hint">儲存草稿不會發布。僅適用此料號的通用作業，客製差異請另核對。</p>
         </section>${c?.doc?'<h3>'+labels[c.kind]+' V.'+c.n+' · '+esc(c.product.sku)+'</h3>'+guide(c):''}`);
@@ -438,7 +643,7 @@
           link.href=URL.createObjectURL(new Blob([JSON.stringify(data)],{type:'application/json'}));
           link.download=state.product.sku+'-工作指導書草稿.json';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),5000);return;
         }
-        case 'save':return save({kind:'draft',doc});
+        case 'save':return save({kind:'draft',doc,issue:revision?.issue});
         case 'retry':return save();
         case 'approve':{
           const reviewer=prompt('請輸入覆核人姓名。')?.trim();
@@ -527,5 +732,5 @@
     get('[data-action=refresh]').onclick=()=>{draw();refreshBadge();};
     draw();
   }
-  window.erpInstructions={attach,inventory,catalog,reset,refreshBadge,openInbox};
+  window.erpInstructions={attach,inventory,catalog,reset,refreshBadge,openInbox,syncInbox,history};
 })();

@@ -2,7 +2,76 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {DatabaseSync}=require('node:sqlite');
 const {randomUUID:id}=require('node:crypto');
-
+if(require.main===module){
+  test('order history, receipt and case lifecycle, role filtering, revision proof and stale writes',async t=>{
+    const f=await fixture();t.after(f.close);
+    const {call,floor,path,source,state,command}=f;
+    const inbox='/api/instructions?feedback=active',thread=floor+'&feedback=all',tasks='/api/instruction-tasks?feedback=active';
+    const publish=async issue=>{await call(path,'vic',await command('draft',{issue}));await call(path,'manager',await command('publish'));};
+    await publish();
+    const d=await call(floor,'production');
+    const question={op:id(),step:1,message:'方向疑義',material:d.product.id,version:2,fingerprint:d.product.fingerprint};
+    await call(thread,'production',question);
+    assert.equal((await call(thread+'&receipt='+question.op,'production')).saved,1);
+    assert.equal((await call(thread+'&receipt='+question.op,'warehouse')).saved,null);
+    const assign={op:id(),action:'assign',category:'指導書修訂',material:d.product.id,expected:0,answered:false,owner:'qc',due:'2099-08-11',id:1,message:'請核對'};
+    const both=await Promise.all([call(inbox,'vic',assign),call(inbox,'vic',assign)]);
+    assert.equal(both.filter(x=>x.duplicate).length,1);
+    assert.equal((await call(inbox)).active,1);
+    assert.equal((await call(inbox)).pending,0);
+    await call(inbox,'manager',{...assign,op:id()},409);
+    assert.equal((await call(tasks,'warehouse')).rows.length,0);
+    assert.equal((await call(tasks,'qc')).rows.length,1);
+    const report={action:'report',op:id(),expected:1,message:'已核對圖面',id:1};
+    await call(tasks,'purchase',report,403);
+    await call(tasks,'qc',report);
+    await call(tasks,'qc',report);
+    const resolve={...assign,op:id(),action:'close',expected:2,proof:'QA-3',message:'已修正',version:4};
+    await call(tasks,'qc',resolve,403);
+    await call(inbox,'manager',resolve,409);
+    await publish(1);
+    await call(inbox,'manager',{...resolve,proof:''},400);
+    await call(inbox,'manager',{...resolve,version:2},409);
+    await call(inbox,'manager',resolve);
+    assert.equal((await call(inbox)).active,0);
+    await call(inbox,'manager',{...assign,op:id(),expected:3},409);
+    source.erpStatus='已完成';state.lines=[];
+    await call(floor,'production',null,409);
+    await call(thread,'production',question,409);
+    const lookup='/api/workstation/instructions?view=floor&feedback=all&lookup='+source.number;
+    const history=await call(lookup,'production');
+    assert.deepEqual(history.rows[0].events.map(e=>e.action),['assign','report','close']);
+    assert.equal((await call(thread,'production')).rows[0].events.at(-1).version,4);
+    await call(lookup+'-NOT-FOUND','production',null,409);
+  });
+  test('manual version adoption is limited to one live batch and requires a matching approved BOM',async t=>{
+    const f=await fixture();t.after(f.close);
+    const {call,floor,path,source,command}=f;
+    source.erpStatus='生產中';await call(floor,'production');
+    const batches=[id(),id()];
+    for(const b of batches){
+      f.db().prepare('INSERT INTO floor_batches VALUES (?,?,?,?)').run(b,source.id,JSON.stringify({productId:source.productId,batch:b}),Date.now());
+      f.db().prepare('INSERT INTO floor_events VALUES (?,?,?)').run(b,1,JSON.stringify({type:'start',to:'running',receivedAt:new Date(Date.now()-5000).toISOString()}));
+    }
+    const publish=async()=>{await call(path,'vic',await command('draft'));await call(path,'manager',await command('publish'));};
+    await publish();
+    const a=floor+'&batch='+batches[0],b=floor+'&batch='+batches[1];
+    await call(floor,'production',null,409);
+    const d=await call(a,'manager');assert.equal(d.current,null);assert.equal(d.candidate.version,2);
+    const approval={op:id(),kind:'adopt',batch:batches[0],material:d.product.id,reason:'確認本批',from:0,version:2,fingerprint:d.product.fingerprint,confirmed:true};
+    await call(a+'&adopt=1','production',approval,403);
+    await call(b+'&adopt=1','manager',approval,409);
+    await call(a+'&adopt=1','manager',approval);
+    assert.ok((await call(a+'&adopt=1','manager',approval)).duplicate);
+    assert.equal((await call(a,'production')).current.n,2);
+    assert.equal((await call(b,'production')).current,null);
+    await publish();
+    assert.equal((await call(a,'production')).current,null);
+    assert.equal((await call(a,'manager')).candidate.from,2);
+    f.line.quantity=5;
+    await call(a+'&adopt=1','manager',{...approval,op:id(),from:2,version:4},409);
+  });
+}
 async function fixture(){
   const {default:worker,ProductionScheduleGuard}=await import('../cloudflare-worker-green-wave-c22f-FULL-UPDATED.js');
   const parent={id:id(),sku:'QA-FLT',name:'測試濾芯組',unit:'組'},child={id:id(),sku:'QA-07',name:'測試子件',unit:'KG'};

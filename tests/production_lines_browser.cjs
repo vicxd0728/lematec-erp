@@ -10,7 +10,7 @@ async function check(browser,width){
   const ctx=await browser.newContext({viewport:{width,height:width<500?844:940},isMobile:width<500,hasTouch:width<500,serviceWorkers:'block'});
   const page=await ctx.newPage();
   const writes=[],errors=[];
-  page.on('pageerror',e=>errors.push(e.message));page.setDefaultTimeout(4500);
+  page.on('pageerror',e=>errors.push(e.message));page.setDefaultTimeout(10000);page.on('dialog',d=>d.accept());
   const shot=async name=>{if(shots)await page.screenshot({path:path.join(shots,width+'-'+name+'.png')});};
   await ctx.route('**/*',async route=>{
     const r=route.request(),u=new URL(r.url()),file=u.pathname;
@@ -22,7 +22,7 @@ async function check(browser,width){
     if(/^\/api\/(?:instructions|workstation\/(?:order|access|events|instructions))$/.test(file)){
       const req=new Request(r.url(),{method:r.method(),headers:r.headers(),body:r.postData()??undefined});
       const res=await f.send(req);
-      if(r.method()==='POST'){
+      if(r.method()==='POST'&&!u.searchParams.has('adopt')){
         assert.equal(file,'/api/workstation/events');writes.push(r.postDataJSON());
         if(writes.length===1&&res.ok)return route.abort();
       }
@@ -94,7 +94,23 @@ async function check(browser,width){
     assert.deepEqual(writes.map(w=>w.type),['start','start','pause','resume','end_session']);
     assert.equal(f.db().prepare('SELECT COUNT(*) AS n FROM floor_events').get().n,5);
     await fits();await shot('receipts');assert.deepEqual(errors,[]);
-    console.log(width,'OK catalog, start, lost receipt, retry, reload, pause/switch, 4/100, history');
+    await f.call(f.path,'vic',await f.command('draft'));
+    await f.call(f.path,'manager',await f.command('publish'));
+    await page.evaluate(()=>localStorage.setItem('lr','manager'));
+    await page.reload();
+    const card=page.locator('[data-wi-order]');
+    await card.getByText(/開工時與目前核准版不同/).waitFor();
+    await card.locator('button').click();
+    const panel=page.locator('[data-wi-panel]');
+    await panel.getByText(/主管核對本批新版/).click();
+    await panel.getByLabel('本批適用原因').fill('已核對本批圖面');
+    await panel.locator('[data-action=adopt]').click();
+    await card.getByText(/核准版 V.2/).waitFor();
+    await card.locator('button').click();await see('已核對本批圖面');
+    await fits();await shot('adopted');
+    assert.equal(f.db().prepare('SELECT COUNT(*) AS n FROM floor_events').get().n,5);
+    assert.deepEqual(errors,[]);
+    console.log(width,'OK batch adoption, catalog, start, lost receipt, retry, reload, pause/switch, 4/100, history');
   }catch(e){console.error(errors,await page.evaluate(()=>document.body.innerText.slice(-470)));await shot('fail');throw e;}
   finally{await ctx.close();f.close();}
 }

@@ -68,11 +68,12 @@ function validateDoc(raw){
 }
 export async function instructionStorage(request,storage){
   try{
-    const {role,product,mode,asOf,revision,command,summary}=await request.json();
+    const {role,product,mode,asOf,revision,command,summary,batch,orderId}=await request.json();
     const admin=mode==='manage'&&canEdit(role);
     if(!admin&&mode!=='read')fail(403,'沒有指導書管理權限。');
-    if(command&&!admin)fail(403,'現場僅可查閱核准版。');
-    const hash=command?await digest([role,command]):null;
+    const adopt=mode==='read'&&canEdit(role)&&command?.kind==='adopt'&&batch?.open&&asOf&&uuid.test(orderId);
+    if(command&&!admin&&!adopt)fail(403,'現場僅可查閱核准版。');
+    const hash=command?await digest(adopt?[role,command,orderId,batch.id,asOf]:[role,command]):null;
     const sql=storage.sql;
     const rows=(query,...args)=>[...sql.exec(query,...args)];
     const one=(query,...args)=>rows(query,...args)[0];
@@ -83,6 +84,24 @@ export async function instructionStorage(request,storage){
       const last=one('SELECT n FROM wi_history ORDER BY n DESC LIMIT 1')?.n||0;
       const published=limit=>one("SELECT n,kind,at,actor,bom FROM wi_history WHERE kind IN ('publish','withdraw') AND at<=? ORDER BY n DESC LIMIT 1",limit);
       const live=published(Number.MAX_SAFE_INTEGER);
+      const hasAdoptions=asOf&&batch&&one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='wi_adoptions'");
+      const previous=hasAdoptions&&one('SELECT version,actor,at,reason FROM wi_adoptions WHERE source=? AND batch=? AND started=? ORDER BY version DESC LIMIT 1',orderId,batch.id,asOf);
+      const original=asOf?published(asOf):live;
+      const priorVersion=previous?.version||(original?.kind==='publish'?original.n:0);
+      if(adopt){
+        const reason=string(command.reason,400);
+        if(!uuid.test(command.op)||!reason||command.confirmed!==true)fail(400,'請確認本批適用並填寫換版原因。');
+        if(!hasAdoptions)sql.exec('CREATE TABLE wi_adoptions (op TEXT PRIMARY KEY, hash TEXT, source TEXT, batch TEXT, started INTEGER, old INTEGER, version INTEGER, actor TEXT, at INTEGER, reason TEXT, UNIQUE(source,batch,started,version))');
+        const receipt=one('SELECT hash,version FROM wi_adoptions WHERE op=?',command.op);
+        if(receipt){
+          if(hash!==receipt.hash)fail(409,'換版操作內容不同，請重新查閱。');
+          return {saved:receipt.version,duplicate:true};
+        }
+        if(command.material!==product.id||command.batch!==batch.id||command.from!==priorVersion||live?.kind!=='publish'||live.n!==command.version||
+          priorVersion>=live.n||command.fingerprint!==product.fingerprint||live.bom!==product.fingerprint)fail(409,'批次、版本或 BOM 已變更，請重新核對。');
+        sql.exec('INSERT INTO wi_adoptions VALUES (?,?,?,?,?,?,?,?,?,?)',command.op,hash,orderId,batch.id,asOf,priorVersion,live.n,role,Date.now(),reason);
+        return {saved:live.n};
+      }
       if(command){
         const {op,expected,kind,fingerprint}=command;
         if(!uuid.test(op)||!['draft','publish','withdraw'].includes(kind))fail(400,'無效的指導書操作。');
@@ -94,12 +113,17 @@ export async function instructionStorage(request,storage){
         if(expected!==last||fingerprint!==product.fingerprint)fail(409,'指導書或 BOM 已變動，請備份草稿後重新開啟核對。');
         const body={};
         if(kind==='draft'){
+          if(command.issue!==undefined){
+            if(!Number.isSafeInteger(command.issue)||command.issue<1)fail(400,'修訂案編號無效。');
+            body.issue=command.issue;
+          }
           body.doc=validateDoc(command.doc);
           body.product=product;
         }else if(kind==='publish'){
           const candidate=one('SELECT kind,bom,body FROM wi_history WHERE n=?',last);
           if(candidate?.kind!=='draft'||candidate.bom!==fingerprint)fail(409,'請先依目前 BOM 儲存新版草稿。');
-          const {doc}=JSON.parse(candidate.body);
+          const {doc,issue}=JSON.parse(candidate.body);
+          if(issue)body.issue=issue;
           body.reviewer=string(command.reviewer??'',120);
           if(!body.reviewer||!doc.author||!doc.prepared||!doc.checks||doc.steps.some(s=>!s.action||!s.point))
             fail(400,'請補齊整理人、前置作業、各步驟內容與重點、品檢條件及覆核人。');
@@ -112,9 +136,10 @@ export async function instructionStorage(request,storage){
       const active=live?.kind==='publish'?live:null;
       if(admin&&summary){
         const latest=one('SELECT kind,n,bom FROM wi_history WHERE n=?',last);
-        return {latest,active};
+        const issue=active&&summary==='case'?JSON.parse(one('SELECT body FROM wi_history WHERE n=?',active.n).body).issue:null;
+        return {latest,active,issue};
       }
-      const target=asOf?published(asOf):active;
+      const target=previous?{kind:'publish',n:previous.version}:original;
       const changed=active&&active.bom!==product.fingerprint;
       const allowed=active&&!changed&&target?.kind==='publish'&&target.n===active.n;
       const read=n=>{
@@ -125,7 +150,8 @@ export async function instructionStorage(request,storage){
       };
       if(admin)return {version:last,active,changed:!!changed,current:read(revision||last),
         history:rows('SELECT n,at,kind,actor FROM wi_history ORDER BY n DESC')};
-      return {current:allowed?read(active.n):null,reason:changed?'BOM 已變更，請主管重新覆核指導書。':
+      const candidate=canEdit(role)&&batch?.open&&asOf&&active&&!changed&&!allowed?{...read(active.n),from:priorVersion,version:active.n}:null;
+      return {current:allowed?read(active.n):null,candidate,adoption:previous||null,reason:changed?'BOM 已變更，請主管重新覆核指導書。':
         active&&!allowed?'開工時與目前核准版不同，請先向組長核對版本。':!active?'尚無核准版，請向組長確認。':''};
     });
     return respond(result);
@@ -186,16 +212,24 @@ function validateCommentPhoto(photo){
 // One inbox per organization. Comments have no effect on guide revisions or order events.
 export async function instructionFeedbackStorage(request,storage){
   try{
-    const {role,scope,command,filter,before,context,photoId}=await request.json();
+    const {role,scope,command,filter,before,context,photoId,receipt,release,lookup}=await request.json();
+    if(scope==='lookup'&&typeof lookup==='string'&&lookup.length<=150){
+      const sql=storage.sql;
+      const ids=[...sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='wi_messages'")].length?
+        [...sql.exec('SELECT DISTINCT orderId FROM wi_messages WHERE number=? LIMIT 2',lookup)]:[];
+      return respond(ids.length===1?ids[0]:{});
+    }
     const admin=scope==='inbox'&&canEdit(role);
-    if(!admin&&(scope!=='order'||!uuid.test(context?.orderId)||!uuid.test(context?.material)))fail(403,'無法確認留言權限。');
+    const tasks=scope==='tasks'&&['warehouse','qc','purchase','production'].includes(role);
+    const caseHash=command?.action?await digest([role,command]):null;
+    if(!tasks&&!admin&&(scope!=='order'||!uuid.test(context?.orderId)||!uuid.test(context?.material)))fail(403,'無法確認留言權限。');
     const sql=storage.sql;
     const rows=(q,...args)=>[...sql.exec(q,...args)];
     const one=(...args)=>rows(...args)[0];
     const result=storage.transactionSync(()=>{
       if(!one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='wi_messages'")){
         if(photoId)fail(404,'找不到這張留言照片。');
-        if(!command)return {pending:0,rows:[]};
+        if(!command)return receipt?{saved:null}:{pending:0,active:0,stamp:'empty',rows:[]};
         sql.exec(`CREATE TABLE wi_messages (
           n INTEGER PRIMARY KEY, op TEXT UNIQUE NOT NULL, actor TEXT NOT NULL, at INTEGER NOT NULL,
           orderId TEXT NOT NULL, number TEXT NOT NULL, material TEXT NOT NULL, sku TEXT NOT NULL,
@@ -205,15 +239,57 @@ export async function instructionFeedbackStorage(request,storage){
         sql.exec('CREATE INDEX wi_pending ON wi_messages(repliedAt,n)');
       }
       const hasPhotos=!!one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='wi_photos'");
+      const hasCases=!!one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='wi_actions'");
       if(command){
         const {op,photo}=command;
         if(photo!==undefined){
-          if(admin)fail(400,'主管回覆僅接受文字。');
+          if(admin||tasks)fail(400,'主管回覆僅接受文字。');
           validateCommentPhoto(photo);
         }
         const message=string(command.message,800);
         if(!uuid.test(op)||!message)fail(400,'請輸入 1 至 800 字留言。');
         const prior=one('SELECT * FROM wi_messages WHERE op=? OR replyOp=?',op,op);
+        const done=hasCases&&one('SELECT messageId,hash FROM wi_actions WHERE op=?',op);
+        if(done){
+          if(done.hash!==caseHash||!(admin||tasks))fail(409,'此編號已用於其他操作。');
+          return {saved:done.messageId,duplicate:true};
+        }
+        if(tasks&&command.action!=='report')fail(403,'限回報本部門受派事項。');
+        if(command.action){
+          if(!admin&&!tasks)fail(403,'現場留言不能變更指派。');
+          if(prior||!Number.isSafeInteger(command.id))fail(409,'請重新核對留言與操作編號。');
+          const item=one('SELECT * FROM wi_messages WHERE n=?',command.id);
+          const last=hasCases&&one('SELECT * FROM wi_actions WHERE messageId=? ORDER BY seq DESC LIMIT 1',command.id);
+          const {action}=command;
+          if(tasks&&last?.owner!==role)fail(403,'此事項未指派給您的部門。');
+          if(!item||!['assign','report','close'].includes(action)||last?.action==='close'||command.expected!==(last?.seq||0)||
+            (!last&&action!=='assign')||(!last&&!!item.answer!==command.answered))fail(409,'此案已更新，請先重新查閱。');
+          const {owner,due,category}=action==='assign'?command:last;
+          const today=new Date(Date.now()+28800000).toISOString().slice(0,10);
+          if(!['manager','vic','production','qc','warehouse','purchase'].includes(owner)||!['組裝','品質','物料','指導書修訂'].includes(category)||
+             typeof due!=='string'||!/^\d{4}-\d\d-\d\d$/.test(due)||!Number.isFinite(Date.parse(due))||new Date(due).toISOString().slice(0,10)!==due||
+             (action==='assign'&&due<today))fail(400,'請選擇主責、類別與有效期限。');
+          const proof=string(command.proof??'',500);
+          const revision=category==='指導書修訂';
+          if(last?.category==='指導書修訂'&&!revision)fail(409,'修訂案須核對正式新版後結案。');
+          if(action==='close'&&!proof)fail(400,'請填寫驗證證據或紀錄編號。');
+          let version=last?.version||0;
+          if(revision&&(action==='close'||!version&&last?.category!==category)){
+            if(!release||release.material!==item.material)fail(409,'請核對同一產品的修訂版本。');
+            if(action==='close'&&(!release.active||release.active<=Math.max(version,item.version)||command.version!==release.active||release.issue!==item.n))
+              fail(409,'請先在 ERP 此案的「開啟原指導書」儲存草稿、覆核發布新版，再填入最新核准版號。');
+            version=action==='close'?release.active:Math.max(item.version,release.last);
+          }
+          if(!hasCases){
+            sql.exec('CREATE TABLE wi_actions (seq INTEGER PRIMARY KEY,op TEXT UNIQUE,hash TEXT,messageId INTEGER,actor TEXT,at INTEGER,action TEXT,owner TEXT,due TEXT,category TEXT,body TEXT,proof TEXT,version INTEGER)');
+            sql.exec('CREATE INDEX wi_action_tail ON wi_actions(messageId,seq)');
+          }
+          const now=Date.now();
+          sql.exec('INSERT INTO wi_actions(op,hash,messageId,actor,at,action,owner,due,category,body,proof,version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+            op,caseHash,item.n,role,now,action,owner,due,category,message,proof,version);
+          if(!item.answer)sql.exec('UPDATE wi_messages SET responder=?,repliedAt=?,answer=? WHERE n=?',role,now,message,item.n);
+          return {saved:item.n};
+        }
         if(prior){
           const same=admin?prior.replyOp===op&&prior.responder===role&&prior.n===command.id&&prior.answer===message:
             prior.op===op&&prior.actor===role&&prior.orderId===context.orderId&&prior.material===context.material&&
@@ -239,31 +315,43 @@ export async function instructionFeedbackStorage(request,storage){
         }
         return {saved};
       }
-      const where=admin?'1=1':'orderId=? AND material=?';
-      const args=admin?[]:[context.orderId,context.material];
+      const tail=" FROM wi_actions a WHERE a.messageId=wi_messages.n ORDER BY a.seq DESC LIMIT 1";
+      const state=hasCases?'(SELECT action'+tail+')':"NULL";
+      const where=tasks?(hasCases?'(SELECT owner'+tail+')=?':'0'):admin?'1=1':'orderId=? AND material=?';
+      const args=tasks?(hasCases?[role]:[]):admin?[]:[context.orderId,context.material];
+      if(receipt&&!admin&&!tasks&&uuid.test(receipt)){
+        return {saved:one('SELECT n FROM wi_messages WHERE '+where+' AND actor=? AND op=?',...args,role,receipt)?.n||null};
+      }
       if(photoId){
         const row=hasPhotos&&one('SELECT n,image FROM wi_messages JOIN wi_photos ON message=n WHERE '+where+' AND n=?',...args,photoId);
         if(!row)fail(404,'找不到這張留言照片。');
         return row;
       }
       const pending=one('SELECT COUNT(*) AS total FROM wi_messages WHERE '+where+' AND repliedAt IS NULL',...args).total;
-      if(filter==='count')return {pending};
-      const clause=filter==='pending'?' AND repliedAt IS NULL':filter==='answered'?' AND repliedAt IS NOT NULL':'';
+      const open=" AND "+state+" IN ('assign','report')";
+      const active=hasCases?one('SELECT COUNT(*) AS total FROM wi_messages WHERE '+where+open,...args).total:0;
+      const stamp=tasks?(hasCases?one('SELECT max((SELECT seq'+tail+')) AS n FROM wi_messages WHERE '+where,...args).n||'empty':'empty'):
+        admin?[pending,active,one('SELECT max(n) AS n FROM wi_messages').n,hasCases?one('SELECT max(seq) AS n FROM wi_actions').n:0].join('-'):null;
+      if(filter==='count')return {pending,active,stamp};
+      const clause=filter==='pending'?' AND repliedAt IS NULL':filter==='answered'?' AND repliedAt IS NOT NULL AND '+state+' IS NULL':
+        filter==='active'?open:filter==='closed'?" AND "+state+"='close'":'';
       const photoFlag=hasPhotos?'EXISTS(SELECT 1 FROM wi_photos WHERE message=wi_messages.n)':'0';
       const list=rows(`SELECT n,actor,at,number,material,sku,version,topic,question,responder,repliedAt,answer,${photoFlag} AS hasPhoto
         FROM wi_messages WHERE ${where}${clause} AND n<? ORDER BY n DESC LIMIT 11`,...args,before);
-      return {pending,rows:list.slice(0,10),next:list.length>10?list[9].n:null};
+      const page=list.slice(0,10);
+      if(hasCases)for(const m of page)m.events=rows('SELECT seq,actor,at,action,owner,due,category,body,proof,version FROM wi_actions WHERE messageId=? ORDER BY seq',m.n);
+      return {pending,active,stamp,rows:page,next:list.length>10?list[9].n:null};
     });
     return respond(result);
   }catch(e){return errorReply(e)}
 }
-async function feedbackRequest({request,env,cors,org,role,order,product,current}){
+async function feedbackRequest({request,env,cors,org,role,order,product,current,batch,all,tasks=false}){
   const q=new URL(request.url).searchParams;
   const before=Number(q.get('before')||Number.MAX_SAFE_INTEGER);
   const photoId=q.has('photo')?Number(q.get('photo')):null;
   if(photoId!==null&&(!Number.isSafeInteger(photoId)||photoId<1||request.method!=='GET'))fail(400,'請核對留言編號。');
   if(!Number.isSafeInteger(before)||before<1)fail(400,'請重新整理留言清單。');
-  if(!order&&!canEdit(role))fail(403,'只有主管能查看全部留言。');
+  if(!order&&!tasks&&!canEdit(role))fail(403,'只有主管能查看全部留言。');
   let command;
   if(request.method==='POST'){
     const limit=order?910000:8192;
@@ -282,24 +370,43 @@ async function feedbackRequest({request,env,cors,org,role,order,product,current}
       if(command.material!==product.id)fail(409,'工單產品已變更，請重新核對。');
       context.invalid=version!==(current?.n||0)||fingerprint!==product.fingerprint||
         !Number.isInteger(step)||step< -1||step>(current?.doc.steps.length||0)||(!current&&step!==0);
-      if(!context.invalid)context.topic=step===0?'整份指導書／BOM':step===-1?'前置作業':
-        '步驟 '+step+' · '+current.doc.steps[step-1].action.slice(0,100);
+      if(!context.invalid)context.topic=(batch?'批次 '+batch.label+' · ':'')+(step===0?'整份指導書／BOM':step===-1?'前置作業':
+        '步驟 '+step+' · '+current.doc.steps[step-1].action.slice(0,100));
     }
   }
   const binding=env.PRODUCTION_SCHEDULE_GUARD;
+  let release;
+  if(!order&&!tasks&&command?.category==='指導書修訂'&&['assign','close'].includes(command.action)){
+    const product=await readInstructionBom(all,org,command.material,false);
+    const book=binding.get(binding.idFromName('erp-wi:v1:'+org+':'+product.id));
+    const result=await book.fetch('https://erp-internal/instructions',{method:'POST',body:JSON.stringify({mode:'manage',role,product,summary:'case'})});
+    if(!result.ok)fail(503,'指導書暫時無法核對。');
+    const {active,latest,issue}=await result.json();
+    release={issue,material:product.id,last:latest?.n||0,active:active?.bom===product.fingerprint?active.n:0};
+  }
   const stub=binding.get(binding.idFromName('erp-wi-feedback:v1:'+org));
   const r=await stub.fetch('https://erp-internal/instruction-feedback',{method:'POST',
-    body:JSON.stringify({scope:order?'order':'inbox',role,context,command,before,photoId,filter:q.get('feedback')})});
+    body:JSON.stringify({scope:order?'order':tasks?'tasks':'inbox',role,context,receipt:q.get('receipt'),release,command,before,photoId,filter:q.get('feedback')})});
   return respond(await r.json(),r.status,cors);
 }
-export async function instructionRequest({request,env,cors,all,org,role,order,asOf}){
+export async function instructionRequest({request,env,cors,all,org,role,order,asOf,batch}){
   try{
     const url=new URL(request.url),write=request.method==='POST';
     const admin=!order&&canEdit(role);
     const feedback=url.searchParams.has('feedback');
-    if((!admin&&write&&!(order&&feedback))||(!order&&!admin&&!['warehouse','purchase','qc'].includes(role)))fail(403,'此角色沒有指導書管理權限。');
+    if(url.pathname==='/api/instruction-tasks'){
+      if(!feedback||!['GET','POST'].includes(request.method)||!['production','qc','warehouse','purchase'].includes(role))fail(403,'只開放指定部門處理指派事項。');
+      return await feedbackRequest({request,env,cors,org,role,tasks:true});
+    }
+    const adopt=order&&write&&!feedback&&url.searchParams.has('adopt')&&canEdit(role)&&batch?.open&&order.erpStatus==='生產中';
+    if((!admin&&write&&!adopt&&!(order&&feedback))||(!order&&!admin&&!['warehouse','purchase','qc'].includes(role)))fail(403,'此角色沒有指導書管理權限。');
     if(!['GET','POST'].includes(request.method))fail(405,'不支援此操作。');
-    if(feedback&&!order)return await feedbackRequest({request,env,cors,org,role});
+    if(feedback&&!order)return await feedbackRequest({request,env,cors,org,role,all});
+    if(feedback&&order&&!write){
+      if(!uuid.test(order.productId))fail(409,'原單產品無法核對。');
+      const product=unique(await all('/rest/v1/materials?organization_id=eq.'+encodeURIComponent(org)+'&notion_page_id=eq.'+order.productId+'&select=id,sku,name,unit'));
+      return await feedbackRequest({request,env,cors,org,role,order,product});
+    }
     if(url.searchParams.has('catalog')){
       if(!admin||write)fail(403,'僅主管可查閱指導書管理清單。');
       return respond(await catalogPage(url.searchParams.get('catalog').split(','),env,org,role,all),200,cors);
@@ -312,18 +419,20 @@ export async function instructionRequest({request,env,cors,all,org,role,order,as
       const raw=await request.text();
       if(raw.length>1300000)fail(413,'草稿過大，請減少照片。');
       try{command=JSON.parse(raw)}catch{fail(400,'無法解析草稿。')}
+      if(adopt&&command?.kind!=='adopt')fail(403,'本批只允許確認換版。');
       if(!command?.op)fail(400,'缺少操作識別碼。');
     }
     const product=await readInstructionBom(all,org,key,!!order);
     const binding=env.PRODUCTION_SCHEDULE_GUARD;
     const stub=binding.get(binding.idFromName('erp-wi:v1:'+org+':'+product.id));
     const response=await stub.fetch('https://erp-internal/instructions',{method:'POST',body:JSON.stringify({
-      mode:admin?'manage':'read',role,product,command,asOf,revision:admin?Number(url.searchParams.get('v')):0
+      mode:admin?'manage':'read',role,product,command,asOf,batch,orderId:order?.id,revision:admin?Number(url.searchParams.get('v')):0
     })});
     const result=await response.json();
     if(!response.ok)return respond(result,response.status,cors);
-    if(feedback)return await feedbackRequest({request,env,cors,org,role,order,product,current:result.current});
+    if(feedback)return await feedbackRequest({request,env,cors,org,role,order,product,batch,current:result.current});
     if(write)return respond(result,200,cors);
-    return respond({...result,product,editable:admin,orderId:order?.id||null,orderProductId:order?.productId||null,asOf:asOf||null},200,cors);
+    if(order&&order.erpStatus!=='生產中')result.candidate=null;
+    return respond({...result,batch,product,editable:admin,orderId:order?.id||null,orderProductId:order?.productId||null,asOf:asOf||null},200,cors);
   }catch(e){return errorReply(e,cors)}
 }

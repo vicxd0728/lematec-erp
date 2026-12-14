@@ -63,13 +63,14 @@ function signIn(message){
 const instructionButton=get('instruction-inbox');
 let instructionRequestNo=0;
 function canUseInstructionInbox(){
-  if(!hosted||taskMode||!token||!['manager','vic'].includes(role)||get('main').hidden)return false;
+  if(!hosted||!token||get('main').hidden)return false;
+  if(taskMode)return role!=='vic'&&Object.hasOwn(taskRoles,role)&&localStorage.getItem('lr')===role&&localStorage.getItem('lt')===token;
   try{return localStorage.getItem('lr')===role&&localStorage.getItem('lt')===token&&
     sessionStorage.getItem('lematec_admin_pin_verified_'+role)==='1';}catch{return false;}
 }
 async function instructionMessages(query,body){
   if(!canUseInstructionInbox())throw Error('請重新登入 ERP。');
-  const response=await fetch(worker+'/api/instructions?'+query.slice(1),{
+  const response=await fetch(worker+(taskMode?'/api/instruction-tasks?':'/api/instructions?')+query.slice(1),{
     cache:'no-store',signal:AbortSignal.timeout(18000),
     headers:{Authorization:'Bearer '+token,'X-ERP-Role':role,'Content-Type':'application/json'},
     ...(body?{method:'POST',body:JSON.stringify(body)}:{})});
@@ -80,14 +81,17 @@ async function refreshInstructionInbox(){
   if(!canUseInstructionInbox())return;
   instructionButton.hidden=false;
   const no=++instructionRequestNo;
-  let count=null;
+  let count=null,stats;
   try{
     const result=await instructionMessages('&feedback=count');
-    if(result.ok&&Number.isSafeInteger(result.data.pending))count=result.data.pending;
+    if(result.ok&&Number.isSafeInteger(result.data.pending)){stats=result.data;count=stats.pending;}
   }catch{/* The order list remains usable if the inbox cannot be read. */}
   if(no!==instructionRequestNo||!canUseInstructionInbox())return;
-  instructionButton.textContent='指導書留言 · '+(count===null?'待查':count+' 待回覆');
-  instructionButton.classList.toggle('attention',count>0);
+  const open=stats?.active||0;
+  instructionButton.textContent=taskMode?'指導書指派 · '+(stats?open+' 未結':'待查'):
+    '指導書留言 · '+(count===null?'待查':count+' 待回覆')+(open?' · '+open+' 未結':'');
+  instructionButton.classList.toggle('attention',count>0||open>0);
+  window.erpInstructions?.syncInbox?.(stats);
 }
 instructionButton.onclick=async()=>{
   if(!canUseInstructionInbox())return;
@@ -103,7 +107,7 @@ instructionButton.onclick=async()=>{
     }catch{instructionButton.textContent='留言未載入，點此重試';return;}
     finally{instructionButton.disabled=false;}
   }
-  window.erpInstructions.openInbox(canUseInstructionInbox,instructionMessages,refreshInstructionInbox);
+  window.erpInstructions.openInbox(canUseInstructionInbox,instructionMessages,refreshInstructionInbox,taskMode);
 };
 
 function node(tag,text='',className=''){

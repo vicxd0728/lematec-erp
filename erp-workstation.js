@@ -103,7 +103,7 @@
     if(!board&&!busy)load(pending?.orderId||selected);
   }
   function editing(){
-    return !!host()?.querySelector('form[data-editing]')||!!document.activeElement?.closest('form');
+    return !!document.querySelector('[data-wi-panel]')||!!host()?.querySelector('form[data-editing]')||!!document.activeElement?.closest('form');
   }
   function showReadTime(){
     const label=host()?.querySelector('[data-workstation-read]');
@@ -332,6 +332,11 @@
         queueControls.append(tab);
       }
       toolbar.append(queueControls);
+      const history=control('查歷史留言',()=>{
+        const number=search.value.trim()||prompt('輸入完整工單號，含已完成工單')?.trim();
+        if(number)window.erpInstructions?.history(number,q=>api('instructions?lookup='+encodeURIComponent(number)+q),sameSession);
+      });
+      toolbar.append(history);
     }
     if(floor){controls.append(search,kind,pick,sort);toolbar.append(controls);}
     else{
@@ -907,9 +912,12 @@
   function renderOrder(main){
     const {source,batches}=detail;
     const instructions=()=>{
-      if(!detail.linkedAssembly&&!source.linkedAssembly?.length&&source.kind!=='other'&&['待領料','待排程','生產中','待檢驗','待出貨'].includes(source.erpStatus)){
-        window.erpInstructions?.attach(main,source,(query='',body)=>api('instructions?id='+encodeURIComponent(source.id)+query,body),
-          ()=>sameSession()&&selected===source.id&&detail?.source?.productId===source.productId);
+      if(!detail.linkedAssembly&&!source.linkedAssembly?.length&&source.kind!=='other'&&['待領料','待排程','生產中','待檢驗','待出貨','已完成'].includes(source.erpStatus)){
+        const batch=activeBatch;
+        const call=(query='',body)=>api('instructions?id='+encodeURIComponent(source.id)+(batch?'&batch='+encodeURIComponent(batch):'')+query,body);
+        const valid=()=>sameSession()&&selected===source.id&&detail?.source?.productId===source.productId&&activeBatch===batch;
+        if(source.erpStatus==='已完成')main.append(control('查看指導書留言與回覆',()=>window.erpInstructions?.history(source.number,call,valid)));
+        else window.erpInstructions?.attach(main,source,call,valid,[token(),activeRole(),loginId(),batch]);
       }
     };
     if(source.kind&&source.kind!=='assembly'&&!source.customerProduction){
