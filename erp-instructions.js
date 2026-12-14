@@ -105,6 +105,13 @@
       btn.className=count?'warn':'';
     }
   }
+  function openInbox(valid,send,changed){
+    if(!valid())return;
+    const ui=panel(valid,'工作指導書');
+    ui.render('');
+    feedbackPanel(ui,ui.main,send,null,changed);
+    changed();
+  }
   function feedbackPanel(ui,box,send,manual,changed){
     const admin=!manual;
     let filter=admin?'pending':'all',seq=0,pending=null;
@@ -121,11 +128,46 @@
         ${steps.length?'<option value="-1">前置作業</option>':''}
         ${steps.map((s,i)=>`<option value="${i+1}">步驟 ${i+1} · ${esc(s.action.slice(0,32))}</option>`).join('')}</select></label>`}
         <label>${admin?'主管回覆':'想確認的問題'}<textarea rows="3" maxlength="800" placeholder="${admin?'說明處理方式':'例如照片和手上的零件方向不同'}"></textarea></label>
+        ${admin?'':`<div data-attach>
+          <input hidden type="file" accept="image/*" capture="environment" aria-label="拍攝留言照片">
+          <input hidden type="file" accept="image/*" aria-label="從相簿選擇留言照片">
+          <div class="row">${btn('camera','拍照')}${btn('choose','選擇照片')}<small>可附 1 張</small></div>
+          <div hidden data-preview><img alt="留言照片預覽" style="max-height:210px">${btn('removePhoto','移除照片')}</div>
+        </div>`}
         <p class="hint">${admin?'回覆會顯示在原工單。':'本工單可見。若有安全或品質疑慮，請先停下並通知組長。'}</p>
         <p role="status"></p><div class="row">${btn('submitMessage',admin?'送出回覆':'送出留言','primary')}${admin?btn('cancelReply','取消'):''}</div>`;
-      const input=target.querySelector('textarea'),step=target.querySelector('select'),submit=target.querySelector('button'),status=target.querySelector('[role=status]');
-      input.oninput=()=>ui.dirty(!!input.value.trim());
+      const input=target.querySelector('textarea'),step=target.querySelector('select'),submit=target.querySelector('[data-action=submitMessage]'),status=target.querySelector('[role=status]');
+      let photo;
+      const attach=target.querySelector('[data-attach]');
+      input.oninput=()=>ui.dirty(!!input.value.trim()||!!photo);
+      const setPhoto=data=>{
+        if(!attach)return;
+        photo=data;
+        const preview=attach.querySelector('[data-preview]'),img=preview.querySelector('img');
+        preview.hidden=!photo;
+        if(photo)img.src=photo;else img.removeAttribute('src');
+        input.oninput();
+      };
+      if(attach){
+        const [camera,album]=attach.querySelectorAll('input');
+        attach.querySelector('[data-action=camera]').onclick=()=>camera.click();
+        attach.querySelector('[data-action=choose]').onclick=()=>album.click();
+        attach.querySelector('[data-action=removePhoto]').onclick=()=>{setPhoto();status.textContent='';};
+        for(const file of [camera,album])file.onchange=async()=>{
+          const image=file.files?.[0];file.value='';
+          if(!image||!ui.ok()||pending||submit.disabled)return;
+          setPhoto();attach.inert=submit.disabled=true;status.textContent='正在處理照片…';
+          try{
+            const data=await compress(image);
+            if(!ui.ok()||!target.isConnected)return;
+            if(data.length>900000||!data.startsWith('data:image/jpeg;base64,'))throw Error();
+            setPhoto(data);status.textContent='照片已備妥，送出前請確認沒有拍到無關資料。';
+          }catch{status.textContent='未附上照片。請選擇 15 MB 以內的 JPG、PNG 或 WebP，或重新拍照。';}
+          finally{attach.inert=submit.disabled=false;}
+        };
+      }
       const lock=value=>{
+        if(attach)attach.inert=value;
         input.readOnly=value;
         if(step)step.disabled=value;
         if(select)select.disabled=value;
@@ -135,8 +177,9 @@
       if(admin)target.querySelector('[data-action=cancelReply]').onclick=()=>{lock(false);ui.dirty(false);list();};
       submit.onclick=async()=>{
         if(!ui.ok()||submit.disabled)return;
-        if(!input.value.trim()){status.textContent='請先填寫內容。';input.focus();return;}
-        pending??={op:crypto.randomUUID(),message:input.value.trim(),...(admin?{id}:{
+        if(!input.value.trim()&&!photo){status.textContent=admin?'請先填寫內容。':'請輸入問題或附上照片。';input.focus();return;}
+        pending??={op:crypto.randomUUID(),message:input.value.trim()||'請協助確認附圖。',...(admin?{id}:{
+          photo,
           version:manual.current?.n||0,material:manual.product.id,fingerprint:manual.product.fingerprint,step:Number(step.value)})};
         lock(true);submit.disabled=true;ui.busy(true);status.textContent='送出中…';
         try{
@@ -147,7 +190,7 @@
           }
           if(!r.ok||!r.data.saved)throw Error();
           const receipt='已'+(admin?'回覆':'送達主管留言區')+' · #'+r.data.saved;
-          pending=null;ui.dirty(false);input.value='';lock(false);changed?.();
+          pending=null;ui.dirty(false);input.value='';setPhoto();lock(false);changed?.();
           if(admin)notice.textContent=receipt;else status.textContent=receipt;
           list();
         }catch{
@@ -171,9 +214,23 @@
           row.innerHTML=`<h3>#${m.n} · ${esc(m.number)} · ${esc(m.sku)}</h3>
             <p class="hint">${m.version?'V.'+m.version:'未顯示核准版'} · ${esc(m.topic)}</p>
             <small>${actorName(m.actor)} · ${date(m.at)}</small><p>${esc(m.question)}</p>
+            ${m.hasPhoto?btn('viewPhoto','查看現場照片'):''}
             ${m.answer?`<div class="flag">${actorName(m.responder)} · ${date(m.repliedAt)}<p>${esc(m.answer)}</p></div>`:admin?btn('reply','回覆','primary'):'<b>待主管回覆</b>'}`;
-          if(admin&&!m.answer)row.querySelector('button').onclick=()=>{
-            ++seq;messages.replaceChildren(row);row.querySelector('button').remove();
+          const view=row.querySelector('[data-action=viewPhoto]');
+          if(view)view.onclick=async()=>{
+            if(!ui.ok()||view.disabled)return;
+            view.disabled=true;view.textContent='讀取照片中…';
+            try{
+              const r=await send(query()+'&photo='+m.n);
+              if(!r.ok||r.data.n!==m.n||!r.data.image?.startsWith('data:image/jpeg;base64,'))throw Error();
+              const img=new Image();img.alt='現場留言照片 #'+m.n;img.src=r.data.image;
+              await img.decode();
+              if(ui.ok()&&row.isConnected)view.replaceWith(img);
+            }catch{view.disabled=false;view.textContent='照片未載入，點此重試';}
+          };
+          const reply=row.querySelector('[data-action=reply]');
+          if(reply)reply.onclick=()=>{
+            ++seq;messages.replaceChildren(row);reply.remove();
             select.disabled=refresh.disabled=true;
             const target=document.createElement('div');row.append(target);composer(target,m.n);target.querySelector('textarea').focus();
           };
@@ -417,13 +474,7 @@
       <div data-list></div><div class="row">${btn('prev','上一頁')}<span data-page></span>${btn('next','下一頁')}</div>`;
     const get=sel=>box.querySelector(sel);
     const inboxBtn=get('[data-action=inbox]');
-    inboxBtn.onclick=()=>{
-      if(!valid())return;
-      const ui=panel(valid,'工作指導書');
-      ui.render('');
-      feedbackPanel(ui,ui.main,inbox,null,refreshBadge);
-      refreshBadge();
-    };
+    inboxBtn.onclick=()=>openInbox(valid,inbox,refreshBadge);
     if(!items.length){
       get('[data-count]').textContent='尚未載入正式料件，請重新讀取 ERP。';
       get('[data-list]').nextElementSibling.remove();get('input').parentElement.remove();return;
@@ -476,5 +527,5 @@
     get('[data-action=refresh]').onclick=()=>{draw();refreshBadge();};
     draw();
   }
-  window.erpInstructions={attach,inventory,catalog,reset,refreshBadge};
+  window.erpInstructions={attach,inventory,catalog,reset,refreshBadge,openInbox};
 })();

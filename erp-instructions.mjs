@@ -157,10 +157,36 @@ async function catalogPage(keys,env,org,role,all){
   }
   return {rows};
 }
+// Accept only bounded, canvas-encoded JPEGs. Keep image data out of list/count responses.
+function validateCommentPhoto(photo){
+  const bad=()=>fail(400,'留言照片無法辨識，請重新拍照或選取圖片。');
+  if(typeof photo!=='string'||photo.length>900000||!/^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]+=*$/.test(photo))bad();
+  let bytes;
+  try{bytes=atob(photo.slice(23));}catch{bad();}
+  if(!bytes.endsWith('\xff\xd9'))bad();
+  const byte=i=>bytes.charCodeAt(i),word=i=>byte(i)*256+byte(i+1);
+  let frame=false;
+  for(let i=2;i+4<bytes.length;){
+    if(byte(i)!==255)bad();
+    const marker=byte(i+1),len=word(i+2);
+    if(len<2||i+2+len>=bytes.length)bad();
+    if(marker===0xc0||marker===0xc2){
+      const h=word(i+5),w=word(i+7);
+      if(frame||len<11||!w||!h||w>1280||h>1280)bad();
+      frame=true;
+    }
+    if(marker===0xda){
+      if(!frame||len<8||i+len+4>=bytes.length)bad();
+      return;
+    }
+    i+=len+2;
+  }
+  bad();
+}
 // One inbox per organization. Comments have no effect on guide revisions or order events.
 export async function instructionFeedbackStorage(request,storage){
   try{
-    const {role,scope,command,filter,before,context}=await request.json();
+    const {role,scope,command,filter,before,context,photoId}=await request.json();
     const admin=scope==='inbox'&&canEdit(role);
     if(!admin&&(scope!=='order'||!uuid.test(context?.orderId)||!uuid.test(context?.material)))fail(403,'無法確認留言權限。');
     const sql=storage.sql;
@@ -168,6 +194,7 @@ export async function instructionFeedbackStorage(request,storage){
     const one=(...args)=>rows(...args)[0];
     const result=storage.transactionSync(()=>{
       if(!one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='wi_messages'")){
+        if(photoId)fail(404,'找不到這張留言照片。');
         if(!command)return {pending:0,rows:[]};
         sql.exec(`CREATE TABLE wi_messages (
           n INTEGER PRIMARY KEY, op TEXT UNIQUE NOT NULL, actor TEXT NOT NULL, at INTEGER NOT NULL,
@@ -177,8 +204,13 @@ export async function instructionFeedbackStorage(request,storage){
         sql.exec('CREATE INDEX wi_by_order ON wi_messages(orderId,material,n)');
         sql.exec('CREATE INDEX wi_pending ON wi_messages(repliedAt,n)');
       }
+      const hasPhotos=!!one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='wi_photos'");
       if(command){
-        const {op}=command;
+        const {op,photo}=command;
+        if(photo!==undefined){
+          if(admin)fail(400,'主管回覆僅接受文字。');
+          validateCommentPhoto(photo);
+        }
         const message=string(command.message,800);
         if(!uuid.test(op)||!message)fail(400,'請輸入 1 至 800 字留言。');
         const prior=one('SELECT * FROM wi_messages WHERE op=? OR replyOp=?',op,op);
@@ -186,7 +218,8 @@ export async function instructionFeedbackStorage(request,storage){
           const same=admin?prior.replyOp===op&&prior.responder===role&&prior.n===command.id&&prior.answer===message:
             prior.op===op&&prior.actor===role&&prior.orderId===context.orderId&&prior.material===context.material&&
             prior.version===command.version&&prior.fingerprint===command.fingerprint&&prior.step===command.step&&prior.question===message;
-          if(!same)fail(409,'操作編號已使用，請重新讀取留言。');
+          if(!same||(!admin&&(hasPhotos?one('SELECT image FROM wi_photos WHERE message=?',prior.n)?.image:undefined)!==photo))
+            fail(409,'操作編號已使用，請重新讀取留言。');
           return {saved:prior.n,duplicate:true};
         }
         if(admin){
@@ -199,14 +232,25 @@ export async function instructionFeedbackStorage(request,storage){
         const {orderId,number,material,sku,topic}=context;
         sql.exec(`INSERT INTO wi_messages(op,actor,at,orderId,number,material,sku,version,fingerprint,step,topic,question)
           VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,op,role,Date.now(),orderId,number,material,sku,command.version,command.fingerprint,command.step,topic,message);
-        return {saved:one('SELECT n FROM wi_messages WHERE op=?',op).n};
+        const saved=one('SELECT n FROM wi_messages WHERE op=?',op).n;
+        if(photo){
+          if(!hasPhotos)sql.exec('CREATE TABLE wi_photos (message INTEGER PRIMARY KEY REFERENCES wi_messages(n), image TEXT NOT NULL)');
+          sql.exec('INSERT INTO wi_photos(message,image) VALUES(?,?)',saved,photo);
+        }
+        return {saved};
       }
       const where=admin?'1=1':'orderId=? AND material=?';
       const args=admin?[]:[context.orderId,context.material];
+      if(photoId){
+        const row=hasPhotos&&one('SELECT n,image FROM wi_messages JOIN wi_photos ON message=n WHERE '+where+' AND n=?',...args,photoId);
+        if(!row)fail(404,'找不到這張留言照片。');
+        return row;
+      }
       const pending=one('SELECT COUNT(*) AS total FROM wi_messages WHERE '+where+' AND repliedAt IS NULL',...args).total;
       if(filter==='count')return {pending};
       const clause=filter==='pending'?' AND repliedAt IS NULL':filter==='answered'?' AND repliedAt IS NOT NULL':'';
-      const list=rows(`SELECT n,actor,at,number,material,sku,version,topic,question,responder,repliedAt,answer
+      const photoFlag=hasPhotos?'EXISTS(SELECT 1 FROM wi_photos WHERE message=wi_messages.n)':'0';
+      const list=rows(`SELECT n,actor,at,number,material,sku,version,topic,question,responder,repliedAt,answer,${photoFlag} AS hasPhoto
         FROM wi_messages WHERE ${where}${clause} AND n<? ORDER BY n DESC LIMIT 11`,...args,before);
       return {pending,rows:list.slice(0,10),next:list.length>10?list[9].n:null};
     });
@@ -216,14 +260,17 @@ export async function instructionFeedbackStorage(request,storage){
 async function feedbackRequest({request,env,cors,org,role,order,product,current}){
   const q=new URL(request.url).searchParams;
   const before=Number(q.get('before')||Number.MAX_SAFE_INTEGER);
+  const photoId=q.has('photo')?Number(q.get('photo')):null;
+  if(photoId!==null&&(!Number.isSafeInteger(photoId)||photoId<1||request.method!=='GET'))fail(400,'請核對留言編號。');
   if(!Number.isSafeInteger(before)||before<1)fail(400,'請重新整理留言清單。');
   if(!order&&!canEdit(role))fail(403,'只有主管能查看全部留言。');
   let command;
   if(request.method==='POST'){
-    if(!/^application\/json(?:;|$)/i.test(request.headers.get('Content-Type')||'')||Number(request.headers.get('Content-Length'))>8192)
+    const limit=order?910000:8192;
+    if(!/^application\/json(?:;|$)/i.test(request.headers.get('Content-Type')||'')||Number(request.headers.get('Content-Length'))>limit)
       fail(400,'請檢查留言格式與長度。');
     const raw=await request.text();
-    if(raw.length>8192)fail(413,'留言過長，請縮短內容。');
+    if(raw.length>limit)fail(413,'留言或照片過大，請縮短內容或重新拍攝。');
     try{command=JSON.parse(raw)}catch{}
     if(!uuid.test(command?.op)||!string(command.message,800))fail(400,'請確認留言內容與操作編號。');
   }
@@ -242,7 +289,7 @@ async function feedbackRequest({request,env,cors,org,role,order,product,current}
   const binding=env.PRODUCTION_SCHEDULE_GUARD;
   const stub=binding.get(binding.idFromName('erp-wi-feedback:v1:'+org));
   const r=await stub.fetch('https://erp-internal/instruction-feedback',{method:'POST',
-    body:JSON.stringify({scope:order?'order':'inbox',role,context,command,before,filter:q.get('feedback')})});
+    body:JSON.stringify({scope:order?'order':'inbox',role,context,command,before,photoId,filter:q.get('feedback')})});
   return respond(await r.json(),r.status,cors);
 }
 export async function instructionRequest({request,env,cors,all,org,role,order,asOf}){

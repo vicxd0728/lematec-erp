@@ -5,7 +5,8 @@ const shots=process.env.QA_SHOTS;
 if(shots)fs.mkdirSync(shots,{recursive:true});
 async function check(browser,width){
   const f=await fixture();
-  const ctx=await browser.newContext({viewport:{width,height:width<500?844:960},isMobile:width<500,hasTouch:width<500,serviceWorkers:'block'});
+  const options={viewport:{width,height:width<500?844:960},isMobile:width<500,hasTouch:width<500,serviceWorkers:'block'};
+  const ctx=await browser.newContext(options),mgr=await browser.newContext(options);
   const errors=[],writes=[];
   const page=await ctx.newPage();
   page.setDefaultTimeout(5000);
@@ -13,13 +14,22 @@ async function check(browser,width){
   page.on('dialog',d=>d.accept(d.type()==='prompt'?'驗收覆核人':undefined));
   let lose=true,offline=false,loseQuestion=true;
   const shoot=async name=>{if(shots)await page.screenshot({path:path.join(shots,width+'-'+name+'.png')});};
-  await ctx.route('**/*',async route=>{
+  for(const context of [ctx,mgr])await context.route('**/*',async route=>{
     const r=route.request(),u=new URL(r.url()),file=u.pathname;
     if(u.hostname==='erp.invalid'){
+      if(['/manager/','/manager/app.js','/manager/style.css'].includes(file)){
+        const name=file.split('/').pop()||'index.html';
+        const asset=path.resolve(process.env.QA_BUILD||'preview','manager',name);
+        if(name!=='index.html')return route.fulfill({path:asset});
+        return route.fulfill({contentType:'text/html',body:fs.readFileSync(asset,'utf8').replace('data-manager-runtime="local"','data-manager-runtime="erp"')});
+      }
       const filename=file==='/'?'index.html':file==='/workstation/'?'erp-workstation-floor.html':file.slice(1);
       if(/^(?:index\.html|erp-workstation-floor\.html|erp-[a-z-]+\.js)$/.test(filename))
         return route.fulfill({path:path.resolve(process.env.QA_BUILD||'.',filename)});
     }
+    if(r.method()==='GET'&&file==='/api/manager/today')return route.fulfill({json:{source:'erp',synthetic:false,orders:[],cases:[],history:[],day:'2026-12-14',dates:['2026-12-14','2026-12-15'],updatedAt:new Date().toISOString()}});
+    if(r.method()==='GET'&&file==='/api/orders/readiness')return route.fulfill({json:{source:'notion+supabase',readAt:new Date().toISOString(),rows:[]}});
+    if(r.method()==='GET'&&file==='/api/supply/jobs')return route.fulfill({json:{ok:true,rows:[]}});
     if(/^\/api\/(?:instructions|workstation\/(?:order|access|instructions))$/.test(file)){
       if(offline&&file.endsWith('/instructions'))return route.abort();
       const req=new Request(r.url(),{method:r.method(),headers:r.headers(),body:r.postData()??undefined});
@@ -81,6 +91,15 @@ async function check(browser,width){
     await panel.getByText('這一步有疑問').click();
     assert.equal(await panel.locator('select').inputValue(),'1');
     await panel.locator('textarea').fill('照片方向跟圖面不一樣，請確認。');
+    const camera=panel.locator('input[capture=environment]'),album=panel.locator('input[type=file]:not([capture])');
+    const sample={name:'QA-photo.jpg',mimeType:'image/jpeg',buffer:Buffer.from(photo,'base64')};
+    const preview=panel.locator('[data-preview] img');
+    const pickFile=page.waitForEvent('filechooser');await button('camera').click();
+    assert.equal(await (await pickFile).element().getAttribute('capture'),'environment');
+    await camera.setInputFiles(sample);await preview.waitFor();
+    await button('removePhoto').click();assert.equal(await preview.isVisible(),false);
+    await album.setInputFiles({...sample,buffer:Buffer.from('not a photo')});await see('未附上照片');
+    await album.setInputFiles(sample);await preview.waitFor();
     await fits();await shoot('question');
     await button('submitMessage').click();await see('重試原留言');
     await button('submitMessage').click();await see('已送達主管留言區');await see('待主管回覆');
@@ -105,17 +124,41 @@ async function check(browser,width){
     await inbox.getByText('照片方向跟圖面不一樣，請確認。').waitFor();
     await inbox.getByText(/SFG-QA-001 · QA-FLT/).waitFor();
     await inbox.getByText(/V.2 · 步驟 1/).waitFor();
-    await inbox.locator('[data-action=reply]').click();
-    await inbox.locator('textarea').fill('請先暫停這一步，已請組長到現場確認。');
-    assert.ok(await inbox.locator('dialog').evaluate(d=>d.scrollWidth<=d.clientWidth+1));
-    if(shots)await manager.screenshot({path:path.join(shots,width+'-inbox.png')});
-    await inbox.locator('[data-action=submitMessage]').click();
-    await inbox.getByText('已回覆 · #1').waitFor();
+    await inbox.getByText('查看現場照片').click();await inbox.locator('img').waitFor();
     await inbox.locator('[data-action=close]').click();
+    const station=await mgr.newPage();
+    station.setDefaultTimeout(5000);station.on('pageerror',e=>errors.push(e.message));
+    await station.addInitScript(w=>{
+      if(localStorage.getItem('lt'))return;
+      const role=w===1366?'vic':'manager';
+      localStorage.setItem('lt','fixture');localStorage.setItem('lr',role);
+      sessionStorage.setItem('lematec_admin_pin_verified_'+role,'1');
+    },width);
+    await station.goto('https://erp.invalid/manager/'+(width===360?'?embed=1':''));
+    const badge=station.locator('#instruction-inbox');
+    await badge.getByText('指導書留言 · 1 待回覆').waitFor();
+    await station.getByText('資料更新',{exact:false}).first().waitFor();
+    assert.ok(await station.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+    if(shots)await station.screenshot({path:path.join(shots,width+'-manager.png')});
+    await badge.click();
+    const thread=station.locator('[data-wi-panel]');
+    await thread.getByText('查看現場照片').click();
+    assert.equal(await thread.locator('img').evaluate(img=>img.naturalWidth),360);
+    await thread.locator('[data-action=reply]').click();
+    await thread.locator('textarea').fill('請先暫停這一步，已請組長到現場確認。');
+    assert.ok(await thread.locator('dialog').evaluate(d=>d.scrollWidth<=d.clientWidth+1));
+    if(shots)await station.screenshot({path:path.join(shots,width+'-inbox.png')});
+    await thread.locator('[data-action=submitMessage]').click();
+    await thread.getByText('已回覆 · #1').waitFor();
+    await thread.locator('[data-action=close]').click();
+    await badge.getByText('指導書留言 · 0 待回覆').waitFor();
+    await station.evaluate(()=>sessionStorage.clear());await station.reload();
+    assert.equal(await badge.isVisible(),false);
+    await manager.locator('[data-wi-catalog] [data-action=refresh]').click();
     await manager.getByText('現場留言 · 0 待回覆').waitFor();
     await manager.close();
     await card.locator('button').click();await button('questions').click();
-    await see('請先暫停這一步');await fits();await shoot('reply');
+    await see('請先暫停這一步');await button('viewPhoto').click();await panel.locator('[data-thread] img').waitFor();await fits();await shoot('reply');
     await panel.locator('textarea').fill('尚未送出的問題');
     f.line.quantity=0.01;
     await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
@@ -134,7 +177,7 @@ async function check(browser,width){
   }catch(e){
     console.error(errors,await page.evaluate(()=>[document.querySelector('[data-wi-panel]')?.shadowRoot?.querySelector('dialog')?.innerText,document.querySelector('[data-wi-order]')?.shadowRoot?.querySelector('.strip')?.innerText,document.body.innerText.slice(-240)]));
     await shoot('fail');throw e;
-  }finally{await ctx.close();f.close();}
+  }finally{await mgr.close();await ctx.close();f.close();}
 }
 (async()=>{
   const browser=await chromium.launch({channel:'chrome',headless:true});

@@ -53,11 +53,58 @@ if(!hosted){
 }
 
 function signIn(message){
+  window.erpInstructions?.reset();
   get('main').hidden=true;
   get('sign-in-message').textContent=message;
   get('sign-in').hidden=false;
   if(dialog.open)dialog.close();
 }
+
+const instructionButton=get('instruction-inbox');
+let instructionRequestNo=0;
+function canUseInstructionInbox(){
+  if(!hosted||taskMode||!token||!['manager','vic'].includes(role)||get('main').hidden)return false;
+  try{return localStorage.getItem('lr')===role&&localStorage.getItem('lt')===token&&
+    sessionStorage.getItem('lematec_admin_pin_verified_'+role)==='1';}catch{return false;}
+}
+async function instructionMessages(query,body){
+  if(!canUseInstructionInbox())throw Error('請重新登入 ERP。');
+  const response=await fetch(worker+'/api/instructions?'+query.slice(1),{
+    cache:'no-store',signal:AbortSignal.timeout(18000),
+    headers:{Authorization:'Bearer '+token,'X-ERP-Role':role,'Content-Type':'application/json'},
+    ...(body?{method:'POST',body:JSON.stringify(body)}:{})});
+  if(response.status===401||response.status===403)signIn('請用廠長或 Vic 角色重新登入 ERP。');
+  return {ok:response.ok,status:response.status,data:await response.json()};
+}
+async function refreshInstructionInbox(){
+  if(!canUseInstructionInbox())return;
+  instructionButton.hidden=false;
+  const no=++instructionRequestNo;
+  let count=null;
+  try{
+    const result=await instructionMessages('&feedback=count');
+    if(result.ok&&Number.isSafeInteger(result.data.pending))count=result.data.pending;
+  }catch{/* The order list remains usable if the inbox cannot be read. */}
+  if(no!==instructionRequestNo||!canUseInstructionInbox())return;
+  instructionButton.textContent='指導書留言 · '+(count===null?'待查':count+' 待回覆');
+  instructionButton.classList.toggle('attention',count>0);
+}
+instructionButton.onclick=async()=>{
+  if(!canUseInstructionInbox())return;
+  if(!window.erpInstructions?.openInbox){
+    instructionButton.disabled=true;
+    try{
+      await new Promise((resolve,reject)=>{
+        const script=document.createElement('script');
+        script.src='/erp-instructions.js?build='+encodeURIComponent(document.documentElement.dataset.managerBuild);
+        script.onload=resolve;script.onerror=reject;document.head.append(script);
+      });
+      if(!window.erpInstructions?.openInbox)throw Error();
+    }catch{instructionButton.textContent='留言未載入，點此重試';return;}
+    finally{instructionButton.disabled=false;}
+  }
+  window.erpInstructions.openInbox(canUseInstructionInbox,instructionMessages,refreshInstructionInbox);
+};
 
 function node(tag,text='',className=''){
   const result=document.createElement(tag);
@@ -732,16 +779,18 @@ get('shortage-search').addEventListener('input',()=>{shortageLimit=10;renderShor
 get('more-shortages').addEventListener('click',()=>{shortageLimit+=10;renderShortages();});
 get('more-orders').addEventListener('click',()=>{orderLimit+=25;renderOrders();});
 get('close-dialog').addEventListener('click',()=>dialog.close());
-get('refresh').addEventListener('click',()=>load());
+get('refresh').addEventListener('click',()=>{refreshInstructionInbox();load();});
 get('today').addEventListener('click',()=>{if(current)load(current.dates[0]);});
 get('tomorrow').addEventListener('click',()=>{if(current)load(current.dates[1]);});
 get('clear-filter').addEventListener('click',()=>{filter='all';get('order-status-filter').value='';render();get('metrics').firstElementChild.focus();});
 setInterval(()=>{
+  if(document.visibilityState==='visible')refreshInstructionInbox();
   if(document.visibilityState==='visible')loadFormalReadiness();
   if(document.visibilityState==='visible')loadShortageSupply();
   if(!get('main').hidden&&document.visibilityState==='visible'&&!dialog.open&&!sending&&!pending&&!get('main').contains(document.activeElement))load();
 },60000);
 document.addEventListener('visibilitychange',()=>{
+  if(document.visibilityState==='visible')refreshInstructionInbox();
   if(document.visibilityState==='visible')loadFormalReadiness();
 });
 if(hosted){
@@ -750,5 +799,5 @@ if(hosted){
     if(event.storageArea===localStorage&&['lt','lr',null].includes(event.key))location.reload();
   });
   if(!token)signIn(taskMode?'請用倉管、生管、品管或採購角色登入 ERP。':'請用現有 ERP 登入，並完成廠長或 Vic 角色的登入驗證。');
-  else load();
+  else {refreshInstructionInbox();load();}
 }else load();

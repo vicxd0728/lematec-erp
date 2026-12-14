@@ -15,6 +15,8 @@ const {spawn}=require('node:child_process'),path=require('node:path'),os=require
   await page.route('**/manager/',async r=>{const response=await r.fetch();await r.fulfill({status:200,contentType:'text/html',body:(await response.text()).replace('data-manager-runtime="local"','data-manager-runtime="erp"')});});
   await page.route('https://green-wave-c22f.vic-e93.workers.dev/**',async r=>{
    const u=new URL(r.request().url());
+   if(u.pathname==='/api/instructions'&&u.searchParams.get('feedback')==='count'&&r.request().method()==='GET')
+     return r.fulfill({json:{pending:0}});
    if(u.pathname==='/api/supply/jobs')return r.fulfill({json:{ok:true,rows:[job]}});
    if(u.pathname==='/api/supply/write'){
     const req=r.request().postDataJSON();writes++;

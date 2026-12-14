@@ -29,7 +29,7 @@ async function fixture(){
     const u=new URL(url),q=u.searchParams;
     if(!opts.method||opts.method==='GET'){
       if(u.pathname.startsWith('/v1/databases/'))return Response.json({object:'database',id:u.pathname.split('/').pop()});
-      if(u.pathname==='/v1/pages/'+order)return Response.json({object:'page',id:order,parent:{database_id:'50b7ce68-437e-431f-9a4f-a0d0d65a7b25'},
+      if(u.pathname==='/v1/pages/'+order||(state.otherOrder&&u.pathname==='/v1/pages/'+state.otherOrder))return Response.json({object:'page',id:u.pathname.split('/').pop(),parent:{database_id:'50b7ce68-437e-431f-9a4f-a0d0d65a7b25'},
         properties:{'訂單號':{title:[{plain_text:source.number}]},'狀態':{select:{name:source.erpStatus}},'成品':{relation:state.refs},'訂購數量':{number:100}}});
       if(q.get('organization_id')==='eq.'+org){
         if(u.pathname==='/rest/v1/inventory_balances')return Response.json([]);
@@ -62,6 +62,43 @@ async function fixture(){
 }
 module.exports=fixture;
 if(require.main===module){
+  test('one JPEG per question, original-order isolation and exact receipt retries, including pre-photo threads',async t=>{
+    const f=await fixture();t.after(f.close);
+    const {call,floor,source,state}=f;
+    const d=await call(floor,'production');
+    const thread=floor+'&feedback=all',inbox='/api/instructions?feedback=pending';
+    const plain={op:id(),step:0,message:'待確認',material:d.product.id,version:0,fingerprint:d.product.fingerprint};
+    await call(thread,'production',plain);
+    assert.equal((await call(inbox)).rows[0].hasPhoto,0);
+    // One pixel from a synthetic canvas.
+    const photo='data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/2wBDAQMDAwQDBAgEBAgQCwkLEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBD/wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAn/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFAEBAAAAAAAAAAAAAAAAAAAAAP/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AJVAA//Z';
+    const msg={...plain,photo,op:id()};
+    for(const bad of ['https://example.invalid/image','data:image/jpeg;base64,/9j/AAAA',photo+'A'.repeat(900000)]){
+      await call(thread,'production',{...msg,photo:bad},400);
+    }
+    assert.equal((await call(inbox)).pending,1);
+    const pair=await Promise.all([call(thread,'production',msg),call(thread,'production',msg)]);
+    assert.deepEqual(pair.map(r=>r.saved),[2,2]);
+    await call(thread,'production',{...msg,photo:undefined},409);
+    await call(thread,'production',{...plain,photo},409);
+    const list=await call(inbox,'manager');
+    assert.equal(list.pending,2);
+    assert.deepEqual(list.rows.map(m=>m.hasPhoto),[1,0]);
+    assert.ok(!JSON.stringify(list).includes('base64'));
+    assert.equal((await call(inbox+'&photo=2','manager')).image,photo);
+    assert.equal((await call(thread+'&photo=2','production')).image,photo);
+    await call(inbox+'&photo=2','production',null,403);
+    await call(inbox+'&photo=2','warehouse',null,403);
+    await call(inbox+'&photo=2','',null,401);
+    await call(thread+'&photo=1','production',null,404);
+    state.otherOrder=id();
+    const other=thread.replace(source.id,state.otherOrder);
+    assert.equal((await call(other,'production')).rows.length,0);
+    await call(other+'&photo=2','production',null,404);
+    await call(inbox,'manager',{id:2,op:id(),photo,message:'回覆'},400);
+    await call(inbox,'manager',{id:2,op:id(),message:'回覆'});
+    assert.equal((await call(thread+'&photo=2','production')).image,photo);
+  });
   test('order comments are scoped, version checked, and retried without new guide versions or duplicate replies',async t=>{
     const f=await fixture();t.after(f.close);
     const {call,floor,path,command}=f;
