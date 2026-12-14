@@ -284,8 +284,9 @@ summary { cursor: pointer; min-height: 48px; padding: 12px 0; font-weight: 700; 
 .ws-crew::-webkit-inner-spin-button { appearance:none; }
 .ws-steps button,.ws-crew-field button { touch-action:manipulation; }
 .ws-steps button:last-child { color:var(--accent-hover); }
-.ws-shortcuts { display:none; }
-@media(max-width:720px) {
+.ws-rail,.ws-shortcuts { display:none; }
+.ws-detail { min-width:0; }
+@media(max-width:1199px), (max-width:1400px) and (any-pointer:coarse) {
   html { scroll-padding-block:10px calc(120px + env(safe-area-inset-bottom)); }
   #erp-workstation:has(.ws-shortcuts) { padding-bottom:calc(110px + env(safe-area-inset-bottom)); }
   .ws-shortcuts {
@@ -301,6 +302,48 @@ summary { cursor: pointer; min-height: 48px; padding: 12px 0; font-weight: 700; 
   .ws-actions .ws-crew { font-size:1.25rem; }
   .ws-actions>details>summary,.ws-batch>details>summary { min-height:48px; padding-block:12px; }
 }
+@media (min-width:721px) and (max-width:1199px), (min-width:721px) and (max-width:1400px) and (any-pointer:coarse) {
+  .header,main { padding-inline:18px; }
+  main { padding-block:12px; }
+  .ws-heading { margin-bottom:8px; }
+  .ws-heading h2 { font-size:1.4rem; }
+  #erp-workstation :is(button,summary,select,input:not([type=radio]):not([type=checkbox])) { min-height:52px !important; touch-action:manipulation; }
+  .ws-shortcuts { gap:8px; align-items:center; padding-inline:16px; }
+  .ws-shortcuts small { width:25%; font-size:.93rem; line-height:1.4; }
+  .ws-actions form { max-width:none !important; }
+  .ws-actions form.ws-single-count { grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:10px !important; }
+  .ws-single-count .ws-steps { flex-wrap:nowrap !important; gap:5px !important; }
+  .ws-single-count>button { grid-column:auto; font-size:1.06rem; }
+  .ws-single-count>button[type=submit] { grid-column:2; grid-row:3; }
+  .ws-single-count>.btn-ghost { grid-column:1; grid-row:3; }
+  .ws-actions .ws-steps button { min-width:46px; }
+  .ws-crew-field { grid-template-columns:80px minmax(0,1fr) 80px; }
+  .ws-actions .ws-crew-field button { font-size:1.55rem; }
+  .ws-actions form button[type=submit] { justify-self:stretch; }
+  .ws-actions .ws-report-form .ws-steps { max-width:100%; }
+  .ws-identity { padding-block:10px; }
+  .ws-batch { padding:12px; }
+  .ws-batch-title { gap:6px 14px; }
+  .ws-queue { justify-self:stretch; }
+  .ws-queue button { flex:auto; }
+  .ws-report-surface .ws-reports { gap:6px; }
+}
+@media (orientation:landscape) and (min-width:940px) and (max-width:1199px),
+       (orientation:landscape) and (min-width:940px) and (max-width:1400px) and (any-pointer:coarse) {
+  .ws-split { display:grid; grid-template-columns:minmax(290px,32%) minmax(0,1fr); align-items:start; gap:16px; }
+  .ws-split .ws-heading-back { display:none; }
+  .ws-rail {
+    display:grid; gap:10px; grid-template-rows:auto auto auto minmax(0,1fr);
+    position:sticky; top:12px; max-height:calc(100dvh - 120px - env(safe-area-inset-bottom));
+    min-width:0; background:var(--surface); border:1px solid var(--line); border-radius:12px; padding:12px;
+  }
+  .ws-rail-title { display:flex; align-items:center; justify-content:space-between; gap:6px; }
+  .ws-rail input { width:100%; min-width:0; font-size:1rem; }
+  .ws-rail-list { overflow:auto; overscroll-behavior:contain; display:grid; gap:8px; align-content:start; }
+  .ws-rail-item { text-align:left; display:grid; gap:4px; white-space:normal; overflow-wrap:anywhere; border-color:var(--line); }
+  .ws-rail-item span { font-size:.9rem; color:var(--muted); }
+  .ws-rail-item[aria-current] { background:#e2f2ed; border-color:#287560; box-shadow:inset 4px 0 #287560; color:#064e40; }
+}
 @media(max-height:480px) { .ws-shortcuts { display:none; } }
 </style>
 <script defer src="/erp-workstation-floor.js"></script>
@@ -308,7 +351,7 @@ summary { cursor: pointer; min-height: 48px; padding: 12px 0; font-weight: 700; 
 <script defer src="/erp-workstation.js"></script>
 </head>
 <body>
-<header><div class="header"><div class="brand"><strong>LEMATEC · 生管工作站</strong><span class="version"><span data-floor-version>V.16</span> · <span data-floor-build>ERP V.LOCAL</span></span></div>
+<header><div class="header"><div class="brand"><strong>LEMATEC · 生管工作站</strong><span class="version"><span data-floor-version>V.17</span> · <span data-floor-build>ERP V.LOCAL</span></span></div>
   <div class="session"><a class="erp-home-link" href="/">返回 ERP</a><span id="floor-person" hidden></span><button id="floor-logout" type="button" hidden>登出工作站</button></div></div></header>
 <main>
   <section id="floor-signin" class="card">

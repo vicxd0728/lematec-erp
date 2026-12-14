@@ -863,6 +863,9 @@ get('order-status-filter').addEventListener('change',()=>{orderLimit=25;renderOr
 get('shortage-search').addEventListener('input',()=>{shortageLimit=10;renderShortages();});
 get('more-shortages').addEventListener('click',()=>{shortageLimit+=10;renderShortages();});
 get('more-orders').addEventListener('click',()=>{orderLimit+=25;renderOrders();});
+document.querySelector('.section-nav a[href="#main"]').addEventListener('click',()=>{
+  document.querySelector('.manager-overview').scrollTop=0;
+});
 get('close-dialog').addEventListener('click',()=>dialog.close());
 get('refresh').addEventListener('click',()=>{refreshInstructionInbox();load();});
 get('today').addEventListener('click',()=>{if(current)load(current.dates[0]);});

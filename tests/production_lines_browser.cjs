@@ -7,7 +7,9 @@ if(shots)fs.mkdirSync(shots,{recursive:true});
 async function check(browser,width){
   const f=await fixture();
   f.source.erpStatus='生產中';f.state.issued=true;
-  const ctx=await browser.newContext({viewport:{width,height:width<500?844:940},isMobile:width<500,hasTouch:width<500,serviceWorkers:'block'});
+  const height=({768:1024,1180:820,1280:800})[width]||(width<500?844:940);
+  const tablet=width>=768&&width<1366,touch=width!==1366;
+  const ctx=await browser.newContext({viewport:{width,height},isMobile:touch,hasTouch:touch,serviceWorkers:'block'});
   const page=await ctx.newPage();
   const writes=[],errors=[];
   page.on('pageerror',e=>errors.push(e.message));page.setDefaultTimeout(10000);page.on('dialog',d=>d.accept());
@@ -19,6 +21,9 @@ async function check(browser,width){
       if(/^(?:index\.html|erp-workstation-floor\.html|erp-[a-z-]+\.js)$/.test(filename))
         return route.fulfill({path:path.resolve(process.env.QA_BUILD||'.',filename)});
     }
+    // Deep links fetch the adjacent picker separately. Full list integration is in workstation_sync_browser.
+    if(file==='/api/workstation/orders'&&r.method()==='GET')
+      return route.fulfill({json:{orders:[{...f.source,sku:f.parent.sku,planned:100}]}});
     if(/^\/api\/(?:instructions|workstation\/(?:order|access|events|instructions))$/.test(file)){
       const req=new Request(r.url(),{method:r.method(),headers:r.headers(),body:r.postData()??undefined});
       const res=await f.send(req);
@@ -79,7 +84,7 @@ async function check(browser,width){
     const radio=i=>page.locator('input[name=productionLine][value=line'+i+']');
     const crew=page.getByLabel('本次工作人數');
     const start=button('開始生產');
-    const tap=async locator=>width<500?locator.tap():locator.click();
+    const tap=async locator=>touch?locator.tap():locator.click();
     for(let i=0;i<4;i++)await tap(button('增加一人'));
     await tap(button('減少一人'));
     assert.equal(await crew.inputValue(),'3');await start.click();assert.equal(writes.length,0);
@@ -90,8 +95,8 @@ async function check(browser,width){
     assert.deepEqual(writes[0],writes[1]);
     await page.reload();await see('目前作業 · 產線一');
     const nav=page.locator('.ws-shortcuts');
-    assert.equal(await nav.isVisible(),width<500);
-    if(width<500){
+    assert.equal(await nav.isVisible(),touch);
+    if(touch){
       await tap(nav.getByText('時段回報'));
       assert.ok(await page.locator('.ws-shift-report').evaluate(el=>el.open));
       await tap(nav.getByText('報工作業'));
@@ -102,6 +107,18 @@ async function check(browser,width){
     assert.equal(await qty.inputValue(),'15');
     await tap(undo);assert.equal(await qty.inputValue(),'5');
     await fits();await shot('count');
+    if(tablet){
+      const note=page.locator('.ws-single-count details input');
+      await tap(page.locator('.ws-single-count summary'));await note.fill('第二站組裝');
+      for(const size of [{width:height,height:width},{width,height}]){
+        await page.setViewportSize(size);await page.waitForTimeout(200);await fits();
+        assert.equal(await qty.inputValue(),'5');assert.equal(await note.inputValue(),'第二站組裝');
+        assert.equal(await nav.evaluate(el=>getComputedStyle(el).position),'fixed');
+        assert.ok(await button('結束本次').evaluate(el=>el.offsetHeight>=50));
+        assert.equal(writes.length,2);
+      }
+      await note.fill('');await tap(page.locator('.ws-single-count summary'));
+    }
     await tap(undo);assert.equal(await qty.inputValue(),'');
     await qty.fill('99');await tap(button('本次完成數加 10'));assert.equal(await qty.inputValue(),'100');
     await tap(undo);assert.equal(await qty.inputValue(),'99');
@@ -144,5 +161,5 @@ async function check(browser,width){
 }
 (async()=>{
  const browser=await chromium.launch({channel:'chrome',headless:true});
- try{for(const width of [1366,390,320])await check(browser,width);}finally{await browser.close();}
+ try{for(const width of [1366,390,320,768,1180,1280])await check(browser,width);}finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

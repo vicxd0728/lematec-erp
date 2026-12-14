@@ -7,11 +7,12 @@ const {spawn}=require('node:child_process'),path=require('node:path'),os=require
  const origin=new URL(url).origin,base=await(await fetch(origin+'/api/manager/today',{headers:{'X-ERP-Pilot-Role':'vic'}})).json();
  const orders=base.orders.slice(0,2);if(orders.length!==2)throw Error('synthetic orders absent');
  const browser=await chromium.launch({headless:true,args:['--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows'],...(process.env.QA_BROWSER_PATH?{executablePath:process.env.QA_BROWSER_PATH}:{})});
- try{for(const width of [1440,390,320]){
-  const page=await browser.newPage({viewport:{width,height:900},isMobile:width<500,hasTouch:width<500});let writes=0,lost=false,unlinkOperation=null;
+ try{for(const width of [1440,390,1024,820,1180,320]){
+  const height=({1024:768,820:1180,1180:820})[width]||900,touch=width!==1440;
+  const page=await browser.newPage({viewport:{width,height},isMobile:touch,hasTouch:touch});let writes=0,lost=false,unlinkOperation=null;
   page.setDefaultTimeout(8000);
   const shot=async name=>{if(process.env.QA_SHOTS)await page.screenshot({path:path.join(process.env.QA_SHOTS,width+'-manager-'+name+'.png')});};
-  const tap=async item=>width<500?item.tap():item.click();
+  const tap=async item=>touch?item.tap():item.click();
   let job={id:'00000000-0000-4000-8000-000000000900',material_sku:'QA-PART',status:'加工中',work_number:'QA-JOB',quantity:50,steps:[{type:'加工',supplier:'QA 廠'}],current_step:0,due_date:'2026-12-31',version:1,events:[]};
   let needs=[12,15];
   await page.addInitScript(()=>{localStorage.setItem('lt','test');localStorage.setItem('lr','vic');sessionStorage.setItem('lematec_admin_pin_verified_vic','1');});
@@ -56,6 +57,19 @@ const {spawn}=require('node:child_process'),path=require('node:path'),os=require
   if(await draft.locator('[name=orderNumber]').inputValue()!==orders[1].number||
     await draft.locator('[name=issue]').inputValue()!=='缺料 · QA-PART 缺 15'||
     await draft.locator('[name=owner]').inputValue()||writes)throw Error('incorrect shortage draft');
+  if(touch&&width>720){
+    await draft.locator('[name=next]').fill('QA 待核對交期');await draft.locator('[name=owner]').selectOption('物料倉');
+    for(const size of [{width:height,height:width},{width,height}]){
+      await page.setViewportSize(size);await page.waitForTimeout(200);
+      if(await draft.locator('[name=next]').inputValue()!=='QA 待核對交期'||await draft.locator('[name=owner]').inputValue()!=='物料倉'||writes)throw Error('draft lost');
+      if(!await page.evaluate(()=>{
+        const rail=document.querySelector('.manager-overview'),body=document.querySelector('.work-grid'),nav=document.querySelector('.section-nav'),dialog=document.querySelector('dialog[open]');
+        return document.documentElement.scrollWidth<=innerWidth+1&&dialog.scrollWidth<=dialog.clientWidth+1&&
+          (body.getBoundingClientRect().x>rail.getBoundingClientRect().x+100)===(innerWidth>innerHeight)&&
+          getComputedStyle(nav).position==='fixed'&&nav.querySelector('a').offsetHeight>=50;
+      }))throw Error('tablet workspace or draft overflow '+size.width);
+    }
+  }
   await shot('draft');
   if(width===320){
     await draft.locator('[name=owner]').selectOption('物料倉');

@@ -6,7 +6,7 @@ process.env.QA_SHOTS ||= fs.mkdtempSync(path.join(require('os').tmpdir(),'workst
 fs.mkdirSync(process.env.QA_SHOTS,{recursive:true});
 (async()=>{
  const br=await chromium.launch({channel:'chrome',headless:true});
- try{for(const width of [390,1366]){
+ try{for(const width of [390,1366,1024,1180]){
  const f=await fixture();f.state.issued=true;
  const original=global.fetch,source=f.source,patches=[];
  const siblingId=randomUUID(),siblingProduct=randomUUID();
@@ -19,20 +19,27 @@ fs.mkdirSync(process.env.QA_SHOTS,{recursive:true});
    patches.push(data['狀態'].select.name);source.erpStatus=patches.at(-1);
    return Response.json(await pageRow());
   }
-  if(String(url).includes('databases/')&&String(url).endsWith('/query')){
+  if(url==='https://api.notion.com/v1/pages/'+siblingId||String(url).includes('databases/')&&String(url).endsWith('/query')){
     const sibling=await pageRow();sibling.id=siblingId;sibling.properties['成品'].relation=[{id:siblingProduct}];
     sibling.properties['訂購數量'].number=300;sibling.properties['狀態'].select.name='待排程';
+    if(String(url).endsWith(siblingId)){
+      assert.ok(!opt.method||opt.method==='GET');
+      return Response.json(sibling);
+    }
     return Response.json({results:[await pageRow(),sibling],has_more:false});
   }
   if(String(url).includes('/rest/v1/pick_lists?')&&String(url).includes('source_order_notion_page_id=in.'))return Response.json([{source_order_notion_page_id:source.id,production_quantity:100,status:'已領料',id:f.parent.id}]);
   const query=new URL(url).searchParams;
+  if(query.get('source_order_notion_page_id')==='eq.'+siblingId)return Response.json([]);
+  if(query.get('notion_page_id')==='eq.'+siblingProduct)return Response.json([{...f.parent,sku:'QA-OTHER',notion_page_id:siblingProduct}]);
   if(query.get('select')==='id,parent_material_id')return Response.json([{...f.state.headers[0],parent_material_id:f.parent.id}]);
   if(query.get('select')==='id,bom_header_id,component_material_id,quantity')return Response.json([{...f.line,bom_header_id:f.state.headers[0].id}]);
   if(query.get('notion_page_id')?.startsWith('in.'))return Response.json([{...f.parent,notion_page_id:source.productId},{sku:'QA-OTHER',notion_page_id:siblingProduct,id:randomUUID()}]);
   if(query.get('pick_list_id')?.startsWith('in.'))return Response.json([{id:f.child.id,pick_list_id:f.parent.id,required_quantity:0.85,picked_quantity:0.85}]);
   return original(url,opt);
  };
- const ctx=await br.newContext({viewport:{width,height:width<500?844:930},isMobile:width<500,hasTouch:width<500,serviceWorkers:'block'});
+ const tablet=width===1024||width===1180,height=tablet?(width===1024?768:820):width<500?844:930;
+ const ctx=await br.newContext({viewport:{width,height},isMobile:width!==1366,hasTouch:width!==1366,serviceWorkers:'block'});
  const p=await ctx.newPage();p.setDefaultTimeout(5000);const errors=[];p.on('pageerror',e=>errors.push(e.message));
  await p.addInitScript(()=>{if(!localStorage.getItem('lr'))localStorage.setItem('lr','production');localStorage.setItem('lt','fixture');
  const interval=window.setInterval;window.ticks=[];
@@ -92,7 +99,33 @@ fs.mkdirSync(process.env.QA_SHOTS,{recursive:true});
  assert.match(await p.locator('.ws-row').innerText(),/QA-FLT/);
  await p.locator('.ws-row button').first().click();
  await button('開始生產').waitFor();await p.waitForTimeout(350);await pos('開始生產');await snap('detail');
- await p.locator('input[name=productionLine][value=line1]').check();await p.getByLabel('本次工作人數').fill('3');await button('開始生產').click();
+ const line=p.locator('input[name=productionLine][value=line1]'),crew=p.getByLabel('本次工作人數');
+ if(tablet){
+   const rail=p.locator('.ws-rail'),current=rail.locator('[aria-current=true]');
+   const switchTo=async(sku,id)=>{
+     await rail.locator('.ws-rail-item').filter({hasText:sku}).tap();
+     await current.filter({hasText:sku}).waitFor();
+     await p.locator('.ws-detail').filter({hasText:sku}).waitFor();
+     if(id===source.id)await button('開始生產').waitFor();
+     assert.equal(new URL(p.url()).searchParams.get('order'),id);
+   };
+   await switchTo('QA-OTHER',siblingId);await switchTo('QA-FLT',source.id);
+   await rail.locator('input').fill('QA-OTHER');assert.equal(await rail.locator('.ws-rail-item').count(),1);
+ }
+ await line.check();await crew.fill('3');
+ if(tablet){
+   const rail=p.locator('.ws-rail');
+   p.once('dialog',d=>d.dismiss());await rail.locator('.ws-rail-item').tap();
+   for(const size of [{width:height,height:width},{width,height}]){
+     await p.setViewportSize(size);await p.evaluate(()=>window.ticks.forEach(fn=>fn()));await p.waitForTimeout(250);
+     assert.equal(await rail.isVisible(),size.width>size.height);
+     assert.equal(await rail.locator('input').inputValue(),'QA-OTHER');
+     assert.equal(new URL(p.url()).searchParams.get('order'),source.id);
+     assert.ok(await line.isChecked());assert.equal(await crew.inputValue(),'3');
+   }
+   await rail.locator('input').fill('');
+ }
+ await button('開始生產').click();
  await button('結束本次').waitFor();await p.waitForTimeout(250);await pos('結束本次');await snap('active');assert.equal(await p.locator('form:visible input[type=number]:visible').count(),1);
  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
  assert.ok(await button('結束本次').evaluate(b=>b.getBoundingClientRect().bottom<=innerHeight));
@@ -102,6 +135,9 @@ fs.mkdirSync(process.env.QA_SHOTS,{recursive:true});
  assert.equal(other.sku,'QA-OTHER');assert.equal(other.progress,null);assert.equal(other.erpStatus,'待排程');
  assert.equal(row.sku,'QA-FLT');assert.equal(row.erpStatus,source.erpStatus);
  assert.equal(row.progress.quantity,n);assert.equal(s.total.quantity,n);assert.equal(s.orderId,source.id);
+ if(tablet&&row.erpStatus==='生產中'){
+   await p.locator('.ws-rail [aria-current=true]').filter({hasText:'生產中 · '+n+' / 100 件'}).waitFor();
+ }
  console.log(label,row.erpStatus,n)};
  await readERP('ERP after start',0);
  assert.deepEqual(await erp.evaluate(()=>window.checkList()),['生產中','待排程']);
@@ -128,7 +164,12 @@ fs.mkdirSync(process.env.QA_SHOTS,{recursive:true});
  assert.equal(delivery.transferState,'sent');assert.equal(last.duplicate,true);
  assert.equal(handoffLog.length,2);assert.equal(handoffLog[0],handoffLog[1]);
  assert.deepEqual(patches,['生產中','待檢驗']);
- await readERP('ERP after handoff',100);await snap('handoff');
+ await readERP('ERP after handoff',100);
+ if(tablet){
+   await p.locator('.ws-rail-item').filter({hasText:'QA-OTHER'}).waitFor();
+   assert.equal(await p.locator('.ws-rail-item').count(),1);
+ }
+ await snap('handoff');
  source.erpStatus='待出貨';
  const count=reqs;
  await p.evaluate(()=>window.ticks.forEach(fn=>fn()));await p.waitForTimeout(550);

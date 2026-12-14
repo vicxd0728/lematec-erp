@@ -18,6 +18,7 @@
   let embeddedQueue='today',embeddedOrderRequest=null,embeddedHistory=false,embeddedReportFocus=null;
   let embeddedStaffing=false;
   let boardSort='due',boardKind='all';
+  let railSearch='',railScroll=0;
   const lineOptions=[['line1','產線一'],['line2','產線二']];
   const lineName=id=>lineOptions.find(([value])=>value===id)?.[1]||'產線未記錄';
   const lineList=ids=>(ids||[]).map(lineName).join('、');
@@ -84,6 +85,7 @@
       owner=token();role=activeRole();board=detail=selected=activeBatch=null;
       queue=floor&&role==='warehouse'?'issue':'production';readAt=null;syncFailed=false;boardSort='due';reportPanelOpen=false;
       busy=false;filter='all';query='';pending=null;boardKind='all';boardPeriod=null;reportFilter='all';boardSlot='';
+      railSearch='';railScroll=0;
       embeddedReadAt='';embeddedLimit=24;
       embeddedQueue='today';embeddedHistory=false;embeddedReportFocus=null;embeddedStaffing=false;
       try{
@@ -119,7 +121,7 @@
   }
   function refreshView(){
     if(!floor||!(selected?detail:board)){load();return;}
-    load(selected,true,true);
+    refreshFloor(true);
   }
   function updateEmbeddedReadAt(){
     const caption=host()?.querySelector('.erp-floor-read');
@@ -189,6 +191,8 @@
         JSON.stringify(selected?detail:[board,boardPeriod])===JSON.stringify(selected?result.data:[result.data.orders,result.data.reportPeriod||null])))return;
       const periodChanged=!selected&&JSON.stringify(boardPeriod)!==JSON.stringify(result.data.reportPeriod||null);
       if(selected){
+        // Rebuild the picker from current ERP data when the active order changed elsewhere.
+        if(floor&&background)board=null;
         detail=result.data;
         if(!detail.batches.some(b=>b.job.workUnitId===activeBatch)){
           const focus=embeddedReportFocus?.orderId===detail.source.id?embeddedReportFocus:null;
@@ -220,8 +224,13 @@
       }
     }
   }
+  async function refreshFloor(manual=false){
+    const rail=host()?.querySelector('.ws-rail');
+    await load(selected,true,manual);
+    if(rail?.isConnected&&!busy)rail.refreshOrders();
+  }
   if(floor){
-    const refresh=()=>{if(document.visibilityState==='visible')load(selected,true);};
+    const refresh=()=>{if(document.visibilityState==='visible')refreshFloor();};
     setInterval(refresh,20000);
     window.addEventListener('online',refresh);
     window.addEventListener('storage',e=>{if(e.key==='erp-work-changed')refresh();});
@@ -231,6 +240,8 @@
       const reportPanel=host()?.querySelector('.ws-report-surface');
       if(reportPanel)reportPanel.open=!compact.matches||reportPanelOpen;
     });
+    // A rotation may reveal the order picker. Never replace an open form on resize.
+    window.addEventListener('resize',()=>host()?.querySelector('.ws-rail')?.readIfEmpty?.());
   }
   function control(text,fn,primary=false){
     const node=button(text,fn,primary?'btn btn-green':'btn btn-ghost');
@@ -253,14 +264,85 @@
     const seconds=Math.floor(Math.max(0,total+elapsed)/1000);
     return [Math.floor(seconds/3600),Math.floor(seconds/60)%60,seconds%60].map(part=>String(part).padStart(2,'0')).join(':');
   }
+  function mayLeaveWork(){
+    return !floor||!host()?.querySelector('form[data-editing]')||
+      confirm('本批有未送出的內容。要放棄輸入並切換嗎？按取消可繼續填寫。');
+  }
+  function floorRail(){
+    const rail=element('aside','','ws-rail');
+    rail.setAttribute('aria-label','切換生產工單');
+    const search=element('input'),list=element('div','','ws-rail-list');
+    const status=element('p','','ws-muted');
+    status.setAttribute('role','status');
+    search.type='search';search.value=railSearch;
+    search.placeholder='單號、料號或產線';search.setAttribute('aria-label','快速搜尋生產工單');
+    const title=element('div','','ws-rail-title');
+    title.append(element('h3','生產工單'),button('全部清單',()=>{if(mayLeaveWork()&&!busy&&!pending){activeBatch=null;load(null);}}));
+    rail.append(title,search,status,list);
+    let rows=board,reading=false,failed=false,wasVisible;
+    function draw(){
+      if(!rows)return;
+      const term=railSearch.trim().toLowerCase();
+      const orders=rows.filter(o=>productionOrder(o)&&o.id&&
+        [o.number,o.sku,lineList(o.progress?.activeLines)].some(v=>String(v||'').toLowerCase().includes(term)))
+        .sort((a,b)=>Number(b.erpStatus==='生產中')-Number(a.erpStatus==='生產中')||(a.due||'9999').localeCompare(b.due||'9999'));
+      status.textContent=failed?'更新失敗，保留上次清單':'生產中與待排程 · '+orders.length+' 筆';
+      const buttons=orders.map(o=>{
+        const item=button('',()=>{
+          if(!sameSession()||pending||busy||o.id===selected||!mayLeaveWork())return;
+          activeBatch=null;load(o.id);window.scrollTo(0,0);
+        },'ws-rail-item');
+        const progress=o.progress||o.orderWork?.progress;
+        const qty=Number.isFinite(progress?.quantity)?progress.quantity+' / ':'需求 ';
+        item.append(element('strong',o.sku||'料號待核對'),element('span',o.number||'原單未編號'),
+          element('span',o.erpStatus+' · '+qty+(o.planned??'—')+' 件'));
+        if(o.id===selected)item.setAttribute('aria-current','true');
+        return item;
+      });
+      list.replaceChildren(...buttons);
+      if(!orders.length)list.append(element('p',term?'無符合工單，請調整搜尋。':'目前無生產中或待排程工單。'));
+      list.scrollTop=railScroll;
+    }
+    search.oninput=()=>{railSearch=search.value;railScroll=0;draw();};
+    list.onscroll=()=>{if(rail.isConnected&&rail.offsetWidth)railScroll=list.scrollTop;};
+    rail.refreshOrders=async()=>{
+      if(reading||!rail.offsetWidth||!sameSession()||pending)return;
+      reading=true;
+      if(!rows)status.textContent='讀取工單中…';
+      try{
+        const result=await api('orders');
+        if(!rail.isConnected||!sameSession())return;
+        if(!result.ok||!Array.isArray(result.data.orders))throw Error();
+        board=rows=result.data.orders;failed=false;draw();
+      }catch{
+        failed=true;
+        status.textContent=rows?'更新失敗，保留上次清單':'無法讀取工單，請點下方重試。';
+        if(!rows)list.replaceChildren(button('重新讀取清單',rail.refreshOrders));
+      }finally{reading=false;}
+    };
+    rail.readIfEmpty=()=>{
+      const visible=!!rail.offsetWidth;
+      if(visible&&!wasVisible){
+        if(rows)draw();
+        if(!rows||wasVisible===false)rail.refreshOrders();
+      }
+      wasVisible=visible;
+    };
+    requestAnimationFrame(()=>rail.readIfEmpty());
+    return rail;
+  }
   function render(){
-    const main=host();
+    let main=host();
     if(!main||!sameSession())return;
     drawBoard=null;
     main.replaceChildren();
+    if(floor&&selected&&!pending&&detail?.source.id===selected&&!new URLSearchParams(location.search).has('history')){
+      const split=element('div','','ws-split'),content=element('div','','ws-detail');
+      split.append(floorRail(),content);main.append(split);main=content;
+    }
     const header=stack();
     if(selected){
-      const back=control('返回清單',()=>{activeBatch=null;embeddedHistory=false;embeddedReportFocus=null;load(null);});
+      const back=control('返回清單',()=>{if(!mayLeaveWork())return;activeBatch=null;embeddedHistory=false;embeddedReportFocus=null;load(null);});
       if(floor)back.classList.add('ws-heading-back');
       header.append(back);
     }
@@ -1116,7 +1198,7 @@
     }
     const tabs=stack();
     batches.forEach(batch=>tabs.append(control('批次 '+batch.job.batch+' · '+states[batch.status]+' · '+batch.quantity+'/'+batch.job.quantity,
-      ()=>{activeBatch=batch.job.workUnitId;render();},batch.job.workUnitId===activeBatch)));
+      ()=>{if(activeBatch===batch.job.workUnitId||!mayLeaveWork())return;activeBatch=batch.job.workUnitId;render();},batch.job.workUnitId===activeBatch)));
     if(!floor||batches.length>1){
       if(floor)tabs.classList.add('ws-batch-tabs');
       main.append(tabs);
