@@ -60,6 +60,24 @@ function setup(orders = []) {
   return ctx;
 }
 
+test('work instructions are a dedicated progress tab only for Vic and the manager', () => {
+  const ctx=setup();
+  ctx.queueMicrotask=()=>{};
+  ctx.window.erpWorkstation={allowed:()=>true};
+  for(const role of ['vic','manager','production','purchase','warehouse','qc','viewer']){
+    ctx.ROLE=role;
+    vm.runInContext("progressCenterView='orders'",ctx);
+    ctx.setProgressCenterView('wi');
+    const allowed=['vic','manager'].includes(role);
+    assert.equal(vm.runInContext('progressCenterView',ctx),allowed?'wi':'orders',role);
+    vm.runInContext("progressCenterView='wi'",ctx);
+    const html=ctx.renderProgressCenter();
+    assert.equal(html.includes('data-wi-catalog'),allowed,role);
+    assert.equal(html.includes('>工作指導書</button>'),allowed,role);
+    if(allowed)assert.match(html,/現場生產<\/button><button[^>]+aria-selected="true"[^>]*>工作指導書/);
+  }
+});
+
 test('supply view waits for official data and shows recorded jobs without inventing outside stock', () => {
   const ctx = setup();
   vm.runInContext("progressCenterView='supply'", ctx);

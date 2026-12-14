@@ -8255,6 +8255,7 @@ function renderLoadedTab(tab){
   if(CURRENT_TAB!==tab)return false;
   if(tab==='schedule'&&progressCenterView==='workstation'&&window.erpWorkstation?.editing?.())return false;
   if(tab==='schedule'&&progressCenterView==='managerWork'&&document.getElementById('erp-manager-workspace'))return false;
+  if(tab==='schedule'&&progressCenterView==='wi'&&canManageInstructions()&&document.querySelector('[data-wi-catalog]')?.isCatalogCurrent?.())return false;
   const input=document.activeElement;
   if(isModalOpen()||document.body?.dataset?.busy==='1'){
     window._pendingTabRefresh=tab;return false;
@@ -14232,8 +14233,10 @@ const PROGRESS_DUE_BUCKETS=[
   ['invalidDue','交期異常','var(--purple)'],
 ];
 
+function canManageInstructions(){return ['vic','manager'].includes(ROLE);}
 function setProgressCenterView(view){
-  if(!['orders','supply','legacy','productionQueue','workstation','managerWork'].includes(view))return;
+  if(!['orders','supply','legacy','productionQueue','workstation','managerWork','wi'].includes(view))return;
+  if(view==='wi'&&!canManageInstructions())return;
   if(ROLE==='production'&&!['orders','workstation','managerWork'].includes(view))return;
   if(view==='managerWork'&&!canViewProductionQueue()&&!MANAGER_TASK_ROLES.includes(ROLE))return;
   if(view==='productionQueue'&&!canViewProductionQueue())return;
@@ -14408,12 +14411,26 @@ function renderProgressCenter(){
   if(ROLE!=='production')tabs.push(['supply','🔗 供應鏈追蹤'],['legacy','📅 生產排程']);
   if(canViewProductionQueue())tabs.push(['productionQueue','待安排生產']);
   if(window.erpWorkstation?.allowed())tabs.push(['workstation','現場生產']);
+  if(canManageInstructions())tabs.push(['wi','工作指導書']);
+  else if(progressCenterView==='wi')progressCenterView='orders';
   const managerPath=canViewProductionQueue()?'/manager/?embed=1':
     MANAGER_TASK_ROLES.includes(ROLE)?'/manager/?view=tasks&embed=1':'';
   const managerLabel=canViewProductionQueue()?'廠長工作站':'異常待辦';
   if(managerPath)tabs.push(['managerWork',managerLabel]);
   const nav=`<div style="display:flex;gap:6px;flex-wrap:wrap;margin:0 0 16px"><div style="display:flex;gap:6px;flex-wrap:wrap" role="tablist" aria-label="進度中心檢視">${tabs.map(([key,label])=>`<button type="button" class="btn ${progressCenterView===key?'btn-blue':'btn-ghost'} btn-sm" role="tab" aria-selected="${progressCenterView===key}" onclick="setProgressCenterView('${key}')">${label}</button>`).join('')}</div></div>`;
   const intro=`<div class="info-warn" style="margin-bottom:14px;background:rgba(45,212,191,.07);border-color:rgba(45,212,191,.22);color:var(--text)"><b>進度中心</b>：訂單狀態來自現有訂單；外包流轉與庫存出入是不同紀錄，不能用「加工完成」取代品檢或入庫。</div>`;
+  if(progressCenterView==='wi'&&canManageInstructions()){
+    queueMicrotask(()=>{
+      if(CURRENT_TAB!=='schedule'||progressCenterView!=='wi'||!canManageInstructions())return;
+      const host=document.querySelector('[data-wi-catalog]');
+      if(!host||host.firstChild)return;
+      const rows=getInventoryReadSet().rows,links=boms,owner=TOKEN,role=ROLE;
+      // Keep search and pagination during unrelated order refreshes.
+      host.isCatalogCurrent=()=>TOKEN===owner&&ROLE===role&&links===boms&&rows===getInventoryReadSet().rows;
+      window.erpInstructions.catalog(host,rows,links);
+    });
+    return nav+'<div data-wi-catalog></div>';
+  }
   if(progressCenterView==='managerWork'&&managerPath){
     return nav+`<iframe id="erp-manager-workspace" title="${managerLabel}" src="${escapeHtml(managerPath)}" style="display:block;width:100%;height:78vh;min-height:540px;border:0;border-radius:12px"></iframe>`;
   }
@@ -20513,9 +20530,7 @@ function inventoryReportState(){
   const t=todayStr();return window._inventoryReport||(window._inventoryReport={start:t.slice(0,7)+'-01',end:t,busy:false,data:null,error:'',q:'',draft:'',page:1});
 }
 function inventoryReportTabs(active){
-  const wi=typeof ROLE!=='undefined'&&['vic','manager'].includes(ROLE);
-  return `<div class="inv-report-tabs"><button class="btn ${active==='stock'?'btn-blue':'btn-ghost'}" onclick="window._inventorySub='stock';renderTab('inventory')">庫存主檔</button><button class="btn ${active==='report'?'btn-blue':'btn-ghost'}" onclick="window._inventorySub='report';renderTab('inventory')">期間進出總表</button>
-    ${wi?`<button class="btn ${active==='wi'?'btn-blue':'btn-ghost'}" onclick="window._inventorySub='wi';renderTab('inventory')">工作指導書</button>`:''}</div>`;
+  return `<div class="inv-report-tabs"><button class="btn ${active==='stock'?'btn-blue':'btn-ghost'}" onclick="window._inventorySub='stock';renderTab('inventory')">庫存主檔</button><button class="btn ${active==='report'?'btn-blue':'btn-ghost'}" onclick="window._inventorySub='report';renderTab('inventory')">期間進出總表</button></div>`;
 }
 function inventoryReportPreset(previous=false){
   const d=new Date(todayStr()+'T00:00:00Z'),y=d.getUTCFullYear(),m=d.getUTCMonth()-(previous?1:0);
@@ -20619,13 +20634,6 @@ function printInventoryPeriodReport(){
 }
 function renderInventory(){
   if(window._inventorySub==='report')return renderInventoryPeriodReport();
-  if(window._inventorySub==='wi'&&['vic','manager'].includes(ROLE)){
-    queueMicrotask(()=>{
-      const host=document.querySelector('[data-wi-catalog]');
-      if(host&&!host.shadowRoot)window.erpInstructions.catalog(host,getInventoryReadSet().rows,boms);
-    });
-    return inventoryReportTabs('wi')+'<div data-wi-catalog></div>';
-  }
   const _notionBar='<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px;padding:5px 10px;background:rgba(255,255,255,.03);border-radius:7px;border:1px solid var(--border)"><span style="font-size:0.625rem;color:var(--text3)">📌 Notion：</span><a href="https://www.notion.so/43d801b4a7874101bd12d8b8199385c7?v=1372134af1164d4b81ff492c2f65a842" target="_blank" style="display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border-radius:6px;font-size:0.6875rem;background:rgba(255,255,255,.07);border:1px solid var(--border);color:var(--text2);text-decoration:none">📦 料件主檔</a><a href="https://www.notion.so/808d789ee9d34e6d88d2d58daa9aba4f" target="_blank" style="display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border-radius:6px;font-size:0.6875rem;background:rgba(255,255,255,.07);border:1px solid var(--border);color:var(--text2);text-decoration:none">📝 修改記錄</a><a href="https://www.notion.so/0aa78528a5bb4a0d8005c0c1e0aaf8a3" target="_blank" style="display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border-radius:6px;font-size:0.6875rem;background:rgba(255,255,255,.07);border:1px solid var(--border);color:var(--text2);text-decoration:none">📊 異動記錄</a></div>';
   const readSet=getInventoryReadSet();
   const invMats=readSet.rows||[];
