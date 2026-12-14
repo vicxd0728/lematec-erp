@@ -81,6 +81,76 @@ function Sync-Assembly($m){
     if($pending){throw '子資料夾尚未完成核對'}
     return @{id=$id;sku=$sku;folder=$record.folder;sections=@($labels|ForEach-Object {$record.children[$_]})}
 }
+function Get-FileDigest([byte[]]$Bytes){
+    return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Bytes)).ToLowerInvariant()
+}
+function Get-CheckedFile([string]$Path){
+    $f=Get-Item -LiteralPath $Path -Force
+    if($f.PSIsContainer -or $f.LinkType -or $f.Length -gt 6291456 -or $f.Length -eq 0){throw '附件類型或大小不符'}
+    $fileId=(Get-Content -LiteralPath $Path -Stream user.drive.id -Raw).Trim()
+    if($fileId -cnotmatch '^[a-zA-Z0-9_-]{15,100}$'){throw '等候 Drive 檔案識別碼'}
+    return ,([IO.File]::ReadAllBytes($Path))
+}
+function Sync-InstructionFiles($Verified){
+    $url="$api/instructions?sync="
+    $known=@{}
+    $indexRows=@{}
+    foreach($m in $Verified){$indexRows[$m.id]=$m}
+    $queue=Invoke-RestMethod ($url+'queue') -Headers $headers @argsHttp
+    $bad=0;$sent=0;$imported=0;$skipped=0
+    foreach($f in $queue.rows){
+        $id=$f.id;$hash=$f.hash
+        $known["$id/$hash"]=$true
+        if($f.synced){continue}
+        try{
+            $m=$indexRows[$id]
+            if(!$m -or $hash -cnotmatch '^[0-9a-f]{64}$' -or $f.section -notin (1..7) -or
+               $f.name -notmatch '^[^\\/:*?"<>|\x00-\x1f.][^\\/:*?"<>|\x00-\x1f]*\.(jpg|png|jpeg|webp|pdf|mp4)$'){throw '無效的同步目標'}
+            $dir=Join-Path $Root $m.sku $labels[$f.section-1]
+            if((Get-DriveFolderId $dir) -cne $m.sections[$f.section-1]){throw '分類已變動'}
+            $name=[IO.Path]::GetFileNameWithoutExtension($f.name)
+            $ext=[IO.Path]::GetExtension($f.name)
+            $path=Join-Path $dir ("ERP-"+$hash.Substring(0,16)+"-"+$name+$ext)
+            $query="&material=$id&hash=$hash"
+            if(![IO.File]::Exists($path)){
+                $response=Invoke-RestMethod ($url+'get'+$query) -Headers $headers @argsHttp
+                $bytes=[Convert]::FromBase64String($response.data)
+                if($bytes.Length -ne $f.size -or (Get-FileDigest $bytes) -cne $hash){throw 'ERP 附件校驗失敗'}
+                $temp=Join-Path $dir ([guid]::NewGuid().ToString()+'.upload')
+                $stream=[IO.File]::Open($temp,'CreateNew','Write','None')
+                try{$stream.Write($bytes,0,$bytes.Length)}finally{$stream.Dispose()}
+                [IO.File]::Move($temp,$path,$false)
+            }
+            $check=Get-CheckedFile $path
+            if((Get-FileDigest $check) -cne $hash){throw 'Drive 附件校驗失敗'}
+            $ack=Invoke-RestMethod ($url+'ack'+$query) -Headers $headers -Method Post -Body '{}' -ContentType 'application/json' @argsHttp
+            if(!$ack.ok -or $ack.hash -cne $hash){throw '回執未確認'}
+            $sent++
+        }catch{Write-Warning "附件待同步 $id $hash";$bad++}
+    }
+    foreach($m in $Verified){
+        $id=$m.id
+        for($i=0;$i -lt 7;$i++){
+            $dir=Join-Path $Root $m.sku $labels[$i]
+            foreach($f in (Get-ChildItem -LiteralPath $dir -File)){
+                if($f.Extension -notmatch '^\.(jpg|png|jpeg|webp|pdf|mp4)$' -or $f.Length -gt 6291456 -or $f.Name.Length -gt 120){$skipped++;continue}
+                try{
+                    if((Get-DriveFolderId $dir) -cne $m.sections[$i]){throw '分類已變動'}
+                    $bytes=Get-CheckedFile $f.FullName
+                    $hash=Get-FileDigest $bytes
+                    if($known["$id/$hash"]){continue}
+                    $body=@{section=($i+1);folder=$m.sections[$i];name=$f.Name;data=[Convert]::ToBase64String($bytes)}|ConvertTo-Json -Compress
+                    $r=Invoke-RestMethod ($url+"put&material=$id") -Headers $headers -Method Post -Body $body -ContentType 'application/json; charset=utf-8' @argsHttp
+                    if(!$r.saved -or $r.file.hash -cne $hash -or $r.file.id -cne $id){throw '未取得附件回執'}
+                    $known["$id/$hash"]=$true
+                    $imported++
+                }catch{Write-Warning "尚未完成附件讀取 $id";$bad++}
+            }
+        }
+    }
+    Write-Output "Drive files archived $sent, imported $imported, skipped $skipped, deferred $bad"
+    if($bad){throw '附件待重試'}
+}
 function Invoke-DriveSync {
     if((Get-DriveFolderId $Root) -cne $RootId){throw 'Drive 主目錄或帳號不符'}
     $headers=@{'X-ERP-Role'='vic';Authorization='Bearer '+$env:NOTION_TOKEN}
@@ -93,6 +163,8 @@ function Invoke-DriveSync {
     $endpoint="$api/instructions?drive=1"
     if(!$ProvisionOnly){
         if(!$env:NOTION_TOKEN){throw 'ERP 未連線'}
+        $secret=Get-Content -LiteralPath (Join-Path $StatePath 'bridge.key')|ConvertTo-SecureString
+        $headers['X-WI-Bridge']=[pscredential]::new('sync',$secret).GetNetworkCredential().Password
         $before=Invoke-RestMethod $endpoint -Headers $headers @argsHttp
         if($before.format -ne 'wi-drive-v1'){throw '無法核對現行索引'}
         foreach($r in $before.rows){
@@ -137,6 +209,7 @@ function Invoke-DriveSync {
         }
     }
     Write-Output "Eligible $($items.Count), verified $($list.Count), created $script:created, index delta $changes, failures $failed"
+    if(!$ProvisionOnly -and !$AuditOnly){Sync-InstructionFiles $list}
     if($failed -or ($AuditOnly -and $changes)){throw '部分資料夾尚待核對'}
 }
 if($MyInvocation.InvocationName -ne '.'){

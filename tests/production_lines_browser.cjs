@@ -22,7 +22,7 @@ async function check(browser,width){
     if(/^\/api\/(?:instructions|workstation\/(?:order|access|events|instructions))$/.test(file)){
       const req=new Request(r.url(),{method:r.method(),headers:r.headers(),body:r.postData()??undefined});
       const res=await f.send(req);
-      if(r.method()==='POST'&&!u.searchParams.has('adopt')){
+      if(r.method()==='POST'&&!u.searchParams.has('adopt')&&!u.searchParams.has('session')){
         assert.equal(file,'/api/workstation/events');writes.push(r.postDataJSON());
         if(writes.length===1&&res.ok)return route.abort();
       }
@@ -35,8 +35,8 @@ async function check(browser,width){
   const fits=async()=>assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
   try{
     await page.goto('https://erp.invalid/');
-    await page.evaluate(({source,parent})=>{
-      TOKEN='fixture';ROLE='vic';CURRENT_TAB='schedule';
+    await page.evaluate(async({source,parent})=>{
+      TOKEN='fixture';ROLE='vic';CURRENT_TAB='schedule';await openInstructionSession(ROLE,await hashAdminPin('test-vic'));
       document.querySelector('#loginScreen').style.display='none';
       document.querySelector('#app').style.display='block';
       supabaseInventoryMats=[mapSupabaseInventoryMaterial({...parent,supabase_id:parent.id,notion_page_id:source.productId,stock:20})];
@@ -68,7 +68,7 @@ async function check(browser,width){
     await page.locator('[data-wi-panel]').getByText('關閉',{exact:true}).click();
     await page.evaluate(()=>showTab('inventory'));
     assert.equal(await page.locator('.inv-report-tabs').getByText('工作指導書').count(),0);
-    await page.evaluate(()=>{ROLE='manager';progressCenterView='orders';showTab('schedule');});
+    await page.evaluate(async()=>{ROLE='manager';await openInstructionSession(ROLE,await hashAdminPin('test-manager'));progressCenterView='orders';showTab('schedule');});
     await tab.click();
     await catalog.getByText('未建立',{exact:true}).waitFor();
     await page.evaluate(()=>{ROLE='production';showTab('schedule');setProgressCenterView('wi');});
@@ -104,7 +104,7 @@ async function check(browser,width){
     await fits();await shot('receipts');assert.deepEqual(errors,[]);
     await f.call(f.path,'vic',await f.command('draft'));
     await f.call(f.path,'manager',await f.command('publish'));
-    await page.evaluate(()=>localStorage.setItem('lr','manager'));
+    await page.evaluate(()=>{localStorage.setItem('lt','fixture');localStorage.setItem('lr','manager');});
     await page.reload();
     const card=page.locator('[data-wi-order]');
     await card.getByText(/開工時與目前核准版不同/).waitFor();

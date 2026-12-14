@@ -171,6 +171,7 @@ jobs:
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           ERP_WORKSTATION_SOURCE_TOKEN: ${{ secrets.NOTION_TOKEN }}
           ERP_NOTE_HISTORY_GROUPS: ${{ secrets.ERP_NOTE_HISTORY_GROUPS }}
+          ERP_WI_BRIDGE_KEY: ${{ secrets.ERP_WI_BRIDGE_KEY }}
         run: |
           if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
             echo "::error::Missing GitHub secret CLOUDFLARE_API_TOKEN"
@@ -207,6 +208,9 @@ jobs:
           printf "%s" "$ERP_WORKSTATION_SOURCE_TOKEN" | npx wrangler@latest secret put WORKSTATION_NOTION_TOKEN --config wrangler.green-wave.jsonc
           if [ -n "$ERP_NOTE_HISTORY_GROUPS" ]; then
             printf "%s" "$ERP_NOTE_HISTORY_GROUPS" | npx wrangler@latest secret put ERP_NOTE_HISTORY_GROUPS --config wrangler.green-wave.jsonc
+          fi
+          if [ -n "$ERP_WI_BRIDGE_KEY" ]; then
+            printf "%s" "$ERP_WI_BRIDGE_KEY" | npx wrangler@latest secret put ERP_WI_BRIDGE_KEY --config wrangler.green-wave.jsonc
           fi
           npx wrangler@latest deploy --config wrangler.green-wave.jsonc
 

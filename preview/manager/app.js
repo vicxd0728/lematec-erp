@@ -72,7 +72,8 @@ async function instructionMessages(query,body){
   if(!canUseInstructionInbox())throw Error('請重新登入 ERP。');
   const response=await fetch(worker+(taskMode?'/api/instruction-tasks?':'/api/instructions?')+query.slice(1),{
     cache:'no-store',signal:AbortSignal.timeout(18000),
-    headers:{Authorization:'Bearer '+token,'X-ERP-Role':role,'Content-Type':'application/json'},
+    headers:{Authorization:'Bearer '+token,'X-ERP-Role':role,'Content-Type':'application/json',
+      ...(!taskMode?{'X-WI-Session':sessionStorage.getItem('wi_admin_ticket')||''}:{})},
     ...(body?{method:'POST',body:JSON.stringify(body)}:{})});
   if(response.status===401||response.status===403)signIn('請用廠長或 Vic 角色重新登入 ERP。');
   return {ok:response.ok,status:response.status,data:await response.json()};

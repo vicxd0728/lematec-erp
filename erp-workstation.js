@@ -61,6 +61,10 @@
   async function api(path,body){
     const requestToken=token();
     const options={headers:floor?{Authorization:'Bearer '+requestToken,'X-ERP-Role':activeRole()}:erpWorkerHeaders(),signal:AbortSignal.timeout(18000),cache:'no-store'};
+    if(path.startsWith('instructions?')&&['vic','manager'].includes(activeRole())){
+      const ticket=sessionStorage.getItem('wi_admin_ticket');
+      if(ticket)options.headers['X-WI-Session']=ticket;
+    }
     if(body){
       options.method='POST';
       options.headers['Content-Type']='application/json';

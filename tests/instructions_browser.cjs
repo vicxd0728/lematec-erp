@@ -35,7 +35,7 @@ async function check(browser,width){
       if(offline&&file.endsWith('/instructions'))return route.abort();
       const req=new Request(r.url(),{method:r.method(),headers:r.headers(),body:r.postData()??undefined});
       const result=await f.send(req);
-      if(r.method()==='POST'){
+      if(r.method()==='POST'&&!u.searchParams.has('file')&&!u.searchParams.has('session')){
         writes.push([file,r.postDataJSON().op]);
         if(lose){lose=false;return route.abort();}
         if(loseQuestion&&file==='/api/workstation/instructions'&&result.ok){loseQuestion=false;return route.abort();}
@@ -49,8 +49,8 @@ async function check(browser,width){
     const driveRow={id:f.parent.id,sku:f.parent.sku,folder:crypto.randomUUID(),sections:Array.from({length:7},()=>crypto.randomUUID())};
     await f.call('/api/instructions?drive=1','vic',{expected:0,rows:[driveRow]});
     await page.goto('https://erp.invalid/');
-    await page.evaluate(({source,parent})=>{
-      TOKEN='fixture';ROLE='vic';
+    await page.evaluate(async({source,parent})=>{
+      TOKEN='fixture';ROLE='vic';await openInstructionSession(ROLE,await hashAdminPin('test-vic'));
       document.querySelector('#loginScreen').style.display='none';
       document.querySelector('#app').style.display='none';
       supabaseInventoryMats=[mapSupabaseInventoryMaterial({...parent,supabase_id:parent.id,notion_page_id:source.productId,stock:20,safety_stock:5})];
@@ -64,10 +64,8 @@ async function check(browser,width){
     const fits=async()=>assert.ok(await page.locator('[data-wi-panel]').locator('dialog').evaluate(d=>d.scrollWidth<=d.clientWidth+1));
     await page.locator('[data-wi-product]').click();
     await see('0.0085 KG');
-    const folder='https://drive.google.com/drive/folders/';
-    assert.equal(await panel.getByText('開啟 Google Drive',{exact:false}).getAttribute('href'),folder+driveRow.folder);
-    await panel.getByText('分類資料夾',{exact:false}).click();await fits();
-    assert.deepEqual(await panel.locator('details a').evaluateAll(list=>list.map(a=>a.href)),driveRow.sections.map(k=>folder+k));
+    assert.equal(await panel.locator('a[href*="drive.google.com"]').count(),0);
+    await button('choose-file').waitFor();await fits();
     await shoot('drive');await button('edit').click();
     for(const [k,v] of Object.entries({...f.doc,...f.doc.steps[0]})){
       if(k!=='steps')await page.locator('[data-field="'+k+'"]').fill(v);
@@ -80,6 +78,12 @@ async function check(browser,width){
       ctx.fillStyle='#164b4d';ctx.font='bold 19px sans-serif';ctx.fillText('QA-07    ↑    合成驗收圖',40,45);
       return canvas.toDataURL('image/jpeg').split(',')[1];
     });
+    await panel.locator('[data-section]').selectOption('2');
+    const upload={name:'QA爆炸圖.jpg',mimeType:'image/jpeg',buffer:Buffer.from(photo,'base64')};
+    await panel.locator('[data-upload]').setInputFiles(upload);
+    await see('ERP 已儲存');await panel.locator('[data-upload]').setInputFiles(upload);
+    await see('相同內容已存在');await panel.locator('[data-include]').check();
+    await fits();await shoot('attachment');
     await page.locator('[data-photo]').setInputFiles({name:'fixture.jpg',mimeType:'image/jpeg',buffer:Buffer.from(photo,'base64')});
     await panel.locator('img').waitFor();
     await fits();await button('save').click();await button('retry').click();
@@ -95,6 +99,10 @@ async function check(browser,width){
     await see('核對標示方向');await fits();assert.equal(await panel.locator('a[href*="drive.google.com"]').count(),0);
     assert.equal(await panel.locator('img').evaluate(async img=>{await img.decode();return img.naturalWidth;}),360);
     assert.equal(await button('edit').count(),0);
+    assert.equal(await panel.locator('[data-upload]').count(),0);
+    await panel.locator('[data-view-file]').click();
+    assert.equal(await panel.locator('[data-wi-preview] img').evaluate(async img=>{await img.decode();return img.naturalWidth;}),360);
+    await fits();await shoot('approved');await panel.locator('[data-view-file]').click();
     await panel.locator('summary').click();await see('0.0085 KG');await shoot('floor');
     assert.equal(await panel.locator('a').getAttribute('href'),'https://example.invalid/qa-tutorial');
     await panel.getByText('這一步有疑問').click();
@@ -119,8 +127,8 @@ async function check(browser,width){
     manager.setDefaultTimeout(12000);
     manager.on('pageerror',e=>errors.push(e.message));
     await manager.goto('https://erp.invalid/');
-    await manager.evaluate(({source,parent})=>{
-      TOKEN='fixture';ROLE='manager';
+    await manager.evaluate(async({source,parent})=>{
+      TOKEN='fixture';ROLE='manager';await openInstructionSession(ROLE,await hashAdminPin('test-manager'));
       document.querySelector('#loginScreen').style.display='none';
       document.querySelector('#app').style.display='block';
       supabaseInventoryMats=[mapSupabaseInventoryMaterial({...parent,supabase_id:parent.id,notion_page_id:source.productId,stock:20})];
@@ -137,12 +145,13 @@ async function check(browser,width){
     await inbox.locator('[data-action=close]').click();
     const station=await mgr.newPage();
     station.on('dialog',d=>d.accept(d.type()==='prompt'?'驗收主管':undefined));station.setDefaultTimeout(12000);station.on('pageerror',e=>errors.push(e.message));
-    await station.addInitScript(w=>{
+    await station.addInitScript(({w,ticket})=>{
+      sessionStorage.setItem('wi_admin_ticket',ticket);
       if(localStorage.getItem('lt'))return;
       const role=w===1366?'vic':'manager';
       localStorage.setItem('lt','fixture');localStorage.setItem('lr',role);
       sessionStorage.setItem('lematec_admin_pin_verified_'+role,'1');
-    },width);
+    },{w:width,ticket:await f.ticket(width===1366?'vic':'manager')});
     await station.goto('https://erp.invalid/manager/'+(width===360?'?embed=1':''));
     const badge=station.locator('#instruction-inbox');
     await badge.getByText('指導書留言 · 1 待回覆').waitFor();

@@ -7714,6 +7714,7 @@ function adminRolePinPlainKey(role){return 'lematec_admin_role_pin_plain_'+role;
 function adminRolePinSessionKey(role){return ADMIN_ROLE_PIN_SESSION_PREFIX+role;}
 function markAdminRolePinVerified(role){if(needsAdminRolePin(role)) sessionStorage.setItem(adminRolePinSessionKey(role),'1');}
 function clearAdminRolePinSessions(){
+  sessionStorage.removeItem('wi_admin_ticket');
   Object.keys(sessionStorage).filter(k=>k.startsWith(ADMIN_ROLE_PIN_SESSION_PREFIX)).forEach(k=>sessionStorage.removeItem(k));
 }
 function needsAdminRolePin(role){return role==='vic'||role==='manager';}
@@ -7839,6 +7840,16 @@ function toggleAdminPinVisible(role){
   _adminPinVisible[role]=!_adminPinVisible[role];
   renderTab('permissions');
 }
+async function openInstructionSession(role,proof){
+  sessionStorage.removeItem('wi_admin_ticket');
+  try{
+    const r=await fetch(PROXY+'/api/instructions?session=1',{method:'POST',cache:'no-store',redirect:'error',
+      headers:{Authorization:'Bearer '+TOKEN,'Content-Type':'application/json','X-ERP-Role':role},
+      body:JSON.stringify({proof}),signal:AbortSignal.timeout(12000)});
+    const d=await r.json();
+    if(r.ok&&d.ticket)sessionStorage.setItem('wi_admin_ticket',d.ticket);
+  }catch{/* Other ERP tabs remain available when the archive cannot be verified. */}
+}
 async function verifyAdminRolePin(role,{allowSessionReuse=false}={}){
   if(!needsAdminRolePin(role)) return true;
   if(allowSessionReuse&&sessionStorage.getItem(adminRolePinSessionKey(role))==='1') return true;
@@ -7876,6 +7887,7 @@ async function verifyAdminRolePin(role,{allowSessionReuse=false}={}){
   const ok=(await hashAdminPin(entered))===saved;
   if(!ok) showLoginErr(`${roleLabel} 登入密碼錯誤`);
   else if(entered){
+    await openInstructionSession(role,saved);
     localStorage.setItem(adminRolePinPlainKey(role),entered);
     _pendingAdminRolePinSync={role,pin:entered,operator:roleLabel};
     markAdminRolePinVerified(role);
@@ -7983,6 +7995,7 @@ async function login(){
     showLoginErr('請選擇生管角色登入現場工作站。');return;
   }
   TOKEN=t;
+  sessionStorage.removeItem('wi_admin_ticket');
   if(needsAdminRolePin(r)) await syncPermissionPinsFromNotion([r],{render:false});
   if(!(await verifyAdminRolePin(r))){TOKEN='';return;}
   ROLE=r;

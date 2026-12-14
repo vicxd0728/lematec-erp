@@ -13,7 +13,7 @@ export default {
     const cors = {
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-ERP-Role',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-ERP-Role, X-WI-Session',
     };
     const url = new URL(request.url);
     if(url.pathname.startsWith('/api/manager/'))return erpManagerWorkspace(request,env,cors,url);
@@ -1263,6 +1263,8 @@ async function erpWorkstation(request,env,cors,url,orderGuarded=false) {
   const floorView=!!operatorCode||actorRole==='production'||url.searchParams.get('view')==='floor';
   const erpPlanning=!operatorCode&&url.searchParams.get('view')!=='floor'&&url.searchParams.get('planning')==='1';
   const list=request.method==='GET'&&url.pathname==='/api/workstation/orders';
+  if(url.pathname==='/api/workstation/instructions'&&request.method==='POST'&&url.searchParams.has('file'))
+    return reply({error:'現場工單只能查看正式核准的附件。'},403);
   const instructions=url.pathname==='/api/workstation/instructions'&&(request.method==='GET'||
     (request.method==='POST'&&(url.searchParams.has('feedback')||url.searchParams.has('adopt'))));
   const read=(request.method==='GET'&&url.pathname==='/api/workstation/order')||instructions;

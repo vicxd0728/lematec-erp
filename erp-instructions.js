@@ -42,7 +42,7 @@
   const info=(name,value)=>value?'<h3>'+name+'</h3><p>'+esc(value)+'</p>':'';
   function guide(c,feedback=false){
     const d=c.doc;
-    return `<section>${info('開工前確認',d.prepared)}${info(fields.tools,d.tools)}</section>
+    return (d.files?.length?'<section><h3>本版附件</h3><div class="row">'+d.files.map(openFile).join('')+'</div></section>':'')+`<section>${info('開工前確認',d.prepared)}${info(fields.tools,d.tools)}</section>
       ${d.steps.map((s,i)=>`<section class="step"><b>步驟 ${i+1} ／ ${d.steps.length}</b><h2>${esc(s.action)}</h2>
       ${s.photo?`<img alt="步驟 ${i+1} 示意" src="${esc(s.photo)}">`:''}
       ${info('操作重點',s.point)}${info('原因與常見錯誤',s.why)}
@@ -52,7 +52,7 @@
       <p class="hint">整理人 ${esc(d.author||'未填')}　${c.reviewer?'覆核人 '+esc(c.reviewer):''}　${date(c.at)}</p>`;
   }
   let live;
-  function reset(){live?.cleanup?.();live?.host.remove();live=null;}
+  function reset(){live?.urls?.forEach(u=>URL.revokeObjectURL(u));live?.cleanup?.();live?.host.remove();live=null;}
   function panel(valid,title){
     reset();
     const root=live=shadow(document.body);
@@ -82,7 +82,7 @@
   const actorName=role=>({vic:'Vic',manager:'廠長',warehouse:'倉管',purchase:'採購',qc:'品管',production:'生管／現場',floor:'現場'})[role]||'現場';
   async function inbox(query,body){
     const r=await fetch(PROXY+'/api/instructions?'+query.slice(1),{
-      headers:erpWorkerHeaders({'Content-Type':'application/json'}),cache:'no-store',signal:AbortSignal.timeout(18000),
+      headers:wiHeaders(),cache:'no-store',signal:AbortSignal.timeout(18000),
       ...(body?{method:'POST',body:JSON.stringify(body)}:{})});
     return {ok:r.ok,status:r.status,data:await r.json()};
   }
@@ -475,6 +475,12 @@
         if(d.adoption&&d.current)box.after(Object.assign(document.createElement('p'),{textContent:'本批由 '+actorName(d.adoption.actor)+' 於 '+date(d.adoption.at)+' 確認 · '+d.adoption.reason}));
         if(d.cache.get()||report){box.hidden=false;feedbackPanel(ui,box,load,d);if(report)box.scrollIntoView({block:'start'});}
         ui.main.onclick=e=>{
+          const hash=e.target.dataset.viewFile;
+          if(hash)return previewFile(ui,e.target,d.current?.doc?.files?.find(f=>f.hash===hash),async()=>{
+            const r=await load('&file='+hash+'&version='+d.current.n);
+            if(!r.ok||r.data.orderId!==source.id||r.data.version!==d.current.n)throw Error(r.data.error||'請從原工單重新開啟。');
+            return r.data;
+          });
           const ask=e.target.dataset.ask;
           if(!ask&&e.target.dataset.action!=='questions')return;
           if(box.hidden){box.hidden=false;feedbackPanel(ui,box,load,d);}
@@ -522,18 +528,49 @@
     canvas.getContext('2d').drawImage(image,0,0,canvas.width,canvas.height);image.close();
     return canvas.toDataURL('image/jpeg',0.75);
   }
-  function drivePanel(state){
-    const {drive:d,product:p}=state;
+  const wiHeaders=()=>erpWorkerHeaders({'Content-Type':'application/json','X-WI-Session':sessionStorage.getItem('wi_admin_ticket')||''});
+  const openFile=f=>'<button type="button" style="overflow-wrap:anywhere" data-view-file="'+esc(f.hash)+'">'+esc(f.name)+' · '+Math.ceil(f.size/1024)+' KB</button>';
+  async function previewFile(ui,button,f,read){
+    if(!f||button.disabled)return;
+    if(button.nextElementSibling?.dataset.wiPreview){button.nextElementSibling.remove();return;}
+    button.disabled=true;
+    try{
+      const d=await read();
+      const raw=atob(d.data),bytes=new Uint8Array(raw.length);
+      for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);
+      const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),n=>n.toString(16).padStart(2,'0')).join('');
+      if(bytes.length!==f.size||hash!==f.hash)throw Error('附件校驗失敗，請重新開啟。');
+      if(!ui.ok()||!button.isConnected)return;
+      const box=document.createElement('div');box.dataset.wiPreview='1';box.style.width='100%';
+      const url=URL.createObjectURL(new Blob([bytes],{type:f.mime}));
+      (ui.root.urls??=new Set()).add(url);
+      if(f.mime==='application/pdf'){
+        const link=document.createElement('a');link.href=url;link.download=f.name;link.textContent='下載 PDF 檢視';box.append(link);
+        const frame=document.createElement('iframe');frame.title=f.name;frame.style.cssText='width:100%;height:55vh;border:0';frame.src=url;box.append(frame);
+      }else{
+        const item=document.createElement(f.mime==='video/mp4'?'video':'img');
+        if(f.mime==='video/mp4'){item.controls=true;item.playsInline=true;item.style.maxWidth='100%';}
+        else item.alt=f.name;
+        item.src=url;box.append(item);
+      }
+      button.after(box);box.scrollIntoView({block:'nearest'});
+    }catch(e){ui.error(e.name==='Error'?e.message:'無法開啟附件，請重新讀取。');}
+    finally{button.disabled=false;}
+  }
+  function drivePanel(state,doc){
+    const {drive:d,product:p,files=[]}=state;
     if(!state.editable||!p.canAuthor)return '';
-    const hint=state.driveError?'暫時無法讀取 Drive 連結，請稍後重開。':'等待 Drive 同步，請勿重複建資料夾。';
-    if(!d||d.id!==p.id||!Array.isArray(d.sections)||d.sections.length!==7)return '<p class="hint">圖檔與影片 · '+hint+'</p>';
-    const link=(id,label)=>/^[\w-]{15,100}$/.test(id)?
-      '<a target="_blank" rel="noopener noreferrer" style="display:inline-flex;align-items:center;min-height:44px;color:#075d66;font-weight:600" href="https://drive.google.com/drive/folders/'+id+'">'+label+' ↗</a>':'';
+    if(!d||d.id!==p.id||!Array.isArray(d.sections)||d.sections.length!==7||state.driveError)
+      return '<p class="hint">圖檔與影片 · '+(state.driveError?'暫時無法核對附件，請稍後重開。':'等待 Drive 同步，請勿重複建資料夾。')+'</p>';
     const labels=['成品照片','爆炸圖','前置作業','組裝步驟','品檢標準','教學影片','正式核准版'];
-    return '<section><div class="row"><b class="grow">圖檔與影片</b>'+link(d.folder,'開啟 Google Drive')+'</div>'+
-      (d.sku!==p.sku?'<p class="hint">原資料夾 '+esc(d.sku)+' · 名稱待同步</p>':'')+
-      '<details><summary>分類資料夾 · 7</summary><div class="row">'+labels.map((k,i)=>link(d.sections[i],k)).join('')+
-      '</div></details><small>依 Drive 權限開啟。放入檔案後仍須在 ERP 覆核發布。</small></section>';
+    return '<section data-archive><h3>產品附件 · '+files.length+'</h3>'+
+      '<p class="hint">'+(doc?'勾選本版附件，儲存草稿並覆核發布後，現場才看得到。':'上傳只存入素材庫。編輯草稿時可勾選要發布的附件。')+'</p>'+
+      '<div class="row"><select aria-label="附件分類" data-section>'+labels.map((k,i)=>'<option value="'+(i+1)+'">'+k+'</option>').join('')+'</select>'+
+      '<label><input hidden type="file" style="display:none" data-upload accept=".png,.jpg,.jpeg,.webp,.pdf,.mp4"><button type="button" data-action="choose-file" class="primary">上傳附件</button></label></div>'+
+      '<small>JPG、PNG、WebP、PDF、MP4，每檔最多 6 MB</small><p data-file-status role="status"></p>'+
+      files.map(f=>'<div class="line" style="flex-wrap:wrap"><div class="grow">'+
+        (doc?'<label><input type="checkbox" data-include="'+f.hash+'" '+(doc.files?.some(x=>x.hash===f.hash)?'checked':'')+'> 隨本版發布</label>':'')+
+        '<small>'+labels[f.section-1]+' · '+date(f.created)+' · '+(f.synced?'Drive 已同步':'待同步至 Drive')+'</small><br>'+openFile(f)+'</div></div>').join('')+'</section>';
   }
   function inventory(id,refresh,revision){
     const owner=revision?null:TOKEN,role=revision?null:ROLE;
@@ -541,20 +578,21 @@
     const {main,render,ok,error}=ui;
     let state,doc,pending;
     const endpoint=revision?null:PROXY+'/api/instructions?material='+encodeURIComponent(id);
-    async function query(version=0,command){
+    async function query(version=0,command,file=''){
+      const extra=file?'&file='+encodeURIComponent(file):'';
       if(!ok())throw Error('請重新登入。');
       if(revision){
-        const r=await revision.send('&material='+encodeURIComponent(id)+'&v='+version,command);
+        const r=await revision.send('&material='+encodeURIComponent(id)+'&v='+version+extra,command);
         if(!r.ok)throw Object.assign(Error(r.data.error||'請重新讀取指導書。'),{status:r.status});
-        if(!ok()||(command?!r.data.saved:r.data.product?.id!==id))throw Error('回傳內容無法確認。');
+        if(!ok()||(!file&&(command?!r.data.saved:r.data.product?.id!==id)))throw Error('回傳內容無法確認。');
         return r.data;
       }
-      const options={headers:erpWorkerHeaders({'Content-Type':'application/json'}),cache:'no-store',signal:AbortSignal.timeout(24000)};
+      const options={headers:wiHeaders(),cache:'no-store',signal:AbortSignal.timeout(file?60000:24000)};
       if(command){options.method='POST';options.body=JSON.stringify(command);}
-      const response=await fetch(endpoint+'&v='+version,options);
+      const response=await fetch(endpoint+'&v='+version+extra,options);
       const d=await response.json();
       if(!response.ok)throw Object.assign(Error(d.error||'存取失敗，請核對登入角色。'),{status:response.status});
-      if(!ok()||(command?!d.saved:d.product?.id!==id))throw Error('回傳內容無法確認。');
+      if(!ok()||(!file&&(command?!d.saved:d.product?.id!==id)))throw Error('回傳內容無法確認。');
       return d;
     }
     async function read(v=0){
@@ -583,7 +621,7 @@
       ui.dirty(true);
       const field=(k,label,value,idx='')=>`<label>${label}<textarea rows="2" data-field="${k}" data-step="${idx}" maxlength="2400">${esc(value)}</textarea></label>`;
       const section=keys=>keys.map(k=>field(k,fields[k],doc[k])).join('');
-      render(productTitle(state.product)+bom(state.product)+drivePanel(state)+`
+      render(productTitle(state.product)+bom(state.product)+drivePanel(state,doc)+`
         <details><summary>從本機草稿匯入</summary><p class="hint">僅接受同料號的指導書 JSON。匯入後請依現行 BOM 重新核對。</p><input type="file" accept=".json" data-import></details>
         <section>${section(['author','prepared','tools'])}</section>
         ${doc.steps.map((s,i)=>`<section class="step" data-index="${i}"><div class="row"><h3 class="grow">步驟 ${i+1}</h3>
@@ -619,12 +657,32 @@
     };
     main.onchange=async e=>{
       const t=e.target;
+      if(t.hasAttribute('data-section'))return;
+      if(t.dataset.include){
+        doc.files=state.files.filter(f=>main.querySelector('[data-include="'+f.hash+'"]')?.checked);
+        return;
+      }
       if(t.tagName==='SELECT')return read(t.value);
       if(!t.files?.length)return;
       const index=t.closest('[data-index]')?.dataset.index;
       ui.busy(true);
       try{
         const f=t.files[0];
+        if(t.hasAttribute('data-upload')){
+          if(!f.size||f.size>6291456)throw Error('請選擇 6 MB 以內的非空檔案。');
+          main.querySelector('[data-file-status]').textContent='正在上傳 '+f.name;
+          const data=await new Promise((resolve,reject)=>{
+            const r=new FileReader();r.onload=()=>resolve(r.result.split(',')[1]);r.onerror=reject;r.readAsDataURL(f);
+          });
+          const section=Number(main.querySelector('[data-section]').value);
+          const result=await query(0,{data,section,name:f.name},'upload');
+          if(!result.saved||result.file?.id!==id)throw Error('請重開指導書確認附件。');
+          state.files=[result.file,...(state.files||[]).filter(x=>x.hash!==result.file.hash)];
+          main.querySelector('[data-archive]').outerHTML=drivePanel(state,doc);
+          main.querySelector('[data-section]').value=String(section);
+          main.querySelector('[data-file-status]').textContent=result.duplicate?'相同內容已存在，已沿用。':'ERP 已儲存，等待同步至 Drive。';
+          return;
+        }
         if(t.hasAttribute('data-import')){
           if(f.size>1300000)throw Error('檔案過大，請縮減圖片。');
           const {format,doc:d}=JSON.parse(await f.text());
@@ -637,11 +695,15 @@
         }else doc.steps[index].photo=await compress(f);
         editor();main.querySelector('[data-index="'+index+'"]')?.scrollIntoView({block:'center'});
       }catch(e){error(e.name==='Error'?e.message:'無法讀取檔案，請確認格式。');}
-      finally{ui.busy(false);t.value='';}
+      finally{ui.busy(false);t.value='';if(t.isConnected&&t.hasAttribute('data-upload'))main.querySelector('[data-file-status]').textContent='如上傳結果不明，重選同一檔案可安全重試。';}
     };
     main.onclick=e=>{
       const a=e.target.dataset.action;
-      if(!a||!ok()||main.inert)return;
+      if(!ok()||main.inert)return;
+      const hash=e.target.dataset.viewFile;
+      if(hash)return previewFile(ui,e.target,state.files?.find(f=>f.hash===hash),()=>query(0,null,hash));
+      if(a==='choose-file')return main.querySelector('[data-upload]').click();
+      if(!a)return;
       const i=Number(e.target.closest('[data-index]')?.dataset.index);
       switch(a){
         case 'reload':return read();
@@ -657,7 +719,7 @@
           link.href=URL.createObjectURL(new Blob([JSON.stringify(data)],{type:'application/json'}));
           link.download=state.product.sku+'-工作指導書草稿.json';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),5000);return;
         }
-        case 'save':return save({kind:'draft',doc,issue:revision?.issue});
+        case 'save':return save({kind:'draft',doc:{...doc,files:doc.files?.map(f=>f.hash)},issue:revision?.issue});
         case 'retry':return save();
         case 'approve':{
           const reviewer=prompt('請輸入覆核人姓名。')?.trim();
@@ -685,7 +747,7 @@
     box.style.cssText='background:#f4f7f8;border-radius:12px;color:#153847';
     root.append(box);
     box.innerHTML=`<div class="row"><h2 class="grow">工作指導書</h2>${btn('inbox','現場留言')}</div>
-      <p class="hint">只列有 BOM 的組裝成品，排除 S- 料號。開啟成品可查看半成品、零件與 Google Drive 圖檔。</p>
+      <p class="hint">只列有 BOM 的組裝成品，排除 S- 料號。開啟成品即可上傳附件、編輯草稿及覆核發布。</p>
       <div class="row">
       <input class="grow" type="search" placeholder="搜尋料號或品名" aria-label="搜尋料號或品名">
       ${btn('refresh','更新狀態')}</div><p class="hint" data-count role="status"></p>
@@ -723,7 +785,11 @@
       let rows=[];
       try{
         const response=await fetch(PROXY+'/api/instructions?catalog='+encodeURIComponent(visible.map(m=>m.supabaseId).join(',')),
-          {headers:erpWorkerHeaders(),cache:'no-store',signal:AbortSignal.timeout(20000)});
+          {headers:wiHeaders(),cache:'no-store',signal:AbortSignal.timeout(20000)});
+        if(response.status===403&&valid()&&version===n){
+          count.textContent='請登出後用原 ERP 主管密碼重新登入，即可管理指導書。';
+          list.replaceChildren();return;
+        }
         if(response.ok)rows=(await response.json()).rows||[];
       }catch{/* Unknown is not an empty guide. */}
       if(!valid()||version!==n)return;

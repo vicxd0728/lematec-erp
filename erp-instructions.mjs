@@ -64,6 +64,7 @@ function validateDoc(raw){
     if(step.photo&&!/^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]+=*$/.test(step.photo))fail(400,'照片格式不符，請重新選擇。');
     return step;
   });
+  if(raw.files?.length)doc.files=raw.files;
   if(utf8(JSON.stringify(doc)).length>1150000)fail(413,'內容超過 1.15 MB，請減少照片或改用影片連結。');
   return doc;
 }
@@ -392,7 +393,121 @@ async function feedbackRequest({request,env,cors,org,role,order,product,current,
     body:JSON.stringify({scope:order?'order':tasks?'tasks':'inbox',role,context,receipt:q.get('receipt'),release,command,before,photoId,filter:q.get('feedback')})});
   return respond(await r.json(),r.status,cors);
 }
-// Only folder references. No Drive credentials, files, public sharing or stock transactions.
+// Private immutable attachments. Only the Windows sync service accesses Drive.
+// A role label alone cannot open the private archive. Re-use the ERP PIN check at sign-in.
+const hex=b=>Array.from(new Uint8Array(b),n=>n.toString(16).padStart(2,'0')).join('');
+const sha=async b=>hex(await crypto.subtle.digest('SHA-256',b));
+const fileKey=s=>typeof s==='string'&&/^[0-9a-f]{64}$/.test(s);
+async function wiInternal(env,org,op){
+  const res=await driveStore(env,org,{internal:op});
+  const data=await res.json();
+  if(!res.ok)fail(res.status,data.error);
+  return data;
+}
+async function checkRoleProof(request,env,org,role,login){
+  const user=await digest([org,role,request.headers.get('Authorization')]);
+  const key=s=>digest([user,s]);
+  if(!login){
+    const ticket=request.headers.get('X-WI-Session');
+    if(!uuid.test(ticket)||!(await wiInternal(env,org,{action:'verify',key:await key(ticket)})).ok)
+      fail(403,'指導書管理登入已失效，請登出後用原 ERP 主管密碼登入。');
+    return;
+  }
+  if(request.method!=='POST'||Number(request.headers.get('Content-Length'))>512)fail(400,'請重新登入 ERP。');
+  const {proof}=await request.json();
+  if(!fileKey(proof))fail(403,'無法核對主管身分。');
+  await wiInternal(env,org,{action:'attempt',user});
+  const res=await fetch('https://api.notion.com/v1/databases/808d789e-e9d3-4e6d-88d2-d58daa9aba4f/query',{
+    method:'POST',headers:{Authorization:'Bearer '+env.WORKSTATION_NOTION_TOKEN,'Content-Type':'application/json','Notion-Version':'2022-06-28'},
+    body:JSON.stringify({filter:{property:'料件編號',rich_text:{equals:'ADMIN_ROLE_PIN:'+role}},
+      sorts:[{timestamp:'created_time',direction:'descending'}],page_size:1})
+  });
+  if(!res.ok)fail(503,'主管登入驗證暫時無法使用。');
+  const raw=(await res.json()).results?.[0]?.properties?.['修改後數值']?.rich_text?.map(r=>r.plain_text).join('').trim()||'';
+  let expected;
+  if(raw.startsWith('sha256:'))expected=raw.slice(7);
+  else if(raw.startsWith('enc:v1:')){
+    const k=utf8('lematec-erp-admin-pin-v1:'+role);
+    const row=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(raw.slice(7)),(c,i)=>c.charCodeAt(0)^k[i%k.length])));
+    if(row.role===role&&row.pin)expected=await sha(utf8('lematec-admin-role:'+row.pin));
+  }
+  if(!fileKey(expected)||await digest(expected)!==await digest(proof))fail(403,'主管密碼無法核對，請重新登入。');
+  const ticket=crypto.randomUUID();
+  await wiInternal(env,org,{action:'grant',user,key:await key(ticket)});
+  return {ticket};
+}
+const mediaTypes={jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png',webp:'image/webp',pdf:'application/pdf',mp4:'video/mp4'};
+async function prepareFile(body){
+  const {name,section,data}=body||{},ext=String(name).split('.').pop().toLowerCase();
+  if(typeof name!=='string'||name.length>120||!/^[^\\/:*?"<>|\x00-\x1f.][^\\/:*?"<>|\x00-\x1f]*\.[a-z0-9]+$/i.test(name)||
+    !Number.isInteger(section)||section<1||section>7||!Object.hasOwn(mediaTypes,ext))fail(400,'請選擇 JPG、PNG、WebP、PDF 或 MP4，並檢查檔名。');
+  if(typeof data!=='string'||!data||data.length>8388608)fail(413,'單檔上限 6 MB。');
+  let raw;try{raw=atob(data)}catch{fail(400,'無法讀取檔案。')}
+  const mime=mediaTypes[ext];
+  const sig={'image/jpeg':raw.startsWith('\xff\xd8\xff'),'image/png':raw.startsWith('\x89PNG\r\n\x1a\n'),
+    'image/webp':raw.startsWith('RIFF')&&raw.slice(8,12)==='WEBP','application/pdf':raw.startsWith('%PDF-'),'video/mp4':raw.slice(4,8)==='ftyp'};
+  if(!sig[mime]||raw.length<12)fail(400,'檔案內容與格式不符。');
+  const hash=await sha(Uint8Array.from(raw,c=>c.charCodeAt(0)));
+  return {name,section,hash,mime,size:raw.length,data};
+}
+function internalStorage(sql,op,exists){
+  const {action,id,key,user,hash}=op;
+  const one=(q,...args)=>[...sql.exec(q,...args)][0];
+  const now=Date.now();
+  if(['verify','attempt','grant'].includes(action)){
+    sql.exec('CREATE TABLE IF NOT EXISTS wi_access(k TEXT PRIMARY KEY,expires INTEGER,hits INTEGER)');
+    sql.exec('DELETE FROM wi_access WHERE expires<=?',now);
+    if(action==='verify')return {ok:!!one('SELECT 1 FROM wi_access WHERE k=? AND hits=0',key)};
+    if(action==='attempt'){
+      if(one('SELECT hits FROM wi_access WHERE k=?',user)?.hits>=8)fail(429,'嘗試次數過多，請稍後再試。');
+      sql.exec('INSERT INTO wi_access VALUES(?,?,1) ON CONFLICT(k) DO UPDATE SET hits=hits+1',user,now+300000);
+    }else{
+      sql.exec('DELETE FROM wi_access WHERE k=?',user);
+      sql.exec('INSERT INTO wi_access VALUES(?,?,0)',key,now+43200000);
+    }
+    return {ok:true};
+  }
+  const fields='id,hash,name,mime,section,size,created,synced';
+  const ready=one("SELECT 1 FROM sqlite_master WHERE name='wi_files'");
+  if(action==='queue')return {rows:ready?[...sql.exec('SELECT '+fields+' FROM wi_files ORDER BY created')]:[]};
+  if(!exists||!one('SELECT 1 FROM wi_drive WHERE id=?',id))fail(409,'資料夾尚未完成綁定。');
+  if(action==='list')return {files:ready?[...sql.exec('SELECT '+fields+' FROM wi_files WHERE id=? ORDER BY created DESC',id)]:[]};
+  if(action==='put'){
+    const f=op.file;
+    sql.exec('CREATE TABLE IF NOT EXISTS wi_files(id TEXT,hash TEXT,name TEXT,mime TEXT,section INTEGER,size INTEGER,created INTEGER,synced INTEGER,PRIMARY KEY(id,hash))');
+    sql.exec('CREATE TABLE IF NOT EXISTS wi_bytes(id TEXT,hash TEXT,n INTEGER,b TEXT,PRIMARY KEY(id,hash,n))');
+    const previous=one('SELECT * FROM wi_files WHERE id=? AND hash=?',id,f.hash);
+    if(!previous){
+      sql.exec('INSERT INTO wi_files VALUES(?,?,?,?,?,?,?,?)',id,f.hash,f.name,f.mime,f.section,f.size,now,op.imported?now:0);
+      for(let i=0;i<f.data.length;i+=524288)sql.exec('INSERT INTO wi_bytes VALUES(?,?,?,?)',id,f.hash,i,f.data.slice(i,i+524288));
+    }
+    return {saved:true,duplicate:!!previous,file:previous||one('SELECT * FROM wi_files WHERE id=? AND hash=?',id,f.hash)};
+  }
+  const file=ready&&one('SELECT * FROM wi_files WHERE id=? AND hash=?',id,hash);
+  if(!file)fail(404,'此料號查無指定附件。');
+  if(action==='ack'){
+    if(!file.synced)sql.exec('UPDATE wi_files SET synced=? WHERE id=? AND hash=?',now,id,hash);
+    return {ok:true,hash};
+  }
+  if(action!=='get')fail(400,'不支援的附件操作。');
+  const data=[...sql.exec('SELECT b FROM wi_bytes WHERE id=? AND hash=? ORDER BY n',id,hash)].map(r=>r.b).join('');
+  return {file,data};
+}
+async function bridgeRequest(request,env,org,url,cors){
+  const action=url.searchParams.get('sync'),id=url.searchParams.get('material'),hash=url.searchParams.get('hash');
+  const write=request.method==='POST';
+  if(!['get','queue','ack','put'].includes(action)||write!==['ack','put'].includes(action)||
+    (action!=='queue'&&!uuid.test(id))||(['get','ack'].includes(action)&&!fileKey(hash)))fail(400,'無效的同步操作。');
+  const op={action,id,hash};
+  if(action==='put'){
+    const body=await request.json(),ref=await (await driveStore(env,org,{id})).json();
+    op.file=await prepareFile(body);
+    if(!ref||ref.sections[op.file.section-1]!==body.folder)fail(409,'Drive 分類資料夾不符。');
+    op.imported=true;
+  }
+  return respond(await wiInternal(env,org,op),200,cors);
+}
+
 function driveStore(env,org,body){
   const ns=env.PRODUCTION_SCHEDULE_GUARD;
   return ns.get(ns.idFromName('erp-wi-drive:v1:'+org)).fetch('https://erp-internal/wi-drive',
@@ -440,10 +555,11 @@ async function driveRequest(request,env,org,all,cors){
 }
 export async function instructionDriveStorage(request,storage){
   try{
-    const {id,rows,expected}=await request.json();
+    const {id,rows,expected,internal}=await request.json();
     const sql=storage.sql;
     return respond(storage.transactionSync(()=>{
       const exists=[...sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='wi_drive'")].length;
+      if(internal)return internalStorage(sql,internal,exists);
       if(id){
         const r=exists&&[...sql.exec('SELECT body FROM wi_drive WHERE id=?',id)][0];
         return r?JSON.parse(r.body):null;
@@ -473,9 +589,22 @@ export async function instructionRequest({request,env,cors,all,org,role,order,as
     const url=new URL(request.url),write=request.method==='POST';
     const admin=!order&&canEdit(role);
     const feedback=url.searchParams.has('feedback');
-    if(url.searchParams.has('drive')){
+    if(url.searchParams.has('drive')||url.searchParams.has('sync')){
+      const bridge=request.headers.get('X-WI-Bridge');
+      if(!admin||role!=='vic'||!bridge||!env.ERP_WI_BRIDGE_KEY||await digest(bridge)!==await digest(env.ERP_WI_BRIDGE_KEY.trim()))
+        fail(403,'僅限已綁定的 Drive 同步服務。');
+      if(url.searchParams.has('sync'))return await bridgeRequest(request,env,org,url,cors);
       if(url.pathname!=='/api/instructions'||role!=='vic'||order||feedback||!['GET','POST'].includes(request.method))fail(403,'僅 Vic 可同步指導書目錄。');
       return await driveRequest(request,env,org,all,cors);
+    }
+    if(url.searchParams.has('session')){
+      if(!admin)fail(403,'僅主管可使用管理入口。');
+      return respond(await checkRoleProof(request,env,org,role,true),200,cors);
+    }
+    if(admin)await checkRoleProof(request,env,org,role,false);
+    if(order&&canEdit(role)&&!feedback){
+      try{await checkRoleProof(request,env,org,role,false);}
+      catch(e){if(write||e.wiStatus!==403)throw e;role='production';}
     }
     if(url.pathname==='/api/instruction-tasks'){
       if(!feedback||!['GET','POST'].includes(request.method)||!['production','qc','warehouse','purchase'].includes(role))fail(403,'只開放指定部門處理指派事項。');
@@ -495,8 +624,11 @@ export async function instructionRequest({request,env,cors,all,org,role,order,as
       return respond(await catalogPage(url.searchParams.get('catalog').split(','),env,org,role,all),200,cors);
     }
     const key=order?order.productId:url.searchParams.get('material');
+    const file=url.searchParams.get('file');
+    if(file!==null&&(feedback||(!admin&&!order)||(!write&&!fileKey(file))||(write&&(!admin||file!=='upload'))))
+      fail(403,'請從指導書開啟已核准的附件。');
     let command;
-    if(write&&!feedback){
+    if(write&&!feedback&&file===null){
       if(!request.headers.get('Content-Type')?.startsWith('application/json')||Number(request.headers.get('Content-Length'))>1300000)
         fail(400,'請檢查草稿格式與照片大小。');
       const raw=await request.text();
@@ -506,6 +638,27 @@ export async function instructionRequest({request,env,cors,all,org,role,order,as
       if(!command?.op)fail(400,'缺少操作識別碼。');
     }
     const product=await readInstructionBom(all,org,key,!!order);
+    const id=product.id;
+    if(file!==null){
+      if(!product.canAuthor)fail(409,'僅限有 BOM 的組裝成品。');
+      if(admin){
+        if(write&&Number(request.headers.get('Content-Length'))>8500000)fail(413,'單檔上限 6 MB。');
+        const op=write?{action:'put',id,file:await prepareFile(await request.json())}:{action:'get',id,hash:file};
+        return respond(await wiInternal(env,org,op),200,cors);
+      }
+    }
+    if(admin&&command?.kind==='draft'&&command.doc?.files!==undefined){
+      const keys=command.doc.files;
+      if(!Array.isArray(keys)||keys.length>30||!keys.every(fileKey)||new Set(keys).size!==keys.length)fail(400,'請重新選擇附件，最多 30 個。');
+      if(keys.length){
+        const {files}=await wiInternal(env,org,{action:'list',id});
+        command.doc.files=keys.map(hash=>{
+          const f=files.find(r=>r.hash===hash);
+          if(!f)fail(409,'附件與此料號不符。');
+          return {hash,name:f.name,mime:f.mime,size:f.size};
+        });
+      }
+    }
     const binding=env.PRODUCTION_SCHEDULE_GUARD;
     const stub=binding.get(binding.idFromName('erp-wi:v1:'+org+':'+product.id));
     const response=await stub.fetch('https://erp-internal/instructions',{method:'POST',body:JSON.stringify({
@@ -515,12 +668,19 @@ export async function instructionRequest({request,env,cors,all,org,role,order,as
     if(!response.ok)return respond(result,response.status,cors);
     if(feedback)return await feedbackRequest({request,env,cors,org,role,order,product,batch,current:result.current});
     if(write)return respond(result,200,cors);
+    if(file!==null){
+      if(!order||!result.current?.doc?.files?.some(f=>f.hash===file)||String(result.current.n)!==url.searchParams.get('version'))
+        fail(403,'此附件不在工單的現行核准版，請重新開啟工單。');
+      const attachment=await wiInternal(env,org,{action:'get',id,hash:file});
+      return respond({data:attachment.data,hash:file,version:result.current.n,orderId:order.id},200,cors);
+    }
     if(order&&order.erpStatus!=='生產中')result.candidate=null;
     if(admin&&product.canAuthor){
       try{
         const ref=await driveStore(env,org,{id:product.id});
         if(!ref.ok)throw Error();
         result.drive=await ref.json();
+        if(result.drive)result.files=(await wiInternal(env,org,{action:'list',id})).files;
       }catch{result.driveError=true;}
     }
     return respond({...result,batch,product,editable:admin,orderId:order?.id||null,orderProductId:order?.productId||null,asOf:asOf||null},200,cors);

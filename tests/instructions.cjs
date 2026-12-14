@@ -2,6 +2,51 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {DatabaseSync}=require('node:sqlite');
 const {randomUUID:id}=require('node:crypto');
+if(require.main===module)test('ERP session and Drive import are independent; only selected, live, BOM-matched bytes can reach an order',async t=>{
+  const f=await fixture();t.after(f.close);
+  const {call,ticket,path,floor,parent,command,send,doc}=f;
+  const unsafe=async(url,extra={})=>send(new Request('https://erp.invalid'+url,{headers:{Authorization:'Bearer fixture','X-ERP-Role':'manager',...extra}}));
+  assert.equal((await unsafe(path)).status,403);
+  assert.equal((await unsafe(path,{'X-WI-Session':await ticket('vic')})).status,403);
+  assert.equal((await unsafe('/api/instructions?sync=queue',{'X-ERP-Role':'vic'})).status,403);
+  await call('/api/instructions?session=1','manager',{proof:'0'.repeat(64)},403);
+  const row={id:parent.id,sku:parent.sku,folder:id(),sections:Array.from({length:7},()=>id())};
+  await call('/api/instructions?drive=1','vic',{expected:0,rows:[row]});
+  const upload=path+'&file=upload';
+  const a={section:2,name:'QA-01.pdf',data:Buffer.from('%PDF-1.7\n'+'A'.repeat(800000)).toString('base64')};
+  await call(upload,'manager',{...a,name:'../QA.pdf'},400);
+  await call(upload,'manager',{...a,name:'QA.jpg'},400);
+  await call(upload,'warehouse',a,403);
+  const {file}=await call(upload,'manager',a);
+  assert.equal((await call(upload,'vic',a)).duplicate,true);
+  const queue='/api/instructions?sync=queue';
+  const sync=(action,hash='')=>'/api/instructions?sync='+action+'&material='+parent.id+'&hash='+hash;
+  assert.equal((await call(queue)).rows.length,1);
+  assert.equal((await call(sync('get',file.hash))).data,a.data);
+  await call(sync('ack',file.hash),'vic',{});
+  await call(sync('ack',file.hash),'vic',{});
+  assert.ok((await call(path,'manager')).files[0].synced);
+  const b={...a,data:Buffer.from('%PDF-1.7\nprivate').toString('base64'),section:7,folder:row.sections[6]};
+  await call(sync('put'),'vic',{...b,folder:id()},409);
+  const hidden=(await call(sync('put'),'vic',b)).file;
+  assert.notEqual(hidden.hash,file.hash);
+  const get=(hash,version=2)=>floor+'&file='+hash+'&version='+version;
+  await call(get(hidden.hash),'production',null,403);
+  const draft=async hash=>call(path,'manager',await command('draft',{doc:{...doc,files:[hash]}}),hash===file.hash?200:409);
+  await draft('a'.repeat(64));await draft(file.hash);
+  await call(get(file.hash),'production',null,403);
+  await call(path,'vic',await command('publish'));
+  assert.equal((await call(get(file.hash),'production')).data,a.data);
+  const view=await call(floor,'production');
+  assert.equal(view.files,undefined);assert.equal(view.drive,undefined);
+  assert.deepEqual(view.current.doc.files.map(f=>f.hash),[file.hash]);
+  await call(get(hidden.hash),'production',null,403);
+  await call(get(file.hash,1),'production',null,403);
+  await call(floor+'&file=upload','production',a,403);
+  f.line.quantity=7;await call(get(file.hash),'production',null,403);f.line.quantity=0.0085;
+  await call(path,'manager',await command('withdraw'));
+  await call(get(file.hash),'production',null,403);
+});
 if(require.main===module){
   test('order history, receipt and case lifecycle, role filtering, revision proof and stale writes',async t=>{
     const f=await fixture();t.after(f.close);
@@ -80,7 +125,7 @@ async function fixture(){
   const source={id:order,number:'SFG-QA-001',kind:'assembly',productId,planned:100,erpStatus:'待排程',sku:parent.sku,writable:false};
   const doc={author:'測試整理人',prepared:'核對樣品與圖面',checks:'確認外觀',steps:[{action:'確認組件',point:'核對標示方向'}]};
   const state={lines:[line],headers:[header],materials:[parent],refs:[{id:productId}],invalid:[]};
-  const env={SUPABASE_ORGANIZATION_ID:org,SUPABASE_WAREHOUSE_ID:id(),SUPABASE_URL:'https://db.invalid',SUPABASE_SERVICE_ROLE_KEY:'test',
+  const env={WORKSTATION_NOTION_TOKEN:'qa-notion',ERP_WI_BRIDGE_KEY:'qa-bridge',SUPABASE_ORGANIZATION_ID:org,SUPABASE_WAREHOUSE_ID:id(),SUPABASE_URL:'https://db.invalid',SUPABASE_SERVICE_ROLE_KEY:'test',
     PRODUCTION_SCHEDULE_GUARD:{idFromName:n=>n,get(n){
       if(!stores.has(n)){
         const db=new DatabaseSync(':memory:'),kv=new Map();
@@ -100,6 +145,13 @@ async function fixture(){
   const original=global.fetch;
   global.fetch=async(url,opts={})=>{
     const u=new URL(url),q=u.searchParams;
+    if(u.hostname==='api.notion.com'&&u.pathname.endsWith('808d789e-e9d3-4e6d-88d2-d58daa9aba4f/query')&&opts.method==='POST'){
+      const role=JSON.parse(opts.body).filter.rich_text.equals.split(':')[1];
+      const k=Buffer.from('lematec-erp-admin-pin-v1:'+role);
+      const b=Buffer.from(JSON.stringify({role,pin:'test-'+role}));
+      for(let i=0;i<b.length;i++)b[i]^=k[i%k.length];
+      return Response.json({results:[{properties:{'修改後數值':{rich_text:[{plain_text:'enc:v1:'+b.toString('base64')}]}}}]});
+    }
     if(!opts.method||opts.method==='GET'){
       if(u.pathname.startsWith('/v1/databases/'))return Response.json({object:'database',id:u.pathname.split('/').pop()});
       if(u.pathname==='/v1/pages/'+order||(state.otherOrder&&u.pathname==='/v1/pages/'+state.otherOrder))return Response.json({object:'page',id:u.pathname.split('/').pop(),parent:{database_id:'50b7ce68-437e-431f-9a4f-a0d0d65a7b25'},
@@ -124,8 +176,18 @@ async function fixture(){
   };
   const path='/api/instructions?material='+parent.id,floor='/api/workstation/instructions?view=floor&id='+order;
   const send=(req)=>worker.fetch(req,env);
+  const tickets={};
+  async function ticket(role){
+    if(!tickets[role]){
+      const proof=require('node:crypto').createHash('sha256').update('lematec-admin-role:test-'+role).digest('hex');
+      tickets[role]=(await call('/api/instructions?session=1',role,{proof})).ticket;
+    }
+    return tickets[role];
+  }
   async function call(url=path,role='vic',payload,status=200){
     const headers=role?{'X-ERP-Role':role,Authorization:'Bearer fixture','Content-Type':'application/json'}:{};
+    if(role==='vic'&&/\?(drive|sync)=/.test(url))headers['X-WI-Bridge']='qa-bridge';
+    else if(['vic','manager'].includes(role)&&/\/instructions\?/.test(url)&&!url.includes('session='))headers['X-WI-Session']=await ticket(role);
     const res=await send(new Request('https://erp.invalid'+url,{headers,...(payload?{method:'POST',body:JSON.stringify(payload)}:{})}));
     const body=await res.json();assert.equal(res.status,status,JSON.stringify(body).slice(0,300));return body;
   }
@@ -133,7 +195,7 @@ async function fixture(){
     const d=await call();
     return {kind,op:id(),expected:d.version,fingerprint:d.product.fingerprint,...(kind==='draft'?{doc}:{confirmed:true,reviewer:'覆核'}),...extra};
   };
-  return {call,send,path,floor,parent,child,source,state,line,doc,command,db:()=>stores.get('erp-workstation:v1:'+org).db,
+  return {call,ticket,send,path,floor,parent,child,source,state,line,doc,command,db:()=>stores.get('erp-workstation:v1:'+org).db,
     outingDb:()=>[...stores.entries()].find(([key])=>key.startsWith('erp-staff-outings:'))[1].db,
     close(){global.fetch=original;for(const s of stores.values())s.db.close();assert.deepEqual(state.invalid,[]);}};
 }
