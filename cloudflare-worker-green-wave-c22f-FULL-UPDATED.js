@@ -1228,6 +1228,11 @@ async function erpWorkstation(request,env,cors,url,orderGuarded=false) {
   if(!activate&&!operatorCode&&!(await erpClientAuthorized(request)))return unauthorizedErpClient(cors);
   const actorRole=activate?'floor-invite':operatorCode?'floor':cleanText(request.headers.get('X-ERP-Role')).toLowerCase();
   const qcPath=url.pathname.slice('/api/workstation/'.length);
+  if(qcPath==='office'){
+    if(request.method!=='GET')return reply({error:'辦公室看板僅供查看。'},405);
+    if(operatorCode||!outingReaders.includes(actorRole)||actorRole==='production')return reply({error:'目前角色無辦公室看板權限。'},403);
+    return reply(await officeSnapshot(request,env,actorRole));
+  }
   if(qcPath==='live'){
     if(request.method!=='GET')return reply({error:'看板僅供查看。'},405);
     if(operatorCode||!orderProgressRoles.includes(actorRole))return reply({error:'目前角色不可查看生產看板。'},403);
@@ -1600,12 +1605,90 @@ async function erpBoardSummary(request, env, cors) {
   }
 }
 
-async function notionQueryAll(token, databaseId) {
+// Read the five office sources independently. No customer, supplier contact,
+// employee identity, itinerary, cost, event history or unpublished copy on TVs.
+async function officeSnapshot(request,env,role){
+  const now=new Date(),day=taipeiDateString(now),token=erpBearerToken(request);
+  const org=getSupabaseInventoryContext(env).then(({organization})=>encodeURIComponent(organization.id));
+  const date=value=>!value?'':value.includes('T')?taipeiDateString(new Date(value)):value.slice(0,10);
+  const text=parts=>cleanText((parts||[]).map(x=>x.plain_text||x.text?.content||'').join('')).replace(/\s+/g,' ');
+  const active=pages=>{
+    const rows=new Map();
+    for(const p of pages){
+      if(p.archived||p.in_trash)continue;
+      if(!p.id||!p.properties)throw Error('incomplete page');
+      rows.set(p.id,p.properties);
+    }
+    return [...rows.values()];
+  };
+  const orders=async()=>{
+    // Select names absent from the Notion schema cannot be used in a filter.
+    const pages=await notionQueryAll(token,BOARD_DB.orders,{or:[
+      {property:'實際出貨日',date:{equals:day}},
+      {and:['已完成','取消'].map(does_not_equal=>({property:'狀態',select:{does_not_equal}}))}
+    ]});
+    const rows=active(pages).map(p=>({
+      number:text(p['訂單號']?.title),status:propSelect(p,'狀態'),due:date(propDate(p,'交期')),
+      sent:date(propDate(p,'實際出貨日')||propDate(p,'出貨日'))===day,
+    })).sort((a,b)=>(a.due||'9999').localeCompare(b.due||'9999')||a.number.localeCompare(b.number));
+    const shipping=rows.filter(r=>r.sent||r.status==='待出貨');
+    return {
+      shipped:rows.filter(r=>r.sent).length,ready:rows.filter(r=>r.status==='待出貨').length,
+      shipping:role==='qc'?null:shipping.map(({number,due,sent,status})=>({number,due,sent,ready:status==='待出貨'})),
+      checks:rows.filter(r=>['待檢驗','品檢異常'].includes(r.status)).map(({number,due,status})=>({number,due,status}))
+    };
+  };
+  const incoming=async()=>{
+    const rows=await supabaseAll(env,'/rest/v1/inbound_receipts?organization_id=eq.'+await org+
+      '&archived_at=is.null&select=inbound_number,received_date,qc_status&order=received_date.asc,id.asc');
+    return rows.filter(r=>!r.qc_status||r.qc_status==='待品檢').map(r=>({
+      number:role==='sales'?'':cleanText(r.inbound_number),received:date(r.received_date)
+    }));
+  };
+  const supply=async()=>{
+    const rows=await supabaseAll(env,'/rest/v1/erp_supply_jobs?organization_id=eq.'+await org+
+      '&archived_at=is.null&select=work_number,material_sku,due_at,due_date,status,current_step,steps&order=id.asc');
+    return rows.filter(r=>!r.archived_at&&['待送出','加工中','待入料','待品檢','待決定'].includes(r.status)).map(r=>{
+      const tracking=['待送出','加工中'].includes(r.status);
+      const stage=r.status==='加工中'&&r.steps?.[r.current_step]?.due_at;
+      const earlier=stage&&(!r.due_at&&!r.due_date|| (r.due_at?Date.parse(stage)<Date.parse(r.due_at):date(stage)<=r.due_date));
+      const at=earlier?stage:r.due_at;
+      const due=tracking?date(at||r.due_date):'';
+      return {number:cleanText(r.work_number),sku:cleanText(r.material_sku),status:r.status,
+        due,stage:!!earlier,late:!!(tracking&&(at?Date.parse(at)<now.getTime():due&&due<day))};
+    }).sort((a,b)=>Number(b.late)-Number(a.late)||(a.due||'9999').localeCompare(b.due||'9999'));
+  };
+  const outings=async()=>{
+    const res=await erpStaffOutings(request,env,{},new URL('https://erp-internal/staff-outings?day='+day));
+    if(!res.ok)throw Error('outing read failed');
+    const {active,returned}=await res.json();
+    return {expected:active.map(r=>r.expected_at||null).sort((a,b)=>(a||Infinity)-(b||Infinity)),returned:returned.length};
+  };
+  const announcements=async()=>{
+    const pages=await notionQueryAll(token,'e2950944-dbe2-43f6-afd5-ca0ff2980f86');
+    return active(pages).filter(p=>['已發佈','發佈'].includes(propSelect(p,'狀態'))&&date(propDate(p,'發佈日期'))<=day)
+      .map(p=>({title:text(p['標題']?.title).slice(0,100),excerpt:text(p['內容']?.rich_text).slice(0,180),
+        pinned:!!p['置頂']?.checkbox,order:p['顯示順序']?.number||99,date:date(propDate(p,'發佈日期'))}))
+      .sort((a,b)=>Number(b.pinned)-Number(a.pinned)||(a.pinned?a.order-b.order:0)||b.date.localeCompare(a.date));
+  };
+  const sections={orders,incoming,supply,outings,announcements};
+  const result={day,readAt:now.toISOString()};
+  await Promise.all(Object.entries(sections).map(async([name,read])=>{
+    let timer;
+    try{
+      result[name]=await Promise.race([read(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('timeout')),12500);})]);
+    }catch{result[name]=null;}finally{clearTimeout(timer);}
+  }));
+  return result;
+}
+
+async function notionQueryAll(token, databaseId, filter = null) {
   let cursor = null;
   const results = [];
   const seen = new Set();
   do {
     const body = { page_size: 100 };
+    if(filter)body.filter=filter;
     if (cursor) body.start_cursor = cursor;
     const res = await fetch(`https://api.notion.com/v1/databases/${databaseId}/query`, {
       method: 'POST',

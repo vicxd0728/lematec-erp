@@ -85,7 +85,11 @@ async function fixture(){
       if(!stores.has(n)){
         const db=new DatabaseSync(':memory:'),kv=new Map();
         const storage={get:k=>kv.get(k),put:(k,v)=>kv.set(k,v),delete:k=>kv.delete(k),
-          sql:{exec:(q,...args)=>db.prepare(q).all(...args)},transactionSync(fn){
+          sql:{exec:(q,...args)=>{
+            const rows=db.prepare(q).all(...args);
+            Object.defineProperty(rows,'toArray',{value:()=>[...rows]});
+            return rows;
+          }},transactionSync(fn){
           db.exec('BEGIN');try{const result=fn();db.exec('COMMIT');return result;}catch(e){db.exec('ROLLBACK');throw e;}
         }};
         const guard=new ProductionScheduleGuard({storage},env);
@@ -127,9 +131,61 @@ async function fixture(){
     return {kind,op:id(),expected:d.version,fingerprint:d.product.fingerprint,...(kind==='draft'?{doc}:{confirmed:true,reviewer:'覆核'}),...extra};
   };
   return {call,send,path,floor,parent,child,source,state,line,doc,command,db:()=>stores.get('erp-workstation:v1:'+org).db,
+    outingDb:()=>[...stores.entries()].find(([key])=>key.startsWith('erp-staff-outings:'))[1].db,
     close(){global.fetch=original;for(const s of stores.values())s.db.close();assert.deepEqual(state.invalid,[]);}};
 }
 module.exports=fixture;
+if(require.main===module)test('office board filters public fields, preserves separate queues, role scope and partial failures',async t=>{
+  const f=await fixture();t.after(f.close);
+  const {call}=f,route='/api/workstation/office',read=global.fetch;
+  await call(route,'',null,401);
+  for(const role of ['production','ai','unknown'])await call(route,role,null,403);
+  await call(route,'manager',{},405);
+  const day=new Date(Date.now()+28800000).toISOString().slice(0,10);
+  const page=(name,status,date=day)=>({id:id(),properties:{
+    '狀態':{select:{name:status}},'發佈日期':{date:{start:date}},'實際出貨日':{date:{start:date}},
+    '標題':{title:[{plain_text:name}]},'訂單號':{title:[{plain_text:name}]},'客戶名稱':{select:{name:'SECRET'}}
+  }});
+  const a=page('QA-01','已完成'),b=page('QA-01','待出貨','2099-01-01'),c=page('QA-02','待檢驗','');
+  const pin=page('置頂公告','已發佈');pin.properties['置頂']={checkbox:true};
+  let fail=false;
+  global.fetch=async(url,opts={})=>{
+    const u=new URL(url);
+    if(url.endsWith('/query')){
+      const body=JSON.parse(opts.body);
+      if(url.includes('e2950944'))return Response.json({results:[page('SECRET','草稿'),page('SECRET','已發佈','2099-01-01'),page('可見','發佈'),pin]});
+      if(!body.filter)throw Error('missing date predicate');
+      return Response.json(body.start_cursor?{results:[a,c]}:{results:[a,b],has_more:true,next_cursor:'two'});
+    }
+    if(opts.method&&opts.method!=='GET')throw Error('unexpected write');
+    if(u.pathname.endsWith('/erp_supply_jobs')){
+      if(fail)return Response.json({}, {status:503});
+      return Response.json([{work_number:'SUB1',status:'加工中',due_date:'2000-02-02',current_step:0,steps:[{due_at:'2000-01-01T12:00:00Z',supplier:'SECRET'}]},
+        {status:'待入料'},{status:'已完成',material_sku:'SECRET'},{status:'待送出',archived_at:day,work_number:'SECRET'}]);
+    }
+    if(u.pathname.endsWith('/inbound_receipts'))return Response.json([{inbound_number:'IN-1',qc_status:'待品檢'},{qc_status:'已通過'}]);
+    return read(url,opts);
+  };
+  const d=await call(route,'manager');
+  assert.deepEqual(d.outings,{expected:[],returned:0});
+  const out=f.outingDb(),prior=Date.now()-2*86400000;
+  const insert=out.prepare("INSERT INTO staff_outings VALUES(?,?,'SECRET',?,?, 'sales',NULL)");
+  insert.run('A','SECRET1',prior,null);insert.run('B','SECRET2',prior,prior+60000);insert.run('C','SECRET3',prior,Date.now());
+  out.prepare("INSERT INTO staff_outing_eta VALUES('A',?)").run(prior+3600000);
+  const continued=await call(route,'purchase');
+  assert.deepEqual(continued.outings,{expected:[prior+3600000],returned:1});
+  assert.doesNotMatch(JSON.stringify(continued),/SECRET/);
+  assert.equal(d.orders.ready,1);assert.equal(d.orders.shipped,1);assert.equal(d.orders.shipping.length,2);
+  assert.equal(d.orders.checks.length,1);assert.equal(d.incoming.length,1);
+  assert.equal(d.supply.length,2);assert.ok(d.supply[0].late&&d.supply[0].stage);
+  assert.deepEqual(d.announcements.map(x=>x.title),['置頂公告','可見']);
+  assert.doesNotMatch(JSON.stringify(d),/SECRET/);
+  assert.equal((await call(route,'qc')).orders.shipping,null);
+  assert.equal((await call(route,'sales')).incoming[0].number,'');
+  fail=true;
+  const partial=await call(route,'viewer');
+  assert.equal(partial.supply,null);assert.equal(partial.orders.shipped,1);
+});
 if(require.main===module)test('live screen is authenticated, strictly read only, SKU-linked and excludes staff content',async t=>{
   const f=await fixture();t.after(f.close);
   const {call,source,state}=f;

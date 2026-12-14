@@ -10430,11 +10430,14 @@ function renderOpsBoard(){
   const statusColor=!complete?'var(--amber)':totalAction===0?'var(--green2)':totalAction<=8?'var(--amber)':'var(--red2)';
   const boardState=!complete?'部分資料待確認':totalAction===0?'運作穩定':totalAction<=20?'需留意':'需優先處理';
   return `<div class="ops-board">
-    ${ROLE==='qc'?'':`<div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:0 0 12px" data-live-board>
+    <div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:0 0 12px" data-live-board>
+      ${ROLE==='qc'?'':`
       <a class="btn btn-blue" style="min-height:46px;display:inline-flex;align-items:center;gap:9px" href="/live/" target="_blank" rel="noopener">開啟全螢幕看板 ↗</a>
       <a class="btn btn-ghost" style="min-height:46px;display:inline-flex;align-items:center" href="/live/?view=line1" target="_blank" rel="noopener">產線一 ↗</a>
       <a class="btn btn-ghost" style="min-height:46px;display:inline-flex;align-items:center" href="/live/?view=line2" target="_blank" rel="noopener">產線二 ↗</a>
-    </div>`}
+      `}
+      ${['vic','manager','sales','qc','warehouse','purchase','viewer'].includes(ROLE)?`<a class="btn btn-ghost" style="min-height:46px;display:inline-flex;align-items:center" href="/live/?view=office" target="_blank" rel="noopener">辦公室綜合看板 ↗</a>`:''}
+    </div>
     <div class="ops-hero">
       <div>
         <div class="ops-eyebrow">LEMATEC LIVE BOARD</div>
