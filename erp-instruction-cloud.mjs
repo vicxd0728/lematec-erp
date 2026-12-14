@@ -47,6 +47,12 @@ async function verifyTarget(g,root,ref,n){
         d.parents?.length!==1||d.parents[0]!==parent||!d.capabilities?.canAddChildren)check();
   }));
 }
+export async function verifyCloudBinding(env,ref){
+  if(!env.ERP_WI_GOOGLE||!ref||ref.sections?.length!==7)unavailable();
+  const g=await google(env),root=config(env).root;
+  for(let i=1;i<=7;i++)await verifyTarget(g,root,ref,i);
+  return {cloud:true,id:ref.id,verifiedSections:7};
+}
 export function cloudStore(sql,op){
   const {action,id,k,lease}=op, now=Date.now();
   const run=(q,...a)=>sql.exec(q,...a),one=(q,...a)=>[...run(q,...a)][0];

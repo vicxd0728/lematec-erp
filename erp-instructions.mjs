@@ -1,4 +1,4 @@
-import {cloudStore,transfer,remoteBlock} from './erp-instruction-cloud.mjs';
+import {cloudStore,transfer,remoteBlock,verifyCloudBinding} from './erp-instruction-cloud.mjs';
 // Manuals never write to Notion, Supabase, stock or production ledgers.
 // One isolated Durable Object per organization and immutable material ID.
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -623,6 +623,13 @@ export async function instructionRequest({request,env,cors,all,org,role,order,as
         fail(403,'僅限已綁定的 Drive 同步服務。');
       if(url.searchParams.has('sync'))return await bridgeRequest(request,env,org,url,cors);
       if(url.pathname!=='/api/instructions'||role!=='vic'||order||feedback||!['GET','POST'].includes(request.method))fail(403,'僅 Vic 可同步指導書目錄。');
+      if(url.searchParams.get('probe')==='1'){
+        const id=url.searchParams.get('material');
+        if(write||!uuid.test(id))fail(400,'請指定要查驗的成品。');
+        const ref=await (await driveStore(env,org,{id})).json();
+        if(!ref||ref.id!==id)fail(404,'尚無綁定目錄。');
+        return respond(await verifyCloudBinding(env,ref),200,cors);
+      }
       return await driveRequest(request,env,org,all,cors);
     }
     if(url.searchParams.has('session')){

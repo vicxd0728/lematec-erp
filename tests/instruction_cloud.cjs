@@ -43,7 +43,7 @@ function fakeDrive(f,row){
     }
     if(key===row.folder||row.sections.includes(key)){
       const n=row.sections.indexOf(key);
-      return Response.json({id:key,name:n<0?row.sku:['01 成品照片','02 爆炸圖'][n],trashed:false,
+      return Response.json({id:key,name:n<0?row.sku:['01 成品照片','02 爆炸圖','03 前置作業','04 組裝步驟','05 品檢標準','06 教學影片','07 正式核准版'][n],trashed:false,
         parents:[state.moved?'wrong':n<0?root:row.folder],capabilities:{canAddChildren:true},mimeType:'application/vnd.google-apps.folder'});
     }
     return files.has(key)?Response.json(files.get(key)):new Response('',{status:404});
@@ -56,6 +56,10 @@ if(require.main===module)test('direct cloud upload: identity, resume, lost recei
   const row={id:f.parent.id,sku:f.parent.sku,folder:id(),sections:Array.from({length:7},()=>id())};
   await f.call('/api/instructions?drive=1','vic',{expected:0,rows:[row]});
   const drive=fakeDrive(f,row);
+  const probe='/api/instructions?drive=1&probe=1&material='+row.id;
+  await f.call(probe,'production',null,403);
+  assert.deepEqual(await f.call(probe,'vic'),{cloud:true,id:row.id,verifiedSections:7});
+  assert.equal(drive.files.size,0);
   const N=1048576,data=Buffer.concat([Buffer.from('%PDF-1.7\n'),Buffer.alloc(6*N,5)]);
   const blocks=Array.from({length:7},(_,i)=>data.subarray(i*N,(i+1)*N));
   const start={phase:'start',size:data.length,name:'測試.pdf',parts:blocks.map(sha),section:2,data:blocks[0].toString('base64')};
