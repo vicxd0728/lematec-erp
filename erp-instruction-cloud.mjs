@@ -19,7 +19,8 @@ let cached;
 async function google(env){
   const c=config(env);
   if(!cached||cached.source!==env.ERP_WI_GOOGLE||cached.until<Date.now()){
-    const r=await fetch('https://oauth2.googleapis.com/token',{method:'POST',redirect:'error',signal:AbortSignal.timeout(9000),
+    // workerd accepts only manual/follow. Reject all redirects before reading any token.
+    const r=await fetch('https://oauth2.googleapis.com/token',{method:'POST',redirect:'manual',signal:AbortSignal.timeout(9000),
       body:new URLSearchParams({grant_type:'refresh_token',client_id:c.client_id,client_secret:c.client_secret,refresh_token:c.refresh_token})});
     const t=r.ok&&await r.json();
     if(!t?.access_token)bad(503,'Google Drive 授權無法使用，請主管檢查雲端連線。');

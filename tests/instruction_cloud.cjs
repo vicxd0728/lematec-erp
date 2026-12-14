@@ -8,7 +8,11 @@ function fakeDrive(f,row){
   f.env.ERP_WI_GOOGLE=JSON.stringify({root,client_id:'qa',client_secret:'test',refresh_token:'qa'});
   global.fetch=async(url,o={})=>{
     const u=new URL(url);
-    if(u.origin==='https://oauth2.googleapis.com')return Response.json({access_token:'qa-secret'});
+    if(u.origin==='https://oauth2.googleapis.com'){
+      assert.equal(o.redirect,'manual');
+      if(state.redirect)return Response.redirect('https://wrong.invalid/',307);
+      return Response.json({access_token:'qa-secret'});
+    }
     if(u.hostname!=='www.googleapis.com')return send(url,o);
     assert.equal(o.headers.Authorization,'Bearer qa-secret');
     if(u.pathname.endsWith('generateIds'))return Response.json({ids:[id()]});
@@ -58,6 +62,9 @@ if(require.main===module)test('direct cloud upload: identity, resume, lost recei
   const drive=fakeDrive(f,row);
   const probe='/api/instructions?drive=1&probe=1&material='+row.id;
   await f.call(probe,'production',null,403);
+  drive.redirect=true;
+  await f.call(probe,'vic',null,503);
+  drive.redirect=false;
   assert.deepEqual(await f.call(probe,'vic'),{cloud:true,id:row.id,verifiedSections:7});
   assert.equal(drive.files.size,0);
   const N=1048576,data=Buffer.concat([Buffer.from('%PDF-1.7\n'),Buffer.alloc(6*N,5)]);
