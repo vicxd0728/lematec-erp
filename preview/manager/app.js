@@ -1,3 +1,21 @@
+// This device's visual preference only. Never rebuild an open form.
+{
+  const toggle=document.getElementById('hud-mode');
+  if(toggle){
+    const key='lematec-workstation-hud';
+    const show=on=>{
+      document.documentElement.toggleAttribute('data-hud',on);
+      toggle.setAttribute('aria-pressed',String(on));
+    };
+    try{show(localStorage.getItem(key)==='1');}catch{}
+    toggle.addEventListener('click',()=>{
+      const on=!document.documentElement.hasAttribute('data-hud');
+      show(on);
+      try{localStorage.setItem(key,on?'1':'0');}catch{}
+    });
+    window.addEventListener('storage',e=>{if(e.key===key)show(e.newValue==='1');});
+  }
+}
 const get = id => document.getElementById(id);
 const route = new URL(location.href);
 const hosted=document.documentElement.dataset.managerRuntime==='erp';

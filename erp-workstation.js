@@ -1122,6 +1122,13 @@
     const quantitySummary=' · 累計 '+finished+'／'+(source.planned??'—')+' 件'+
       (Number.isFinite(source.planned)?' · 剩 '+Math.max(0,source.planned-finished)+' 件':'');
     orderMeta.append(element('p','ERP '+source.erpStatus+quantitySummary));
+    if(floor&&Number.isFinite(finished)&&finished>=0&&Number.isFinite(source.planned)&&source.planned>0){
+      const meter=element('progress','','hud-progress');
+      meter.max=source.planned;meter.value=Math.min(source.planned,finished);
+      meter.setAttribute('aria-label','原單累計完成件數');
+      meter.setAttribute('aria-valuetext',finished+' / '+source.planned+' 件');
+      identity.append(meter);
+    }
     if(!floor&&!detail.linkedAssembly&&Number.isFinite(source.planned)){
       const remaining=source.planned-allocated;
       const summary=element('p','已派工 '+allocated+'／'+source.planned+' 件 · '+

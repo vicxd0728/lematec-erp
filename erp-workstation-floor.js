@@ -1,3 +1,21 @@
+// This device's visual preference only. Never rebuild an open form.
+{
+  const toggle=document.getElementById('hud-mode');
+  if(toggle){
+    const key='lematec-workstation-hud';
+    const show=on=>{
+      document.documentElement.toggleAttribute('data-hud',on);
+      toggle.setAttribute('aria-pressed',String(on));
+    };
+    try{show(localStorage.getItem(key)==='1');}catch{}
+    toggle.addEventListener('click',()=>{
+      const on=!document.documentElement.hasAttribute('data-hud');
+      show(on);
+      try{localStorage.setItem(key,on?'1':'0');}catch{}
+    });
+    window.addEventListener('storage',e=>{if(e.key===key)show(e.newValue==='1');});
+  }
+}
 (() => {
   const proxy='https://green-wave-c22f.vic-e93.workers.dev';
   const roles={production:'生管',vic:'Vic',manager:'廠長',purchase:'採購',warehouse:'倉管'};

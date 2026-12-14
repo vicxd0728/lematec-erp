@@ -42,6 +42,9 @@ const {spawn}=require('node:child_process'),path=require('node:path'),os=require
    const response=await fetch(origin+u.pathname+u.search,{headers:{'X-ERP-Pilot-Role':'vic'}});const body=await response.json();if(u.pathname.endsWith('/today')){body.source='erp';body.synthetic=false;body.orders[0].number=null;delete body.orders[0].done;body.orders[0].daily=10;body.orders[0].batches=[{batch:1,crew:3},{batch:2,handoffId:'qa-receipt',handoffQuantity:5},{batch:3,handoffId:'qa-incomplete'}];}return r.fulfill({status:response.status,json:body});
   });
   await page.goto(url);await page.getByText('待領料 2 筆',{exact:false}).waitFor();
+  const toggle=page.locator('#hud-mode');
+  await tap(toggle);
+  if(await toggle.getAttribute('aria-pressed')!=='true')throw Error('theme not enabled');
   const tile=value=>page.locator('[data-filter="'+value+'"]');
   await tile('shortage').getByText('2',{exact:true}).waitFor();await shot('overview');
   await page.locator('#order-search').fill('QA-NO-MATCH');
