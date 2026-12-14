@@ -14,8 +14,9 @@ async function fixture(){
   const env={SUPABASE_ORGANIZATION_ID:org,SUPABASE_WAREHOUSE_ID:id(),SUPABASE_URL:'https://db.invalid',SUPABASE_SERVICE_ROLE_KEY:'test',
     PRODUCTION_SCHEDULE_GUARD:{idFromName:n=>n,get(n){
       if(!stores.has(n)){
-        const db=new DatabaseSync(':memory:');
-        const storage={sql:{exec:(q,...args)=>db.prepare(q).all(...args)},transactionSync(fn){
+        const db=new DatabaseSync(':memory:'),kv=new Map();
+        const storage={get:k=>kv.get(k),put:(k,v)=>kv.set(k,v),delete:k=>kv.delete(k),
+          sql:{exec:(q,...args)=>db.prepare(q).all(...args)},transactionSync(fn){
           db.exec('BEGIN');try{const result=fn();db.exec('COMMIT');return result;}catch(e){db.exec('ROLLBACK');throw e;}
         }};
         const guard=new ProductionScheduleGuard({storage},env);
@@ -32,7 +33,8 @@ async function fixture(){
         properties:{'訂單號':{title:[{plain_text:source.number}]},'狀態':{select:{name:source.erpStatus}},'成品':{relation:state.refs},'訂購數量':{number:100}}});
       if(q.get('organization_id')==='eq.'+org){
         if(u.pathname==='/rest/v1/inventory_balances')return Response.json([]);
-        if(u.pathname==='/rest/v1/pick_lists')return Response.json([]);
+        if(u.pathname==='/rest/v1/pick_lists')return Response.json(state.issued?[{id:header.id,pick_number:'PK-QA',production_quantity:100,status:'已領料'}]:[]);
+        if(state.issued&&u.pathname==='/rest/v1/pick_items')return Response.json([{item_display:'QA-07',required_quantity:0.85,picked_quantity:0.85}]);
         if(u.pathname==='/rest/v1/materials'&&q.get('select')==='id,sku,notion_page_id')return Response.json([{...parent,notion_page_id:productId}]);
         if(u.pathname==='/rest/v1/materials'){
           if(q.get('id')==='in.('+child.id+')')return Response.json([child]);
@@ -66,6 +68,10 @@ if(require.main===module){
     await call(path,'',null,401);
     await call(floor,'',null,401);
     const draft=await command('draft');
+    const catalog='/api/instructions?catalog='+f.parent.id;
+    await call(catalog,'warehouse',null,403);
+    await call(catalog,'production',null,403);
+    assert.equal((await call(catalog)).rows[0].state,'missing');
     await call(path,'production',draft,403);
     await call(path,'warehouse',draft,403);
     await call(path,'vic',{...draft,doc:{...f.doc,sample:true}},400);
@@ -78,6 +84,8 @@ if(require.main===module){
     const approve=await command('publish');
     await call(path,'manager',{...approve,confirmed:false},409);
     await call(path,'manager',approve);
+    const page=await call(catalog,'manager');
+    assert.deepEqual(page.rows,[{id:f.parent.id,state:'active',active:2,version:2}]);
     await call(path,'vic',await command('draft'));
     f.parent.sku='QA-FLT-NEW';
     const d=await call(floor,'production');
@@ -85,6 +93,7 @@ if(require.main===module){
     assert.equal(d.current.n,2);assert.equal(d.history,undefined);
     assert.equal((await call(path+'&v=1','qc')).current.n,2);
     f.line.quantity=0.01;
+    assert.equal((await call(catalog)).rows[0].state,'review');
     assert.equal((await call(floor,'production')).current,null);
     await call(path,'vic',await command('publish'),409);
     await call(path,'vic',await command('withdraw'));

@@ -3,7 +3,7 @@ import {productionTables,reportSettings,saveReportSettings,reportPeriods,checkpo
   qcRules,saveQcRule,qcTaskRows,drawQcTask,completeQcTask} from './erp-production-reporting.mjs';
 
 export const pauseReasons = {
-  materials:'待料', quality:'待品檢', equipment:'設備處理', handoff:'交班', other:'其他',
+  materials:'待料', quality:'待品檢', equipment:'設備處理', handoff:'交班', lineChange:'換線', other:'其他',
 };
 export const workstationRoles = ['vic','manager','purchase','warehouse','production'];
 export const orderProgressRoles = [...workstationRoles,'sales','viewer','ai'];
@@ -41,6 +41,8 @@ function project(events,job) {
   let rework = null,timeout=null;
   let activeMs = 0, pausedMs = 0, closedMs = 0, invalidTimeline = false;
   let crewSize=null,lastCrewSize=null,crewFrom=null,personMs=0,untrackedMs=0;
+  // lineId identifies an order item. A physical line belongs to one timed work interval.
+  let productionLine=null;
   const closeCrew=time=>{
     const duration=time-crewFrom;
     if(crewSize===null)untrackedMs+=duration;
@@ -84,7 +86,7 @@ function project(events,job) {
       } else {
         const durationMs = endTime - openSegment.time;
         segments.push({kind, durationMs, startAt:openSegment.event.occurredAt, endAt:new Date(endTime).toISOString(),
-          ...(kind==='pause'?{pauseReason:openSegment.reason}:{}),
+          ...(kind==='pause'?{pauseReason:openSegment.reason}:productionLine?{productionLine}:{}),
           startEventId:openSegment.event.eventId, endEventId:event.eventId});
         if (kind === 'work') {
           activeMs += durationMs;
@@ -102,6 +104,7 @@ function project(events,job) {
       if(!closing&&Number.isFinite(endTime))openSegment={kind:'pause',time:endTime,event:{...event,occurredAt:new Date(endTime).toISOString()},reason:'session'};
     }
     if (event.type === 'start' || event.type === 'resume') {
+      productionLine=event.productionLine??null;
       openSegment = {kind:'work',time,event};
       runningSince = time;
       crewFrom=time;
@@ -182,6 +185,7 @@ function project(events,job) {
   const staffing={current:status==='running'?crewSize:null,last:lastCrewSize,
     personMs:invalidTimeline?null:personMs,untrackedMs:invalidTimeline?null:untrackedMs};
   return {job, status, version: events.length, quantity, activeMs:timing.activeMs, runningSince, timing, staffing, pause, shortClose,timeout,
+    ...(productionLine?{productionLine}:{}),
     rework:activeRework,reworkReport,events,...(job.source?{dispatch,handoff,finishEventId:finishEvent?.eventId??null}:{})};
 }
 
@@ -216,6 +220,9 @@ export function openLedger(events, append, job) {
     }
     if(workNote.length>240||(workNote&&!['start','report'].includes(type)))reject(400,'生產內容最多 240 字，可填於開工或回報。');
     const countsCrew=['start','resume','crew_change'].includes(type);
+    const opening=type==='start'||type==='resume';
+    const line=command.productionLine;
+    if(line!==undefined&&(!opening||!['line1','line2'].includes(line)))reject(400,'請在開工或續做時選擇產線一或產線二。');
     const sessionEnd=['end_session','confirm_timeout'].includes(type);
     if((crewSize!==undefined&&(!countsCrew||!validCrew(crewSize)))||(type==='crew_change'&&!validCrew(crewSize))){
       reject(400,'請填 1 至 999 人的整數。');
@@ -235,6 +242,7 @@ export function openLedger(events, append, job) {
           (!finishRework||(prior.reworkQuantity===reworkQuantity&&prior.reworkEventId===reworkEventId)) && (type!=='pause' ||
           ((prior.pauseReason??null)===pauseReason&&(prior.pauseNote??'')===pauseNote));
       if (prior.expectedVersion !== expectedVersion || prior.type !== type ||
+          (opening&&prior.productionLine!==line) ||
           prior.actor !== actorRole || (prior.actorAccess?.id??null)!==(actorAccess?.id??null) ||
           prior.occurredAt !== occurredAt || (prior.workNote||'')!==workNote ||
           prior.crewSize!==crewSize||prior.quantityDeferred!==quantityDeferred||!sameDetails) {
@@ -349,7 +357,9 @@ export function openLedger(events, append, job) {
       details={reason,reopensEventId};
     }
 
+    const recordedLine=opening?line:state.productionLine;
     const event = {
+      ...(recordedLine?{productionLine:recordedLine}:{}),
       eventId: job.workUnitId + ':' + (state.version + 1), requestId, expectedVersion, schemaVersion: 1,
       organizationId: job.organizationId, orderId: job.orderId, lineId: job.lineId,
       workUnitId: job.workUnitId, stationId: job.stationId, actor:actorRole,
@@ -727,7 +737,8 @@ function projectTotals(batches) {
   const handedOff=batches.reduce((total,b)=>total+(b.status==='handedOff'?b.quantity:0),0);
   const started=batches.some(b=>!['ready','unassigned'].includes(b.status));
   const timeReview=batches.filter(batch=>batch.status==='review').length;
-  return {allocated,quantity,handedOff,started,...(timeReview?{timeReview}:{})};
+  const activeLines=[...new Set(batches.filter(b=>b.status==='running'&&b.productionLine).map(b=>b.productionLine))].sort();
+  return {allocated,quantity,handedOff,started,...(timeReview?{timeReview}:{}),...(activeLines.length?{activeLines}:{})};
 }
 
 function accessTable(sql) {
@@ -1050,7 +1061,8 @@ function atomicWorkstation(sql,payload,now) {
       const {batch}=JSON.parse(row.job);
       const saved=getBatchCheckpoints(sql,row.id);
       receiptsByBatch.set(row.id,saved);
-      return saved.map(({day,slot,confirmedAt,quantity,activeMs,pausedMs,note,workNotes})=>({
+      return saved.map(({day,slot,confirmedAt,quantity,activeMs,pausedMs,note,workNotes,productionLines})=>({
+        ...(productionLines?.length?{productionLines}:{}),
         batch,day,slot,confirmedAt,quantity,activeMs,pausedMs,content:note||workNotes?.join('、')||'',
       }));
     }).sort((a,b)=>b.day.localeCompare(a.day)||b.slot.localeCompare(a.slot)||b.confirmedAt.localeCompare(a.confirmedAt)||a.batch-b.batch);

@@ -139,7 +139,7 @@
     canvas.getContext('2d').drawImage(image,0,0,canvas.width,canvas.height);image.close();
     return canvas.toDataURL('image/jpeg',0.75);
   }
-  function inventory(id){
+  function inventory(id,refresh){
     const owner=TOKEN,role=ROLE;
     const ui=panel(()=>TOKEN===owner&&ROLE===role,'工作指導書');
     const {main,render,ok,error}=ui;
@@ -198,6 +198,7 @@
       ui.busy(true);
       try{
         await query(0,pending);
+        refresh?.();
         pending=null;ui.dirty(false);
         await read();
       }catch(e){
@@ -271,5 +272,72 @@
     };
     read();
   }
-  window.erpInstructions={attach,inventory,reset};
+  function catalog(host,materials,links){
+    const root=shadow(host);
+    const parentIds=new Set(links.map(b=>b.parentId));
+    const items=materials.filter(m=>m.supabaseId).sort((a,b)=>String(a.code).localeCompare(String(b.code),'zh-Hant',{numeric:true}));
+    const owner=TOKEN,role=ROLE;
+    const valid=()=>host.isConnected&&owner===TOKEN&&role===ROLE&&['vic','manager'].includes(role);
+    if(!valid())return;
+    const box=document.createElement('main');
+    box.style.cssText='background:#f4f7f8;border-radius:12px;color:#153847';
+    root.append(box);
+    if(!items.length){
+      box.textContent='尚未載入正式料件，請回庫存主檔選擇 Supabase 並重新讀取。';return;
+    }
+    box.innerHTML=`<h2>工作指導書</h2><div class="row">
+      <input class="grow" type="search" placeholder="搜尋料號或品名" aria-label="搜尋料號或品名">
+      <select aria-label="料件範圍"><option value="bom">BOM 母件</option><option value="all">全部料件</option></select>
+      ${btn('refresh','更新狀態')}</div><p class="hint" data-count role="status"></p>
+      <div data-list></div><div class="row">${btn('prev','上一頁')}<span data-page></span>${btn('next','下一頁')}</div>`;
+    const get=sel=>box.querySelector(sel);
+    const input=get('input'),scope=get('select'),count=get('[data-count]'),list=get('[data-list]');
+    if(!parentIds.size)scope.value='all';
+    let page=0,version=0,timer;
+    const statuses={missing:'未建立',draft:'草稿',active:'已發布',review:'待覆核',withdrawn:'已撤下',error:'待核對'};
+    async function draw(){
+      if(!valid())return;
+      const n=++version,term=input.value.trim().toLowerCase();
+      const matches=items.filter(m=>(scope.value==='all'||parentIds.has(m.id))&&
+        (m.code+' '+m.name).toLowerCase().includes(term));
+      const pages=Math.max(1,Math.ceil(matches.length/8));
+      page=Math.max(0,Math.min(page,pages-1));
+      const visible=matches.slice(page*8,page*8+8);
+      get('[data-page]').textContent=(page+1)+' / '+pages;
+      get('[data-action=prev]').disabled=!page;
+      get('[data-action=next]').disabled=page+1>=pages;
+      count.textContent=visible.length?'核對本頁指導書中…':'沒有符合的料件，可切換為全部料件搜尋。';
+      list.replaceChildren();
+      if(!visible.length)return;
+      const cells=visible.map(m=>{
+        const row=document.createElement('div');row.className='strip';
+        row.innerHTML='<div class="grow"><b>'+esc(m.code)+'</b><br><small>'+esc(m.name===m.code?'':m.name)+'</small></div><span>查詢中</span>'+btn('view','開啟','primary');
+        row.querySelector('button').onclick=()=>{if(valid())inventory(m.supabaseId,draw);};
+        list.append(row);return row.querySelector('span');
+      });
+      let rows=[];
+      try{
+        const response=await fetch(PROXY+'/api/instructions?catalog='+encodeURIComponent(visible.map(m=>m.supabaseId).join(',')),
+          {headers:erpWorkerHeaders(),cache:'no-store',signal:AbortSignal.timeout(20000)});
+        if(response.ok)rows=(await response.json()).rows||[];
+      }catch{/* Unknown is not an empty guide. */}
+      if(!valid()||version!==n)return;
+      const totals={};
+      visible.forEach((m,i)=>{
+        const r=rows.find(x=>x.id===m.supabaseId);
+        const state=r?.state||'error';
+        totals[state]=(totals[state]||0)+1;
+        cells[i].textContent=statuses[state]+(r?.active?' · 現場 V.'+r.active:'');
+        if(['review','error'].includes(state))cells[i].className='warn';
+      });
+      count.textContent='已載入清單符合 '+matches.length+' 筆 · 本頁 '+Object.entries(totals).map(([k,v])=>statuses[k]+' '+v).join(' ／ ');
+    }
+    input.oninput=()=>{page=0;version++;list.replaceChildren();count.textContent='搜尋中…';clearTimeout(timer);timer=setTimeout(draw,260);};
+    scope.onchange=()=>{page=0;draw();};
+    get('[data-action=prev]').onclick=()=>{page--;draw();};
+    get('[data-action=next]').onclick=()=>{page++;draw();};
+    get('[data-action=refresh]').onclick=draw;
+    draw();
+  }
+  window.erpInstructions={attach,inventory,catalog,reset};
 })();

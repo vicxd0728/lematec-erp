@@ -68,7 +68,7 @@ function validateDoc(raw){
 }
 export async function instructionStorage(request,storage){
   try{
-    const {role,product,mode,asOf,revision,command}=await request.json();
+    const {role,product,mode,asOf,revision,command,summary}=await request.json();
     const admin=mode==='manage'&&canEdit(role);
     if(!admin&&mode!=='read')fail(403,'沒有指導書管理權限。');
     if(command&&!admin)fail(403,'現場僅可查閱核准版。');
@@ -110,6 +110,10 @@ export async function instructionStorage(request,storage){
         return {saved:last+1,duplicate:false};
       }
       const active=live?.kind==='publish'?live:null;
+      if(admin&&summary){
+        const latest=one('SELECT kind,n,bom FROM wi_history WHERE n=?',last);
+        return {latest,active};
+      }
       const target=asOf?published(asOf):active;
       const changed=active&&active.bom!==product.fingerprint;
       const allowed=active&&!changed&&target?.kind==='publish'&&target.n===active.n;
@@ -127,12 +131,42 @@ export async function instructionStorage(request,storage){
     return respond(result);
   }catch(e){return errorReply(e)}
 }
+// Only check the visible page, without transferring step photos or historical text.
+async function catalogPage(keys,env,org,role,all){
+  if(!keys.length||keys.length>8||keys.some(id=>!uuid.test(id))||new Set(keys).size!==keys.length)
+    fail(400,'請重新選取要查驗的料號。');
+  const binding=env.PRODUCTION_SCHEDULE_GUARD;
+  const rows=[];
+  for(let start=0;start<keys.length;start+=3){
+    const page=await Promise.all(keys.slice(start,start+3).map(async id=>{
+      try{
+        const stub=binding.get(binding.idFromName('erp-wi:v1:'+org+':'+id));
+        const response=await stub.fetch('https://erp-internal/instructions',{method:'POST',
+          body:JSON.stringify({role,mode:'manage',summary:true})});
+        if(!response.ok)return {id,state:'error'};
+        const {latest,active,missing}=await response.json();
+        if(missing)return {id,state:'missing'};
+        if(!active&&latest.kind==='withdraw')return {id,state:'withdrawn'};
+        const product=await readInstructionBom(all,org,id,false);
+        const changed=(active&&active.bom!==product.fingerprint)||latest.bom!==product.fingerprint;
+        return {id,state:changed?'review':latest.kind==='draft'?'draft':'active',
+          active:active?.bom===product.fingerprint?active.n:null,version:latest.n};
+      }catch{return {id,state:'error'};}
+    }));
+    rows.push(...page);
+  }
+  return {rows};
+}
 export async function instructionRequest({request,env,cors,all,org,role,order,asOf}){
   try{
     const url=new URL(request.url),write=request.method==='POST';
     const admin=!order&&canEdit(role);
     if((!admin&&write)||(!order&&!admin&&!['warehouse','purchase','qc'].includes(role)))fail(403,'此角色沒有指導書管理權限。');
     if(!['GET','POST'].includes(request.method))fail(405,'不支援此操作。');
+    if(url.searchParams.has('catalog')){
+      if(!admin||write)fail(403,'僅主管可查閱指導書管理清單。');
+      return respond(await catalogPage(url.searchParams.get('catalog').split(','),env,org,role,all),200,cors);
+    }
     const key=order?order.productId:url.searchParams.get('material');
     let command;
     if(write){

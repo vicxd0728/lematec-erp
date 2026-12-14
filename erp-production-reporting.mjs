@@ -114,7 +114,22 @@ export function captureCheckpoint({sql,command,row,events,now,role,actorId,allow
     return when<=cutoff&&(baseline?.ledgerVersion!==undefined?index>=baseline.ledgerVersion:when>=(baseline?from+1:from));
   });
   const workNotes=[...new Set(included.map(event=>event.workNote).filter(Boolean))];
+  // Include work started before this period, but never count a paused interval as production.
+  const lines=new Set();
+  let session;
+  for(const event of events){
+    if(['start','resume'].includes(event.type))session=event;
+    if(session&&['end_session','pause','finish','short_close','confirm_timeout'].includes(event.type)){
+      const end=Date.parse(event.actualEndAt||event.occurredAt);
+      if(end>from&&Date.parse(session.occurredAt)<cutoff)lines.add(session.productionLine||'unknown');
+      session=null;
+    }
+  }
+  if(session&&Date.parse(session.occurredAt)<=cutoff)lines.add(session.productionLine||'unknown');
+  for(const event of included)if(event.quantityDelta&&event.productionLine)lines.add(event.productionLine);
+  const productionLines=[...lines];
   const saved={id:requestId,batchId:row.id,day,slot,status,note,addedQuantity:quantityDelta,actor:role,actorId,
+    ...(productionLines.some(l=>l!=='unknown')?{productionLines}:{}),
     expectedVersion,from,cutoff,confirmedAt:stamp(now),dueAt:stamp(period.due),late:now>period.due,
     quantity:view.quantity-before.quantity,cumulative:view.quantity,ledgerVersion:events.length,
     activityTotals:{activeMs:view.activeMs,pausedMs:view.pausedMs},

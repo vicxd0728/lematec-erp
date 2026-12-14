@@ -127,6 +127,51 @@ test('manager batch summary follows the exact order and never exposes events to 
   assert.equal(Object.values(empty.managerBatches).flat().length,0);
 });
 
+test('line follows the timed session, survives retry and changes only on restart; mixed shift counts quantity once',async t=>{
+  let now=Date.parse('2026-12-14T08:00:00+08:00');
+  t.mock.method(Date,'now',()=>now);
+  const {source,send,db}=await fixture();t.after(()=>db.close());
+  const unit=randomUUID(),original={...source,kind:'assembly',erpStatus:'生產中'};
+  const action=(type,expectedVersion,extra={})=>({source:original,actorRole:'production',floorView:true,includeOrderWork:true,
+    command:{type,requestId:type==='start'?unit:randomUUID(),workUnitId:unit,expectedVersion,occurredAt:new Date(now).toISOString(),quantityDelta:0,...extra}});
+  const start=action('start',0,{crewSize:3,productionLine:'line1'});
+  await send(action('start',0,{productionLine:'line3'}),400);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM sqlite_master WHERE name=\'floor_batches\'').get().n,0);
+  const first=await send(start);
+  assert.equal(first.event.lineId,source.productId);
+  assert.equal(first.event.stationId,'assembly');
+  assert.deepEqual(first.totals.activeLines,['line1']);
+  assert.equal((await send(start)).duplicate,true);
+  await send(action('start',0,{crewSize:3,productionLine:'line2'}),409);
+  await send(action('report',2,{quantityDelta:1,productionLine:'line2'}),400);
+  now+=600000;
+  const pause=await send(action('pause',2,{pauseReason:'lineChange'}));
+  assert.equal(pause.event.productionLine,'line1');
+  assert.equal(pause.totals.activeLines,undefined);
+  now+=60000;
+  const resume=action('resume',3,{crewSize:2,productionLine:'line2'});
+  const second=await send(resume);
+  assert.deepEqual(second.totals.activeLines,['line2']);
+  assert.equal((await send(resume)).duplicate,true);
+  await send({...resume,command:{...resume.command,productionLine:'line1'}},409);
+  now+=300000;
+  const report=action('end_session',4,{quantityDelta:4});
+  assert.equal((await send(report)).event.productionLine,'line2');
+  const repeated=await send(report);
+  assert.equal(repeated.duplicate,true);
+  const batch=repeated.batches[0];
+  assert.equal(batch.quantity,4);
+  assert.equal(batch.staffing.personMs,2400000);
+  assert.deepEqual(batch.timing.segments.filter(x=>x.kind==='work').map(x=>x.productionLine),['line1','line2']);
+  now+=60000;
+  const cp=action('checkpoint',5,{slot:'am',day:'2026-12-14',reportStatus:'paused'});
+  await send(cp);await send(cp);
+  const summary=await send({kind:'order-summary',source:original,actorRole:'vic'});
+  assert.equal(summary.checkpoints.length,1);
+  assert.deepEqual(summary.checkpoints[0].productionLines,['line1','line2']);
+  assert.equal(summary.checkpoints[0].quantity,4);assert.equal(summary.checkpoints[0].activeMs,900000);
+});
+
 test('staffing uses exact working segments and permits later counts without starting the clock',async t=>{
   let now=Date.parse('2026-12-08T08:00:00+08:00');
   t.mock.method(Date,'now',()=>now);

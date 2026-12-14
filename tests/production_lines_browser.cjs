@@ -1,0 +1,92 @@
+// Chrome desktop/mobile UI with the actual Worker, isolated Notion, Supabase and SQLite.
+const {chromium}=require(process.env.PLAYWRIGHT_CORE_PATH||'playwright-core');
+const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
+const fixture=require('./instructions.cjs');
+const shots=process.env.QA_SHOTS;
+if(shots)fs.mkdirSync(shots,{recursive:true});
+async function check(browser,width){
+  const f=await fixture();
+  f.source.erpStatus='生產中';f.state.issued=true;
+  const ctx=await browser.newContext({viewport:{width,height:width<500?844:940},isMobile:width<500,hasTouch:width<500,serviceWorkers:'block'});
+  const page=await ctx.newPage();
+  const writes=[],errors=[];
+  page.on('pageerror',e=>errors.push(e.message));page.setDefaultTimeout(4500);
+  const shot=async name=>{if(shots)await page.screenshot({path:path.join(shots,width+'-'+name+'.png')});};
+  await ctx.route('**/*',async route=>{
+    const r=route.request(),u=new URL(r.url()),file=u.pathname;
+    if(u.hostname==='erp.invalid'){
+      const filename=file==='/'?'index.html':file==='/workstation/'?'erp-workstation-floor.html':file.slice(1);
+      if(/^(?:index\.html|erp-workstation-floor\.html|erp-[a-z-]+\.js)$/.test(filename))
+        return route.fulfill({path:path.resolve(process.env.QA_BUILD||'.',filename)});
+    }
+    if(/^\/api\/(?:instructions|workstation\/(?:order|access|events|instructions))$/.test(file)){
+      const req=new Request(r.url(),{method:r.method(),headers:r.headers(),body:r.postData()??undefined});
+      const res=await f.send(req);
+      if(r.method()==='POST'){
+        assert.equal(file,'/api/workstation/events');writes.push(r.postDataJSON());
+        if(writes.length===1&&res.ok)return route.abort();
+      }
+      return route.fulfill({status:res.status,headers:Object.fromEntries(res.headers),body:await res.text()});
+    }
+    return route.abort();
+  });
+  const button=name=>page.getByRole('button',{name,exact:true});
+  const see=async text=>page.getByText(text,{exact:false}).first().waitFor();
+  const fits=async()=>assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+  try{
+    await page.goto('https://erp.invalid/');
+    await page.evaluate(({source,parent})=>{
+      TOKEN='fixture';ROLE='vic';CURRENT_TAB='inventory';
+      document.querySelector('#loginScreen').style.display='none';
+      document.querySelector('#app').style.display='block';
+      supabaseInventoryMats=[mapSupabaseInventoryMaterial({...parent,supabase_id:parent.id,notion_page_id:source.productId,stock:20})];
+      _supabaseInventoryState.loaded=true;_supabaseInventoryState.error='';
+      boms=[{parentId:source.productId,childId:'QA-07',qty:0.0085}];renderTab('inventory');
+    },{source:f.source,parent:f.parent});
+    await button('工作指導書').click();
+    const catalog=page.locator('[data-wi-catalog]');
+    await catalog.getByText('未建立',{exact:true}).waitFor();
+    await catalog.locator('input').fill('unknown-123');
+    await see('沒有符合的料件');
+    await catalog.locator('input').fill('QA-FLT');
+    await catalog.getByText('未建立',{exact:true}).waitFor();
+    await shot('catalog');
+    await catalog.getByText('開啟',{exact:true}).click();
+    await see('0.0085 KG');
+    await page.locator('[data-wi-panel]').getByText('關閉',{exact:true}).click();
+    await page.evaluate(()=>{localStorage.setItem('lt','test');localStorage.setItem('lr','production');});
+    await page.goto('https://erp.invalid/workstation/?order='+f.source.id);
+    const radio=i=>page.locator('input[name=productionLine][value=line'+i+']');
+    const crew=page.getByLabel('本次工作人數');
+    const start=button('開始生產');
+    await crew.fill('3');await start.click();assert.equal(writes.length,0);
+    await radio(1).check();await see('尚無核准版');
+    await fits();await shot('line1');
+    await start.click();await button('續接原回執').click();
+    await see('目前作業 · 產線一');
+    assert.deepEqual(writes[0],writes[1]);
+    await page.reload();await see('目前作業 · 產線一');
+    await page.getByText('暫停作業／換線',{exact:true}).click();
+    const pause=button('暫停');
+    await pause.locator('..').locator('select').selectOption('lineChange');await pause.click();
+    await see('上次作業 · 產線一');assert.equal(await page.locator('input[name=productionLine]:checked').count(),0);
+    await radio(2).check();await crew.fill('2');await fits();await shot('switch');
+    await start.click();await see('目前作業 · 產線二');
+    const stop=button('結束本次');
+    await stop.locator('..').locator('input[type=number]').fill('4');await stop.click();
+    await see('上次作業 · 產線二');
+    await page.reload();await see('已回報 4 / 100 件');assert.ok(await radio(2).isChecked());
+    const history=page.locator('details').filter({has:page.locator('summary').filter({hasText:'操作回執'})}).last();
+    await history.locator('summary').click();await history.scrollIntoViewIfNeeded();
+    const receipts=await history.innerText();assert.match(receipts,/產線一/);assert.match(receipts,/產線二/);
+    assert.deepEqual(writes.map(w=>w.type),['start','start','pause','resume','end_session']);
+    assert.equal(f.db().prepare('SELECT COUNT(*) AS n FROM floor_events').get().n,5);
+    await fits();await shot('receipts');assert.deepEqual(errors,[]);
+    console.log(width,'OK catalog, start, lost receipt, retry, reload, pause/switch, 4/100, history');
+  }catch(e){console.error(errors,await page.evaluate(()=>document.body.innerText.slice(-470)));await shot('fail');throw e;}
+  finally{await ctx.close();f.close();}
+}
+(async()=>{
+ const browser=await chromium.launch({channel:'chrome',headless:true});
+ try{for(const width of [1366,390,320])await check(browser,width);}finally{await browser.close();}
+})().catch(e=>{console.error(e);process.exitCode=1;});

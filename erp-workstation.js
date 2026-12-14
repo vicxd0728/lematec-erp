@@ -18,6 +18,9 @@
   let embeddedQueue='today',embeddedOrderRequest=null,embeddedHistory=false,embeddedReportFocus=null;
   let embeddedStaffing=false;
   let boardSort='due',boardKind='all';
+  const lineOptions=[['line1','產線一'],['line2','產線二']];
+  const lineName=id=>lineOptions.find(([value])=>value===id)?.[1]||'產線未記錄';
+  const lineList=ids=>(ids||[]).map(lineName).join('、');
   let boardPeriod=null,reportFilter='all',boardSlot='';
   const orderKinds={assembly:'組立單',domestic:'國內訂單',overseas:'國外訂單',other:'其他訂單'};
   const shiftLabels={am:'上午',pm:'下午'};
@@ -289,7 +292,7 @@
   }
   function renderBoard(main){
     const search=element('input');
-    search.type='search';search.placeholder='搜尋單號或料號';search.setAttribute('aria-label','搜尋單號或料號');search.value=query;
+    search.type='search';search.placeholder='搜尋單號、料號或產線';search.setAttribute('aria-label',search.placeholder);search.value=query;
     const pick=element('select');
     pick.setAttribute('aria-label','ERP 訂單狀態');
     const filters=[['all','所有未結案狀態'],['待領料','待領料'],['待排程','待排程'],['生產中','生產中'],['待檢驗','待檢驗'],['待出貨','待出貨']];
@@ -401,7 +404,7 @@
         for(const option of pick.options)option.hidden=onQueue&&['待檢驗','待出貨'].includes(option.value);
       }
       const matches=source.filter(order=>(boardKind==='all'||boardKind===(order.kind||'assembly'))&&
-        terms.every(term=>[order.number,order.sku].some(value=>String(value||'').toLowerCase().includes(term))));
+        terms.every(term=>[order.number,order.sku,lineList(order.progress?.activeLines)].some(value=>String(value||'').toLowerCase().includes(term))));
       const materialRows=board.filter(order=>order.erpStatus==='待領料'||order.erpStatus==='待排程');
       const waiting=materialRows.filter(order=>order.erpStatus==='待領料').length;
       materialNotice.textContent=materialRows.some(order=>!order.materialCheck)
@@ -491,6 +494,7 @@
         const heading=element('div','','erp-floor-card-heading');
         const status=element('span',order.erpStatus,'erp-floor-badge');status.dataset.status=order.erpStatus;
         heading.append(element('strong',order.number||'原單未編號'),status);
+        if(progress?.activeLines?.length)heading.append(badge(lineList(progress.activeLines),'active'));
         const cumulative='累計 '+(progress?.quantity??0)+'／'+(order.planned??'—')+' 件';
         const quantity=element('p',today?dailyProgress(today):hasWork?cumulative:'訂購 '+(order.planned??'—')+' 件','erp-floor-card-quantity');
         card.append(heading,element('p',(orderKinds[order.kind]||'組立單')+' · '+(order.sku||'料件待核對'),'erp-floor-card-meta'),quantity);
@@ -551,6 +555,7 @@
       element('p',(orderKinds[order.kind]||'組立單')+' · '+(order.sku||'料件待核對'),'ws-muted'));
     const state=element('div');
     state.append(badge('ERP '+order.erpStatus,order.erpStatus==='生產中'?'active':''));
+    if(progress?.activeLines?.length)state.append(badge(lineList(progress.activeLines),'active'));
     if(order.materialCheck?.state==='shortage')state.append(element('p','缺料 '+order.materialCheck.lines.map(item=>item.code+' 缺 '+item.missing).join('、'),'ws-muted'));
     else if(['review','issued_pending_sync'].includes(order.materialCheck?.state))state.append(element('p',order.materialCheck.reason,'ws-muted'));
     if(progress?.timeReview)state.append(badge('超時待確認 '+progress.timeReview+' 批','active'));
@@ -626,9 +631,32 @@
     const inputs=[['本次工作人數',crew]];
     const content=workNote();
     if(type==='start')inputs.push(['本次生產內容（選填）',content]);
-    formAction(main,actions[type],inputs,()=>begin(type,batch,0,{
+    const form=formAction(main,actions[type],inputs,()=>begin(type,batch,0,{
+      productionLine:form.elements.productionLine.value,
       crewSize:Number(crew.value),...(type==='start'?{workNote:content.value}:{}),
     }));
+    const group=element('fieldset');
+    group.style.cssText='border:0;padding:0;margin:0;min-width:0';
+    group.append(element('legend',type==='resume'?'本次產線（換線可改選）':'本次產線'));
+    const row=element('div');
+    row.style.cssText='display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:5px';
+    const draw=()=>{for(const item of row.children){
+      const selected=item.firstChild.checked;
+      item.style.background=selected?'#006954':'#fff';
+      item.style.color=selected?'#fff':'#173842';
+      item.style.borderColor=selected?'#00513e':'#82999b';
+    }};
+    for(const [value,text] of lineOptions){
+      const item=element('label'),radio=element('input');
+      item.style.cssText='display:flex;align-items:center;justify-content:center;gap:8px;min-height:50px;border:2px solid;border-radius:10px;cursor:pointer;font-size:17px;font-weight:700';
+      Object.assign(radio,{type:'radio',name:'productionLine',value,required:true,
+        checked:batch?.pause?.reason!=='lineChange'&&batch?.productionLine===value});
+      radio.oninvalid=()=>{if(radio.validity.valueMissing)radio.setCustomValidity('請選擇本次作業的產線。');};
+      radio.style.cssText='width:19px;height:19px;min-height:0;margin:0;padding:0;accent-color:#0e534b;appearance:auto';
+      radio.addEventListener('change',()=>{for(const field of row.querySelectorAll('input'))field.setCustomValidity('');draw();});
+      item.append(radio,document.createTextNode(text));row.append(item);
+    }
+    draw();group.append(row);form.prepend(group);
   }
   function formAction(main,label,inputs,callback){
     const form=element('form');
@@ -1038,6 +1066,7 @@
     for(const receipt of saved){
       const content=element('article','','info-box');
       content.append(element('strong',receipt.day+' '+shiftLabels[receipt.slot]+(receipt.late?' · 補報':'')),
+        element('p',lineList(receipt.productionLines)||'產線未記錄','ws-muted'),
         element('p',reportStates[receipt.status]+' · 本時段 '+receipt.quantity+' 件 · 累計 '+receipt.cumulative+' 件'),
         element('p','作業 '+time(receipt.activeMs)+' · 暫停 '+time(receipt.pausedMs)+' · '+date.format(new Date(receipt.confirmedAt))),
         element('p',receipt.note||receipt.workNotes?.join('、')||'組裝 '+batch.job.sku));
@@ -1127,6 +1156,7 @@
     const batchTitle=floor?element('div','','ws-batch-title'):batchHead;
     batchTitle.append(element('h4','批次 '+batch.job.batch+' · '+states[batch.status]),
       element('p','已回報 '+batch.quantity+' / '+batch.job.quantity+' 件','ws-number'));
+    if(batch.status!=='ready')batchTitle.append(element('p',(batch.status==='running'?'目前作業 · ':'上次作業 · ')+lineName(batch.productionLine),'ws-number'));
     if(batch.staffing?.current)batchTitle.append(element('p','目前 '+batch.staffing.current+' 人作業','ws-number'));
     if(batch.staffing?.personMs>0)batchTitle.append(element('p','已結算 '+(batch.staffing.personMs/60000).toLocaleString('zh-TW',
       {maximumFractionDigits:1})+' 人分鐘'+(batch.staffing.untrackedMs?' · 部分時段人數未知':''),'ws-muted'));
@@ -1175,12 +1205,17 @@
     history.append(element('summary','操作回執 '+batch.events.length+' 筆'));
     const list=element('ol');
     for(const event of [...batch.events].reverse()){
-      list.append(element('li',date.format(new Date(event.occurredAt))+' · '+(actions[event.type]||event.type)+
+      const entry=element('li',date.format(new Date(event.occurredAt))+' · '+(actions[event.type]||event.type)+
         (event.quantityDelta?' · '+event.quantityDelta+' 件':'')+' · '+
         (event.actorAccess?.label||(floor?(event.actor==='production'?'生管':event.actor):ROLES[event.actor]?.label)||event.actor)+
         (event.crewSize?' · '+event.crewSize+' 人':'')+
         (event.quantityDeferred?' · 本次未填件數':'')+
-        (event.workNote||event.pauseNote?' · '+(event.workNote||event.pauseNote):'')));
+        (event.workNote||event.pauseNote?' · '+(event.workNote||event.pauseNote):''));
+      if(event.productionLine||['start','resume'].includes(event.type)){
+        const line=element('span',' · '+lineName(event.productionLine));
+        line.style.whiteSpace='nowrap';entry.append(line);
+      }
+      list.append(entry);
     }
     history.append(list);panel.append(history);main.append(panel);
   }
@@ -1253,7 +1288,7 @@
       reason.addEventListener('change',()=>{text.required=reason.value==='other';});
       const pauseForm=floor?element('details'):panel;
       if(floor){
-        pauseForm.append(element('summary','暫停作業'));
+        pauseForm.append(element('summary','暫停作業／換線'),element('p','換線請先暫停，再選新產線開始生產。','ws-muted'));
         panel.append(pauseForm);
       }
       formAction(pauseForm,actions.pause,[['原因',reason],['說明',text]],()=>send('pause',0,{pauseReason:reason.value,pauseNote:text.value}));

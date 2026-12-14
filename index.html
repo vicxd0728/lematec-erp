@@ -19614,6 +19614,7 @@ function renderTimelineCheckpoints(checkpoints,duration){
     ${checkpoints.length?checkpoints.map(receipt=>`<article class="work-item" data-timeline-checkpoint>
       <b>${escapeHtml(receipt.day)} ${receipt.slot==='am'?'上午':'下午'} · 第 ${receipt.batch} 批</b>
       <div class="work-caption">回報於 <time datetime="${escapeHtml(receipt.confirmedAt)}">${escapeHtml(orderTimelineDate(receipt.confirmedAt))}</time></div>
+      <div class="work-caption">${receipt.productionLines?.length?receipt.productionLines.map(line=>line==='line1'?'產線一':line==='line2'?'產線二':'產線未記錄').join('、'):'產線未記錄'}</div>
       <div class="order-report-content">${escapeHtml(receipt.content||'未填生產內容')}</div>
       <div><b>本時段完成 ${receipt.quantity} 件</b></div>
       <div class="order-report-times"><span>作業工時 ${duration(receipt.activeMs)}</span><span>暫停 ${duration(receipt.pausedMs)}</span></div>
@@ -20512,7 +20513,9 @@ function inventoryReportState(){
   const t=todayStr();return window._inventoryReport||(window._inventoryReport={start:t.slice(0,7)+'-01',end:t,busy:false,data:null,error:'',q:'',draft:'',page:1});
 }
 function inventoryReportTabs(active){
-  return `<div class="inv-report-tabs"><button class="btn ${active==='stock'?'btn-blue':'btn-ghost'}" onclick="window._inventorySub='stock';renderTab('inventory')">庫存主檔</button><button class="btn ${active==='report'?'btn-blue':'btn-ghost'}" onclick="window._inventorySub='report';renderTab('inventory')">期間進出總表</button></div>`;
+  const wi=typeof ROLE!=='undefined'&&['vic','manager'].includes(ROLE);
+  return `<div class="inv-report-tabs"><button class="btn ${active==='stock'?'btn-blue':'btn-ghost'}" onclick="window._inventorySub='stock';renderTab('inventory')">庫存主檔</button><button class="btn ${active==='report'?'btn-blue':'btn-ghost'}" onclick="window._inventorySub='report';renderTab('inventory')">期間進出總表</button>
+    ${wi?`<button class="btn ${active==='wi'?'btn-blue':'btn-ghost'}" onclick="window._inventorySub='wi';renderTab('inventory')">工作指導書</button>`:''}</div>`;
 }
 function inventoryReportPreset(previous=false){
   const d=new Date(todayStr()+'T00:00:00Z'),y=d.getUTCFullYear(),m=d.getUTCMonth()-(previous?1:0);
@@ -20616,6 +20619,13 @@ function printInventoryPeriodReport(){
 }
 function renderInventory(){
   if(window._inventorySub==='report')return renderInventoryPeriodReport();
+  if(window._inventorySub==='wi'&&['vic','manager'].includes(ROLE)){
+    queueMicrotask(()=>{
+      const host=document.querySelector('[data-wi-catalog]');
+      if(host&&!host.shadowRoot)window.erpInstructions.catalog(host,getInventoryReadSet().rows,boms);
+    });
+    return inventoryReportTabs('wi')+'<div data-wi-catalog></div>';
+  }
   const _notionBar='<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px;padding:5px 10px;background:rgba(255,255,255,.03);border-radius:7px;border:1px solid var(--border)"><span style="font-size:0.625rem;color:var(--text3)">📌 Notion：</span><a href="https://www.notion.so/43d801b4a7874101bd12d8b8199385c7?v=1372134af1164d4b81ff492c2f65a842" target="_blank" style="display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border-radius:6px;font-size:0.6875rem;background:rgba(255,255,255,.07);border:1px solid var(--border);color:var(--text2);text-decoration:none">📦 料件主檔</a><a href="https://www.notion.so/808d789ee9d34e6d88d2d58daa9aba4f" target="_blank" style="display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border-radius:6px;font-size:0.6875rem;background:rgba(255,255,255,.07);border:1px solid var(--border);color:var(--text2);text-decoration:none">📝 修改記錄</a><a href="https://www.notion.so/0aa78528a5bb4a0d8005c0c1e0aaf8a3" target="_blank" style="display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border-radius:6px;font-size:0.6875rem;background:rgba(255,255,255,.07);border:1px solid var(--border);color:var(--text2);text-decoration:none">📊 異動記錄</a></div>';
   const readSet=getInventoryReadSet();
   const invMats=readSet.rows||[];
