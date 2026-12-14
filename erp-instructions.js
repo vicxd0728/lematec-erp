@@ -522,6 +522,19 @@
     canvas.getContext('2d').drawImage(image,0,0,canvas.width,canvas.height);image.close();
     return canvas.toDataURL('image/jpeg',0.75);
   }
+  function drivePanel(state){
+    const {drive:d,product:p}=state;
+    if(!state.editable||!p.canAuthor)return '';
+    const hint=state.driveError?'暫時無法讀取 Drive 連結，請稍後重開。':'等待 Drive 同步，請勿重複建資料夾。';
+    if(!d||d.id!==p.id||!Array.isArray(d.sections)||d.sections.length!==7)return '<p class="hint">圖檔與影片 · '+hint+'</p>';
+    const link=(id,label)=>/^[\w-]{15,100}$/.test(id)?
+      '<a target="_blank" rel="noopener noreferrer" style="display:inline-flex;align-items:center;min-height:44px;color:#075d66;font-weight:600" href="https://drive.google.com/drive/folders/'+id+'">'+label+' ↗</a>':'';
+    const labels=['成品照片','爆炸圖','前置作業','組裝步驟','品檢標準','教學影片','正式核准版'];
+    return '<section><div class="row"><b class="grow">圖檔與影片</b>'+link(d.folder,'開啟 Google Drive')+'</div>'+
+      (d.sku!==p.sku?'<p class="hint">原資料夾 '+esc(d.sku)+' · 名稱待同步</p>':'')+
+      '<details><summary>分類資料夾 · 7</summary><div class="row">'+labels.map((k,i)=>link(d.sections[i],k)).join('')+
+      '</div></details><small>依 Drive 權限開啟。放入檔案後仍須在 ERP 覆核發布。</small></section>';
+  }
   function inventory(id,refresh,revision){
     const owner=revision?null:TOKEN,role=revision?null:ROLE;
     const ui=panel(revision?.valid||(()=>TOKEN===owner&&ROLE===role),revision?'指導書修訂 · 留言 #'+revision.issue:'工作指導書');
@@ -556,7 +569,7 @@
       if(!editable)return render(top+'<p class="'+(c?'flag':'warn')+'">'+esc(status(state))+'</p>'+bom(p,'目前 BOM',!c)+(c?guide(c):''));
       const current=c?.n===version,stale=c?.doc&&c.bom!==p.fingerprint;
       render(top+`<div class="${!active||changed?'warn':'flag'}">${changed?'BOM 已變更，現場已停止顯示舊版。':active?'現場核准版 V.'+active.n:'尚無核准版，現場只顯示 BOM。'}</div>
-        ${bom(p,'目前 BOM',!c)}
+        ${bom(p,'目前 BOM',!c)}${drivePanel(state)}
         ${history.length?`<select aria-label="版本紀錄">${history.map(h=>`<option value="${h.n}" ${h.n===c.n?'selected':''}>V.${h.n} · ${labels[h.kind]} · ${date(h.at)}</option>`).join('')}</select>`:''}
         ${!current&&c?'<p class="warn">歷史紀錄，非最新版本。</p>':''}
         ${stale?'<p class="warn">此版用料與現況不同。請比對新舊 BOM 後另存草稿。</p>'+bom(c.product,'本版原始 BOM',true):''}
@@ -570,7 +583,7 @@
       ui.dirty(true);
       const field=(k,label,value,idx='')=>`<label>${label}<textarea rows="2" data-field="${k}" data-step="${idx}" maxlength="2400">${esc(value)}</textarea></label>`;
       const section=keys=>keys.map(k=>field(k,fields[k],doc[k])).join('');
-      render(productTitle(state.product)+bom(state.product)+`
+      render(productTitle(state.product)+bom(state.product)+drivePanel(state)+`
         <details><summary>從本機草稿匯入</summary><p class="hint">僅接受同料號的指導書 JSON。匯入後請依現行 BOM 重新核對。</p><input type="file" accept=".json" data-import></details>
         <section>${section(['author','prepared','tools'])}</section>
         ${doc.steps.map((s,i)=>`<section class="step" data-index="${i}"><div class="row"><h3 class="grow">步驟 ${i+1}</h3>
@@ -672,7 +685,7 @@
     box.style.cssText='background:#f4f7f8;border-radius:12px;color:#153847';
     root.append(box);
     box.innerHTML=`<div class="row"><h2 class="grow">工作指導書</h2>${btn('inbox','現場留言')}</div>
-      <p class="hint">只列有 BOM 的組裝成品，排除 S- 料號。開啟成品可查看半成品與零件，覆核發布後才會顯示在工單。</p>
+      <p class="hint">只列有 BOM 的組裝成品，排除 S- 料號。開啟成品可查看半成品、零件與 Google Drive 圖檔。</p>
       <div class="row">
       <input class="grow" type="search" placeholder="搜尋料號或品名" aria-label="搜尋料號或品名">
       ${btn('refresh','更新狀態')}</div><p class="hint" data-count role="status"></p>

@@ -46,6 +46,8 @@ async function check(browser,width){
   };
   for(const context of [ctx,mgr])await context.route('**/*',intercept);
   try{
+    const driveRow={id:f.parent.id,sku:f.parent.sku,folder:crypto.randomUUID(),sections:Array.from({length:7},()=>crypto.randomUUID())};
+    await f.call('/api/instructions?drive=1','vic',{expected:0,rows:[driveRow]});
     await page.goto('https://erp.invalid/');
     await page.evaluate(({source,parent})=>{
       TOKEN='fixture';ROLE='vic';
@@ -61,7 +63,12 @@ async function check(browser,width){
     const see=async(text)=>panel.getByText(text,{exact:false}).first().waitFor();
     const fits=async()=>assert.ok(await page.locator('[data-wi-panel]').locator('dialog').evaluate(d=>d.scrollWidth<=d.clientWidth+1));
     await page.locator('[data-wi-product]').click();
-    await see('0.0085 KG');await button('edit').click();
+    await see('0.0085 KG');
+    const folder='https://drive.google.com/drive/folders/';
+    assert.equal(await panel.getByText('開啟 Google Drive',{exact:false}).getAttribute('href'),folder+driveRow.folder);
+    await panel.getByText('分類資料夾',{exact:false}).click();await fits();
+    assert.deepEqual(await panel.locator('details a').evaluateAll(list=>list.map(a=>a.href)),driveRow.sections.map(k=>folder+k));
+    await shoot('drive');await button('edit').click();
     for(const [k,v] of Object.entries({...f.doc,...f.doc.steps[0]})){
       if(k!=='steps')await page.locator('[data-field="'+k+'"]').fill(v);
     }
@@ -85,7 +92,7 @@ async function check(browser,width){
     const card=page.locator('[data-wi-order]');
     await card.getByText(/核准版 V.2/).waitFor();
     await shoot('order');await card.locator('[data-action=open]').click();
-    await see('核對標示方向');await fits();
+    await see('核對標示方向');await fits();assert.equal(await panel.locator('a[href*="drive.google.com"]').count(),0);
     assert.equal(await panel.locator('img').evaluate(async img=>{await img.decode();return img.naturalWidth;}),360);
     assert.equal(await button('edit').count(),0);
     await panel.locator('summary').click();await see('0.0085 KG');await shoot('floor');

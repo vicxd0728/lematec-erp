@@ -392,11 +392,91 @@ async function feedbackRequest({request,env,cors,org,role,order,product,current,
     body:JSON.stringify({scope:order?'order':tasks?'tasks':'inbox',role,context,receipt:q.get('receipt'),release,command,before,photoId,filter:q.get('feedback')})});
   return respond(await r.json(),r.status,cors);
 }
+// Only folder references. No Drive credentials, files, public sharing or stock transactions.
+function driveStore(env,org,body){
+  const ns=env.PRODUCTION_SCHEDULE_GUARD;
+  return ns.get(ns.idFromName('erp-wi-drive:v1:'+org)).fetch('https://erp-internal/wi-drive',
+    {method:'POST',body:JSON.stringify(body)});
+}
+const driveId=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{15,100}$/.test(v);
+function checkLinks(rows){
+  const seen=new Set(),materials=new Set();
+  for(const row of rows){
+    if(!row||!uuid.test(row.id)||materials.has(row.id)||typeof row.sku!=='string'||!row.sku.trim()||row.sku.length>140||
+       /^S-/i.test(row.sku.trim())||!Array.isArray(row.sections)||row.sections.length!==7)fail(400,'成品或圖檔分類格式錯誤。');
+    materials.add(row.id);
+    for(const key of [row.folder,...row.sections]){
+      if(!driveId(key)||seen.has(key))fail(409,'資料夾識別碼重複或無效。');
+      seen.add(key);
+    }
+  }
+}
+async function driveRequest(request,env,org,all,cors){
+  let data={};
+  if(request.method==='POST'){
+    if(!request.headers.get('Content-Type')?.startsWith('application/json')||Number(request.headers.get('Content-Length'))>150000)fail(400,'索引格式錯誤。');
+    try{data=await request.json()}catch{fail(400,'無法解析索引。')}
+    if(!Array.isArray(data?.rows)||!data.rows.length||data.rows.length>100||!Number.isSafeInteger(data.expected))fail(400,'請核對索引版本及筆數。');
+    checkLinks(data.rows);
+    // Recheck against the active master, never trust an uploaded classification.
+    const ids=data.rows.map(r=>r.id).join(',');
+    const base='?organization_id=eq.'+encodeURIComponent(org)+'&archived_at=is.null&';
+    const [mats,headers]=await Promise.all([
+      all('/rest/v1/materials'+base+'id=in.('+ids+')&select=id,sku,material_type'),
+      all('/rest/v1/bom_headers'+base+'parent_material_id=in.('+ids+')&select=id,parent_material_id')
+    ]);
+    const items=headers.length?await all('/rest/v1/bom_items?organization_id=eq.'+encodeURIComponent(org)+
+      '&bom_header_id=in.('+headers.map(h=>h.id).join(',')+')&select=bom_header_id,component_material_id,quantity&order=id'):[];
+    for(const r of data.rows){
+      const m=mats.find(x=>x.id===r.id),h=unique(headers.filter(x=>x.parent_material_id===r.id));
+      const parts=items.filter(x=>x.bom_header_id===h.id);
+      if(m?.material_type!=='成品'||m.sku.trim()!==r.sku||!parts.length||parts.some(p=>!(Number(p.quantity)>0)||p.component_material_id===r.id))
+        fail(409,'成品或 BOM 有變更，請重新核對。');
+    }
+    data={expected:data.expected,rows:data.rows.map(({id,sku,folder,sections})=>({id,sku,folder,sections}))};
+  }
+  const response=await driveStore(env,org,data);
+  return respond(await response.json(),response.status,cors);
+}
+export async function instructionDriveStorage(request,storage){
+  try{
+    const {id,rows,expected}=await request.json();
+    const sql=storage.sql;
+    return respond(storage.transactionSync(()=>{
+      const exists=[...sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='wi_drive'")].length;
+      if(id){
+        const r=exists&&[...sql.exec('SELECT body FROM wi_drive WHERE id=?',id)][0];
+        return r?JSON.parse(r.body):null;
+      }
+      const saved=exists?[...sql.exec('SELECT body,version FROM wi_drive')]:[];
+      const version=saved.reduce((v,r)=>Math.max(v,r.version),0);
+      const map=new Map(saved.map(r=>{const v=JSON.parse(r.body);return [v.id,v]}));
+      if(!rows)return {format:'wi-drive-v1',version,rows:[...map.values()]};
+      checkLinks(rows);
+      const changed=rows.filter(r=>{
+        const prev=map.get(r.id);
+        if(prev&&(prev.folder!==r.folder||prev.sections.join(',')!==r.sections.join(',')))fail(409,'既有資料夾不可覆蓋。');
+        return !prev||prev.sku!==r.sku;
+      });
+      if(!changed.length)return {version,updated:0};
+      if(expected!==version)fail(409,'資料夾清單已有更新，請重新確認。');
+      changed.forEach(r=>map.set(r.id,r));
+      checkLinks([...map.values()]);
+      if(!exists)sql.exec('CREATE TABLE wi_drive(id TEXT PRIMARY KEY, body TEXT NOT NULL, version INTEGER NOT NULL)');
+      for(const r of changed)sql.exec('INSERT OR REPLACE INTO wi_drive VALUES (?,?,?)',r.id,JSON.stringify(r),version+1);
+      return {version:version+1,updated:changed.length};
+    }));
+  }catch(e){return errorReply(e)}
+}
 export async function instructionRequest({request,env,cors,all,org,role,order,asOf,batch}){
   try{
     const url=new URL(request.url),write=request.method==='POST';
     const admin=!order&&canEdit(role);
     const feedback=url.searchParams.has('feedback');
+    if(url.searchParams.has('drive')){
+      if(url.pathname!=='/api/instructions'||role!=='vic'||order||feedback||!['GET','POST'].includes(request.method))fail(403,'僅 Vic 可同步指導書目錄。');
+      return await driveRequest(request,env,org,all,cors);
+    }
     if(url.pathname==='/api/instruction-tasks'){
       if(!feedback||!['GET','POST'].includes(request.method)||!['production','qc','warehouse','purchase'].includes(role))fail(403,'只開放指定部門處理指派事項。');
       return await feedbackRequest({request,env,cors,org,role,tasks:true});
@@ -436,6 +516,13 @@ export async function instructionRequest({request,env,cors,all,org,role,order,as
     if(feedback)return await feedbackRequest({request,env,cors,org,role,order,product,batch,current:result.current});
     if(write)return respond(result,200,cors);
     if(order&&order.erpStatus!=='生產中')result.candidate=null;
+    if(admin&&product.canAuthor){
+      try{
+        const ref=await driveStore(env,org,{id:product.id});
+        if(!ref.ok)throw Error();
+        result.drive=await ref.json();
+      }catch{result.driveError=true;}
+    }
     return respond({...result,batch,product,editable:admin,orderId:order?.id||null,orderProductId:order?.productId||null,asOf:asOf||null},200,cors);
   }catch(e){return errorReply(e,cors)}
 }

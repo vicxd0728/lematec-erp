@@ -110,9 +110,12 @@ async function fixture(){
         if(state.issued&&u.pathname==='/rest/v1/pick_items')return Response.json([{item_display:'QA-07',required_quantity:0.85,picked_quantity:0.85}]);
         if(u.pathname==='/rest/v1/materials'&&q.get('select')==='id,sku,notion_page_id')return Response.json([{...parent,notion_page_id:productId}]);
         if(u.pathname==='/rest/v1/materials'){
+          if(q.get('id')==='in.('+parent.id+')')return Response.json(state.materials);
           if(q.get('id')==='in.('+child.id+')')return Response.json([child]);
           if(q.get('id')==='eq.'+parent.id||q.get('notion_page_id')==='eq.'+productId)return Response.json(state.materials);
         }
+        if(u.pathname==='/rest/v1/bom_headers'&&q.get('parent_material_id')==='in.('+parent.id+')')return Response.json(state.headers.map(h=>({...h,parent_material_id:parent.id})));
+        if(u.pathname==='/rest/v1/bom_items'&&q.get('bom_header_id')==='in.('+header.id+')')return Response.json(state.lines.map(l=>({...l,bom_header_id:header.id})));
         if(u.pathname==='/rest/v1/bom_headers'&&q.get('parent_material_id')==='eq.'+parent.id)return Response.json(state.headers);
         if(u.pathname==='/rest/v1/bom_items'&&q.get('bom_header_id')==='eq.'+header.id)return Response.json(state.lines);
       }
@@ -394,6 +397,27 @@ if(require.main===module){
     await call(path,'vic',await command('withdraw'));
     assert.equal((await call(path+'&v=2')).current.n,2);
     assert.equal((await call(floor,'production')).current,null);
+  });
+  test('Drive sync binds by identity, protects prior references, excludes production drafts and preserves receipts',async t=>{
+    const f=await fixture();t.after(f.close);
+    const {parent,call,path,floor}=f,drive='/api/instructions?drive=1';
+    const row={id:parent.id,sku:parent.sku,folder:id(),sections:Array.from({length:7},()=>id())};
+    const batch={expected:0,rows:[row]};
+    await call(drive,'manager',batch,403);await call(drive,'warehouse',null,403);
+    assert.equal((await call(drive)).rows.length,0);
+    assert.equal((await call(drive,'vic',batch)).updated,1);
+    assert.equal((await call(drive,'vic',batch)).updated,0);
+    assert.deepEqual((await call(path,'manager')).drive,row);
+    assert.equal((await call(path,'qc')).drive,undefined);
+    assert.equal((await call(floor,'production')).drive,undefined);
+    await call(drive,'vic',{expected:1,rows:[{...row,folder:id()}]},409);
+    await call(drive,'vic',{expected:1,rows:[{...row,folder:'javascript:bad'}]},409);
+    parent.sku=row.sku='QA-RENAME';await call(drive,'vic',batch,409);
+    batch.expected=1;await call(drive,'vic',batch);
+    assert.deepEqual((await call()).drive,row);
+    parent.material_type='半成品';await call(drive,'vic',batch,409);
+    assert.equal((await call()).drive,undefined);
+    assert.equal((await call()).version,0);
   });
   test('assembly manuals require a finished non-S parent with BOM and retain exact receipts and history',async t=>{
     const f=await fixture();t.after(f.close);
