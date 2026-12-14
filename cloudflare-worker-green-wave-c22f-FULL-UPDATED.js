@@ -3,10 +3,15 @@ import {outingWriters, outingReaders, outingEmployeeNames, outingDayBounds, outi
 import {createManagerPilot,managerPilotStaffRoles} from './erp-manager-pilot.mjs';
 import {buildOrderReadiness, fillMissingOrderSkus} from './erp-order-readiness.mjs';
 import {OrderGate} from './erp-order-gate.mjs';
-import {instructionRequest,instructionDriveStorage,instructionStorage,instructionFeedbackStorage} from './erp-instructions.mjs';
+import {instructionRequest,instructionDriveStorage,instructionStorage,instructionFeedbackStorage,repairInstructionDrive} from './erp-instructions.mjs';
 
 export default {
   async scheduled(_controller,env){
+    if(_controller?.cron==='7,37 * * * *'){
+      if(!env.ERP_WI_GOOGLE)return;
+      const {organization}=await getSupabaseInventoryContext(env);
+      return repairInstructionDrive(env,organization.id,path=>supabaseAll(env,path));
+    }
     await runWorkstationQcSchedule(env);
   },
   async fetch(request, env) {

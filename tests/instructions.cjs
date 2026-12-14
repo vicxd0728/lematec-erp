@@ -195,7 +195,7 @@ async function fixture(){
     const d=await call();
     return {kind,op:id(),expected:d.version,fingerprint:d.product.fingerprint,...(kind==='draft'?{doc}:{confirmed:true,reviewer:'覆核'}),...extra};
   };
-  return {call,ticket,send,path,floor,parent,child,source,state,line,doc,command,db:()=>stores.get('erp-workstation:v1:'+org).db,
+  return {env,worker,call,ticket,send,path,floor,parent,child,source,state,line,doc,command,db:()=>stores.get('erp-workstation:v1:'+org).db,
     outingDb:()=>[...stores.entries()].find(([key])=>key.startsWith('erp-staff-outings:'))[1].db,
     close(){global.fetch=original;for(const s of stores.values())s.db.close();assert.deepEqual(state.invalid,[]);}};
 }

@@ -476,8 +476,8 @@
         if(d.cache.get()||report){box.hidden=false;feedbackPanel(ui,box,load,d);if(report)box.scrollIntoView({block:'start'});}
         ui.main.onclick=e=>{
           const hash=e.target.dataset.viewFile;
-          if(hash)return previewFile(ui,e.target,d.current?.doc?.files?.find(f=>f.hash===hash),async()=>{
-            const r=await load('&file='+hash+'&version='+d.current.n);
+          if(hash)return previewFile(ui,e.target,d.current?.doc?.files?.find(f=>f.hash===hash),async offset=>{
+            const r=await load('&file='+hash+'&version='+d.current.n+'&offset='+offset);
             if(!r.ok||r.data.orderId!==source.id||r.data.version!==d.current.n)throw Error(r.data.error||'請從原工單重新開啟。');
             return r.data;
           });
@@ -530,19 +530,62 @@
   }
   const wiHeaders=()=>erpWorkerHeaders({'Content-Type':'application/json','X-WI-Session':sessionStorage.getItem('wi_admin_ticket')||''});
   const openFile=f=>'<button type="button" style="overflow-wrap:anywhere" data-view-file="'+esc(f.hash)+'">'+esc(f.name)+' · '+Math.ceil(f.size/1024)+' KB</button>';
+  const shaPart=async bytes=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),n=>n.toString(16).padStart(2,'0')).join('');
+  const chunkSize=1048576;
+  function encodePart(blob){
+    return new Promise((resolve,reject)=>{
+      const r=new FileReader();r.onload=()=>resolve(r.result.split(',')[1]);r.onerror=()=>reject(Error('無法讀取原檔。'));r.readAsDataURL(blob);
+    });
+  }
+  async function cloudUpload(f,section,send,status){
+    if(f.size<12||f.size>16384*chunkSize)throw Error('請選擇完整的檔案，最大 16 GB。');
+    const slice=offset=>f.slice(offset,offset+chunkSize);
+    const parts=[];
+    for(let i=0;i<f.size;i+=chunkSize){
+      status('檢查檔案 '+Math.floor(i/f.size*100)+'%');
+      parts.push(await shaPart(await slice(i).arrayBuffer()));
+    }
+    let offset=0,k='',restarts=0;
+    while(offset<f.size){
+      const data=await encodePart(slice(offset));
+      const msg=offset?{phase:'part',k,offset,data}:{phase:'start',parts,data,name:f.name,size:f.size,section};
+      let result;
+      for(let attempt=0;attempt<3;attempt++){
+        status((attempt?'重新核對進度 ':'傳送至 Drive ')+Math.floor(offset/f.size*100)+'%');
+        try{result=await send(msg);break;}
+        catch(e){
+          if(e.status&&e.status<500&&![423,429].includes(e.status))throw e;
+          if(attempt===2)throw Error(e.status?e.message:'連線中斷，請保留原檔，重新選擇即可續傳。');
+          await new Promise(r=>setTimeout(r,1200*(attempt+1)));
+        }
+      }
+      if(result.saved&&result.file?.size===f.size)return result;
+      if(result.total!==f.size||!result.k||(k&&k!==result.k)||!Number.isSafeInteger(result.offset)||
+         result.offset%chunkSize||result.offset<0||result.offset>=f.size||(result.offset<=offset&&++restarts>1))
+        throw Error('尚未收到完整回執，請重新選擇原檔續傳。');
+      offset=result.offset;k=result.k;
+    }
+  }
   async function previewFile(ui,button,f,read){
     if(!f||button.disabled)return;
     if(button.nextElementSibling?.dataset.wiPreview){button.nextElementSibling.remove();return;}
     button.disabled=true;
     try{
-      const d=await read();
-      const raw=atob(d.data),bytes=new Uint8Array(raw.length);
-      for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);
-      const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),n=>n.toString(16).padStart(2,'0')).join('');
-      if(bytes.length!==f.size||hash!==f.hash)throw Error('附件校驗失敗，請重新開啟。');
+      const blocks=[];
+      for(let offset=0;offset<f.size;){
+        if(!ui.ok()||!button.isConnected)return;
+        const d=await read(offset);
+        const raw=atob(d.data),bytes=new Uint8Array(raw.length);
+        for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);
+        if(!bytes.length||(d.next===undefined?
+            offset!==0||bytes.length!==f.size||await shaPart(bytes)!==f.hash:
+            d.total!==f.size||d.offset!==offset||d.next!==offset+bytes.length||d.next>f.size||(d.hash||d.file?.hash)!==f.hash))
+          throw Error('附件校驗失敗，請重新開啟。');
+        blocks.push(new Blob([bytes]));offset+=bytes.length;
+      }
       if(!ui.ok()||!button.isConnected)return;
       const box=document.createElement('div');box.dataset.wiPreview='1';box.style.width='100%';
-      const url=URL.createObjectURL(new Blob([bytes],{type:f.mime}));
+      const url=URL.createObjectURL(new Blob(blocks,{type:f.mime}));
       (ui.root.urls??=new Set()).add(url);
       if(f.mime==='application/pdf'){
         const link=document.createElement('a');link.href=url;link.download=f.name;link.textContent='下載 PDF 檢視';box.append(link);
@@ -566,8 +609,8 @@
     return '<section data-archive><h3>產品附件 · '+files.length+'</h3>'+
       '<p class="hint">'+(doc?'勾選本版附件，儲存草稿並覆核發布後，現場才看得到。':'上傳只存入素材庫。編輯草稿時可勾選要發布的附件。')+'</p>'+
       '<div class="row"><select aria-label="附件分類" data-section>'+labels.map((k,i)=>'<option value="'+(i+1)+'">'+k+'</option>').join('')+'</select>'+
-      '<label><input hidden type="file" style="display:none" data-upload accept=".png,.jpg,.jpeg,.webp,.pdf,.mp4"><button type="button" data-action="choose-file" class="primary">上傳附件</button></label></div>'+
-      '<small>JPG、PNG、WebP、PDF、MP4，每檔最多 6 MB</small><p data-file-status role="status"></p>'+
+      '<input hidden type="file" style="display:none" multiple data-upload accept=".png,.jpg,.jpeg,.webp,.pdf,.mp4"><button type="button" data-action="choose-file" class="primary" style="min-height:46px">上傳附件</button></div>'+
+      '<small>JPG、PNG、WebP、PDF、MP4 · '+(state.cloud?'直接傳到 Drive，單檔最多 16 GB。中斷請重選原檔續傳。':'每檔最多 6 MB')+'</small><p data-file-status role="status" style="overflow-wrap:anywhere"></p>'+
       files.map(f=>'<div class="line" style="flex-wrap:wrap"><div class="grow">'+
         (doc?'<label><input type="checkbox" data-include="'+f.hash+'" '+(doc.files?.some(x=>x.hash===f.hash)?'checked':'')+'> 隨本版發布</label>':'')+
         '<small>'+labels[f.section-1]+' · '+date(f.created)+' · '+(f.synced?'Drive 已同步':'待同步至 Drive')+'</small><br>'+openFile(f)+'</div></div>').join('')+'</section>';
@@ -578,8 +621,8 @@
     const {main,render,ok,error}=ui;
     let state,doc,pending;
     const endpoint=revision?null:PROXY+'/api/instructions?material='+encodeURIComponent(id);
-    async function query(version=0,command,file=''){
-      const extra=file?'&file='+encodeURIComponent(file):'';
+    async function query(version=0,command,file='',offset=0){
+      const extra=file?'&file='+encodeURIComponent(file)+'&offset='+offset:'';
       if(!ok())throw Error('請重新登入。');
       if(revision){
         const r=await revision.send('&material='+encodeURIComponent(id)+'&v='+version+extra,command);
@@ -669,18 +712,32 @@
       try{
         const f=t.files[0];
         if(t.hasAttribute('data-upload')){
-          if(!f.size||f.size>6291456)throw Error('請選擇 6 MB 以內的非空檔案。');
-          main.querySelector('[data-file-status]').textContent='正在上傳 '+f.name;
-          const data=await new Promise((resolve,reject)=>{
-            const r=new FileReader();r.onload=()=>resolve(r.result.split(',')[1]);r.onerror=reject;r.readAsDataURL(f);
-          });
           const section=Number(main.querySelector('[data-section]').value);
-          const result=await query(0,{data,section,name:f.name},'upload');
-          if(!result.saved||result.file?.id!==id)throw Error('請重開指導書確認附件。');
-          state.files=[result.file,...(state.files||[]).filter(x=>x.hash!==result.file.hash)];
-          main.querySelector('[data-archive]').outerHTML=drivePanel(state,doc);
-          main.querySelector('[data-section]').value=String(section);
-          main.querySelector('[data-file-status]').textContent=result.duplicate?'相同內容已存在，已沿用。':'ERP 已儲存，等待同步至 Drive。';
+          const files=Array.from(t.files),send=body=>query(0,body,'upload');
+          let count=0,same=0;
+          try{
+            for(const file of files){
+              const update=msg=>{
+                if(!ok()||!t.isConnected)throw Error('已離開上傳畫面。');
+                main.querySelector('[data-file-status]').textContent=(count+1)+' / '+files.length+' · '+file.name+' · '+msg;
+              };
+              update('準備上傳');
+              if(!state.cloud&&(!file.size||file.size>6291456))throw Error('請選擇 6 MB 以內的非空檔案。');
+              const result=state.cloud?await cloudUpload(file,section,send,update):
+                await send({data:await encodePart(file),section,name:file.name});
+              if(!result.saved||result.file?.id!==id)throw Error('請重開指導書確認附件。');
+              state.files=[result.file,...(state.files||[]).filter(x=>x.hash!==result.file.hash)];
+              count++;if(result.duplicate)same++;
+            }
+          }finally{
+            if(ok()&&t.isConnected){
+              main.querySelector('[data-archive]').outerHTML=drivePanel(state,doc);
+              main.querySelector('[data-section]').value=String(section);
+              main.querySelector('[data-file-status]').textContent=(count-same?((state.cloud?'Drive 已確認':'ERP 已儲存')+' '+(count-same)+' 份。'):'')+
+                (same?'相同內容已存在，沿用原分類 '+same+' 份。':'')+
+                (count<files.length?'尚有 '+(files.length-count)+' 份未確認，請重選原檔。':state.cloud?'':'等待同步至 Drive。');
+            }
+          }
           return;
         }
         if(t.hasAttribute('data-import')){
@@ -695,13 +752,13 @@
         }else doc.steps[index].photo=await compress(f);
         editor();main.querySelector('[data-index="'+index+'"]')?.scrollIntoView({block:'center'});
       }catch(e){error(e.name==='Error'?e.message:'無法讀取檔案，請確認格式。');}
-      finally{ui.busy(false);t.value='';if(t.isConnected&&t.hasAttribute('data-upload'))main.querySelector('[data-file-status]').textContent='如上傳結果不明，重選同一檔案可安全重試。';}
+      finally{ui.busy(false);t.value='';}
     };
     main.onclick=e=>{
       const a=e.target.dataset.action;
       if(!ok()||main.inert)return;
       const hash=e.target.dataset.viewFile;
-      if(hash)return previewFile(ui,e.target,state.files?.find(f=>f.hash===hash),()=>query(0,null,hash));
+      if(hash)return previewFile(ui,e.target,state.files?.find(f=>f.hash===hash),offset=>query(0,null,hash,offset));
       if(a==='choose-file')return main.querySelector('[data-upload]').click();
       if(!a)return;
       const i=Number(e.target.closest('[data-index]')?.dataset.index);

@@ -48,6 +48,7 @@ async function check(browser,width){
   try{
     const driveRow={id:f.parent.id,sku:f.parent.sku,folder:crypto.randomUUID(),sections:Array.from({length:7},()=>crypto.randomUUID())};
     await f.call('/api/instructions?drive=1','vic',{expected:0,rows:[driveRow]});
+    const cloud=process.env.QA_CLOUD==='1'?require('./instruction_cloud.cjs')(f,driveRow):null;
     await page.goto('https://erp.invalid/');
     await page.evaluate(async({source,parent})=>{
       TOKEN='fixture';ROLE='vic';await openInstructionSession(ROLE,await hashAdminPin('test-vic'));
@@ -81,8 +82,14 @@ async function check(browser,width){
     await panel.locator('[data-section]').selectOption('2');
     const upload={name:'QA爆炸圖.jpg',mimeType:'image/jpeg',buffer:Buffer.from(photo,'base64')};
     await panel.locator('[data-upload]').setInputFiles(upload);
-    await see('ERP 已儲存');await panel.locator('[data-upload]').setInputFiles(upload);
+    await see(cloud?'Drive 已確認':'ERP 已儲存');await panel.locator('[data-upload]').setInputFiles(upload);
     await see('相同內容已存在');await panel.locator('[data-include]').check();
+    if(cloud){
+      await panel.locator('[data-upload]').setInputFiles([upload,{name:'檢驗.pdf',mimeType:'application/pdf',buffer:Buffer.concat([Buffer.from('%PDF-1.7'),Buffer.alloc(6291456)])}]);
+      await see('Drive 已確認 1 份。相同內容已存在');
+      assert.equal(cloud.files.size,2);
+      assert.equal(await panel.locator('[data-include]:checked').count(),1);
+    }
     await fits();await shoot('attachment');
     await page.locator('[data-photo]').setInputFiles({name:'fixture.jpg',mimeType:'image/jpeg',buffer:Buffer.from(photo,'base64')});
     await panel.locator('img').waitFor();
