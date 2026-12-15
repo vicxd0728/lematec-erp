@@ -17,7 +17,7 @@ async function scenario(){
      return Response.json({results:[sale,sibling,row],has_more:false});
    }
    if(u.searchParams.get('notion_page_id')?.startsWith('in.'))return Response.json([{...f.parent,notion_page_id:source.productId}]);
-   if(flags.short&&/\/(bom_headers|bom_items|pick_lists)$/.test(u.pathname))return Response.json([]);
+   if(/\/(bom_headers|bom_items)$/.test(u.pathname)||(flags.short&&u.pathname.endsWith('/pick_lists')))return Response.json([]);
    return read(url,opt);
  };
  const act=(type,version,extra={})=>({type,workUnitId:unit,orderId:source.id,requestId:id(),expectedVersion:version,quantityDelta:0,occurredAt:new Date().toISOString(),...extra});

@@ -981,15 +981,22 @@ async function workstationIssuedOrders(env,organizationId,orders){
   return ready;
 }
 
-async function readOrderReadiness(env, context, orders) {
+function readMaterialInputs(env,context) {
   const scope='&organization_id=eq.'+encodeURIComponent(context.organization.id);
-  const eligible=orders.filter(order=>['待領料','待排程'].includes(order.erpStatus));
-  if(!eligible.length)return [];
-  const [materials,balances,headers,components,picks]=await Promise.all([
+  return Promise.all([
     supabaseAll(env,'/rest/v1/materials?archived_at=is.null&select=id,sku,notion_page_id&order=id'+scope),
     supabaseAll(env,'/rest/v1/inventory_balances?warehouse_id=eq.'+encodeURIComponent(context.warehouse.id)+'&select=material_id,quantity&order=material_id'+scope),
     supabaseAll(env,'/rest/v1/bom_headers?archived_at=is.null&select=id,parent_material_id&order=id'+scope),
     supabaseAll(env,'/rest/v1/bom_items?select=id,bom_header_id,component_material_id,quantity&order=id'+scope),
+  ]);
+}
+
+async function readOrderReadiness(env, context, orders, inputs=null) {
+  const scope='&organization_id=eq.'+encodeURIComponent(context.organization.id);
+  const eligible=orders.filter(order=>['待領料','待排程'].includes(order.erpStatus));
+  if(!eligible.length)return [];
+  const [[materials,balances,headers,components],picks]=await Promise.all([
+    inputs||readMaterialInputs(env,context),
     Promise.all(chunkRows(eligible,50).map(batch=>supabaseAll(env,'/rest/v1/pick_lists?archived_at=is.null&source_order_notion_page_id=in.('+
       batch.map(order=>order.id).join(',')+')&select=id,source_order_notion_page_id,status,production_quantity&order=id'+scope))).then(parts=>parts.flat()),
   ]);
@@ -1227,10 +1234,10 @@ async function erpManagerPilot(request,env,cors,url) {
 
 // Same snapshot for the ERP progress center and the existing CRM order feed.
 // Never serialize floor notes, staffing, stock counts or purchase details to CRM.
-async function mesOrderRows(env,orders,actorRole,commercial=false){
+async function mesOrderRows(env,orders,actorRole,commercial=false,preload=null){
   const scope=orders.filter(o=>o&&workstationOpenStatuses.includes(o.erpStatus)&&o.kind!=='other');
   if(!scope.length)return [];
-  const context=await getSupabaseInventoryContext(env),org=context.organization.id;
+  const context=preload?await preload.context:await getSupabaseInventoryContext(env),org=context.organization.id;
   const binding=env.PRODUCTION_SCHEDULE_GUARD;
   const stub=binding.get(binding.idFromName('erp-workstation:v1:'+org));
   const detail=!commercial&&workstationRoles.includes(actorRole);
@@ -1239,7 +1246,7 @@ async function mesOrderRows(env,orders,actorRole,commercial=false){
     stub.fetch('https://erp-internal/workstation',{method:'POST',body:JSON.stringify({
       kind:'mes',actorRole,orders:scope.map(({id,kind,planned,productId})=>({id,kind,planned,productId}))
     })}).then(async r=>{if(!r.ok)throw Error('snapshot');return (await r.json()).rows;}),
-    readOrderReadiness(env,context,scope).catch(()=>[]),
+    readOrderReadiness(env,context,scope,preload?.inputs).catch(()=>[]),
     commercial?scope:managerResolveOrderSkus(env,org,scope).catch(()=>scope)
   ]);
   const byId=new Map(resolved.map(o=>[o.id,o])),progress=new Map(snapshot.map(r=>[r.id,r]));
@@ -1915,6 +1922,9 @@ async function erpB2bOrderList(request, env, cors) {
     const orderNoFilter = cleanText(url.searchParams.get('orderNo'));
     const customerFilter = cleanText(url.searchParams.get('customerName')).toLowerCase();
     const limit = Math.min(500, Math.max(1, Number(url.searchParams.get('limit') || 200)));
+    // Overlap paginated master reads with the Notion cursor. Request-scoped only.
+    const context=getSupabaseInventoryContext(env).catch(()=>null);
+    const preload={context,inputs:context.then(c=>c?readMaterialInputs(env,c):null).catch(()=>null)};
     const pages = await notionQueryAll(token, BOARD_DB.orders);
     const rows = pages.map((page) => {
       const props = page.properties || {};
@@ -1941,8 +1951,8 @@ async function erpB2bOrderList(request, env, cors) {
     let timer;
     try{
       const progress=await Promise.race([
-        mesOrderRows(env,pages.map(workstationCandidate),'sales',true),
-        new Promise(resolve=>{timer=setTimeout(()=>resolve([]),2800);})
+        mesOrderRows(env,pages.map(workstationCandidate),'sales',true,preload),
+        new Promise(resolve=>{timer=setTimeout(()=>resolve([]),4500);})
       ]);
       const summaries=new Map(progress.map(row=>[row.id,row]));
       for(const row of pageRows){

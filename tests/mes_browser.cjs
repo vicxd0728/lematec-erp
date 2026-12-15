@@ -48,6 +48,8 @@ async function readFeed(f){
      await wait(20);
      assert.match(await detail.innerText(),/SFG-QA-001/);
      const shot=k=>p.screenshot({path:path.join(shots,width+'-'+k+'.png')});
+     await p.locator('#bootSplash').waitFor({state:'hidden'});
+     await root.scrollIntoViewIfNeeded();
      await shot('mes');
      assert.ok(await root.evaluate(h=>h.shadowRoot.querySelector('#detail').scrollWidth<=h.clientWidth+2));
      const crmPage=await ctx.newPage();await crmPage.setContent('<meta name="viewport" content="width=device-width, initial-scale=1"><main></main>');
