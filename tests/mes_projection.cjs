@@ -31,6 +31,34 @@ async function scenario(){
  return {...f,customer,other,flags,db,act,sendReport:()=>send(act('report',3,{quantityDelta:10}))};
 }
 module.exports=scenario;
+if(require.main===module)require('node:test').test('MES shared case queue respects department, retry, evidence and closure without changing production',async t=>{
+ const f=await scenario();t.after(f.close);
+ const read=role=>f.call('/api/manager/cases',role);
+ const tasks=role=>f.call('/api/manager/tasks',role);
+ const count=()=>f.db.prepare('SELECT total_changes() n').get().n,n=count();
+ for(const role of ['purchase','warehouse','production','qc','sales','ai'])await f.call('/api/manager/cases',role,null,403);
+ await f.call('/api/manager/cases','manager',{},405);
+ const {day}=await read('manager'),caseId=id();
+ const cmd={action:'case-create',day,requestId:caseId,orderId:f.source.id,expectedVersion:0,
+  issue:'確認包材交期',owner:'採購',due:day,next:'回覆到貨日',reviewAt:'',status:'待接手',evidence:''};
+ const save=payload=>f.call('/api/manager/record','manager',payload);
+ await save(cmd);await save(cmd);
+ assert.equal((await read('vic')).cases.length,1);
+ assert.equal((await tasks('qc')).cases.length,0);
+ assert.equal((await tasks('purchase')).cases[0].orderId,f.source.id);
+ const accept={action:'task-accept',id:caseId,day,requestId:id(),expectedVersion:1};
+ await f.call('/api/manager/task-reply','warehouse',accept,404);
+ await f.call('/api/manager/task-reply','purchase',accept);
+ const reply={...accept,action:'task-reply',requestId:id(),expectedVersion:2,text:'已聯繫供應商',supplierEta:day};
+ await f.call('/api/manager/task-reply','purchase',reply);
+ await f.call('/api/manager/task-reply','purchase',reply);
+ const [item]=(await read('manager')).cases;
+ assert.equal(item.status,'待驗證');assert.equal(item.activity.length,3);assert.equal(item.activity.at(-1).supplierEta,day);
+ await save({...cmd,id:caseId,requestId:id(),action:'case-update',expectedVersion:3,status:'已結案',evidence:'QA-驗證紀錄'});
+ assert.equal((await read('vic')).cases.length,0);
+ assert.equal((await tasks('purchase')).cases[0].evidence,'QA-驗證紀錄');
+ assert.equal(count(),n);
+});
 if(require.main===module)require('node:test').test('CRM confirmed draft -> ERP pending issue -> MES and floor planning; reconcile lost receipt',async t=>{
  const f=await fixture();t.after(f.close);
  const read=global.fetch, pages=[], order={orderNo:'QA-MES-001',customerName:'QA',quantity:100,deadline:'2027-01-15',productPageId:f.source.productId};

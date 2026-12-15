@@ -37,7 +37,7 @@ self.addEventListener('fetch', (event) => {
 
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
-  if (url.origin !== self.location.origin || /^\/(?:live|manager|workstation|api)(?:\/|$)/.test(url.pathname)) return;
+  if (url.origin !== self.location.origin || /^\/(?:live|mes|manager|workstation|api)(?:\/|$)/.test(url.pathname)) return;
   const home = url.pathname === '/' || url.pathname === '/index.html';
   const navigation = request.mode === 'navigate';
   if (navigation && !home) return;

@@ -12,10 +12,18 @@
   let queue='production',readAt=null,reportPanelOpen=false;
   const taipeiTime=new Intl.DateTimeFormat('zh-TW',{timeZone:'Asia/Taipei',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
   const productionOrder=order=>['待排程','生產中'].includes(order.erpStatus);
+  const planOf=o=>o.orderWork?.plan||o.floorPlan;
   const issueOrder=order=>order.erpStatus==='待領料'||order.erpStatus==='待排程'&&order.issueState==='pending'||
-    !!order.orderWork?.plan&&['pending','unknown'].includes(order.issueState);
+    !!planOf(order)&&['pending','unknown'].includes(order.issueState);
+  const queues=[
+    ['production','生產序列',productionOrder],
+    ['today','今日工作',o=>o.todayWork??(!o.linkedAssembly&&!!(o.daily?.target||o.daily?.quantity||o.daily?.activeMs||o.daily?.pausedMs))],
+    ['arrange','未排開工',o=>o.erpStatus==='待排程'&&o.issueState==='issued'&&!planOf(o)&&!o.linkedWork&&!o.linkedAssembly],
+    ['issue','優先發料',issueOrder],
+    ['all','全部未結案',()=>true]
+  ];
   let embeddedReadAt='',embeddedLimit=24;
-  let embeddedQueue='today',embeddedOrderRequest=null,embeddedHistory=false,embeddedReportFocus=null;
+  let embeddedOrderRequest=null,embeddedHistory=false,embeddedReportFocus=null;
   let embeddedStaffing=false;
   let boardSort='due',boardKind='all';
   let railSearch='',railScroll=0;
@@ -118,11 +126,11 @@
     if(!allowed())return;
     if(!sameSession()){
       heldDraft=null;owner=token();role=activeRole();board=detail=selected=activeBatch=null;
-      queue=floor&&role==='warehouse'?'issue':'production';readAt=null;syncFailed=false;boardSort='due';reportPanelOpen=false;
+      queue=role==='warehouse'?'issue':'production';readAt=null;syncFailed=false;boardSort='due';reportPanelOpen=false;
       busy=false;filter='all';query='';pending=null;boardKind='all';boardPeriod=null;reportFilter='all';boardSlot='';
       railSearch='';railScroll=0;
       embeddedReadAt='';embeddedLimit=24;
-      embeddedQueue='today';embeddedHistory=false;embeddedReportFocus=null;embeddedStaffing=false;
+      embeddedHistory=false;embeddedReportFocus=null;embeddedStaffing=false;
       try{
         const stored=JSON.parse(sessionStorage.getItem(key)||'null');
         if(stored?.role===role&&(stored.loginId||'')===loginId()&&stored.command?.orderId)pending=stored.command;
@@ -161,7 +169,7 @@
   function updateEmbeddedReadAt(){
     const caption=host()?.querySelector('.erp-floor-read');
     if(caption)caption.textContent=embeddedReadAt?
-      '訂單讀取 '+date.format(new Date(embeddedReadAt))+(syncFailed?' · 資料待更新':''):'等待訂單資料';
+      '清單讀取 '+taipeiTime.format(new Date(embeddedReadAt))+(syncFailed?' · 資料待更新':' · 每 20 秒更新'):'等待訂單資料';
   }
   function refreshEmbedded(notify=false){
     if(floor||!host()||!sameSession())return;
@@ -282,6 +290,10 @@
     });
     // A rotation may reveal the order picker. Never replace an open form on resize.
     window.addEventListener('resize',()=>host()?.querySelector('.ws-rail')?.readIfEmpty?.());
+  }
+  if(!floor){
+    const refreshList=()=>{if(!document.hidden&&!selected&&board&&host()&&sameSession()&&!editing()&&!(typeof isModalOpen==='function'&&isModalOpen()))refreshEmbedded();};
+    setInterval(refreshList,20000);
   }
   function control(text,fn,primary=false){
     const node=button(text,fn,primary?'btn btn-green':'btn btn-ghost');
@@ -474,17 +486,18 @@
     const embeddedTabs=floor?null:stack();
     const toolbar=floor?element('div','','ws-toolbar'):main;
     const queueControls=element('div','','ws-queue');
-    if(floor){
-      for(const [value,label] of [['production','生產序列'],['arrange','待安排'],['issue','優先發料'],['all','全部未結案']]){
+    for(const [value,label] of queues){
         const tab=control(label,()=>{
           queue=value;
           pick.value=kind.value='all';
+          embeddedLimit=24;
           reportFilter='all';
           draw();
         });
         tab.dataset.queue=value;
-        queueControls.append(tab);
-      }
+        (embeddedTabs||queueControls).append(tab);
+    }
+    if(floor){
       toolbar.append(queueControls);
       const history=control('查歷史留言',()=>{
         const number=search.value.trim()||prompt('輸入完整工單號，含已完成工單')?.trim();
@@ -497,10 +510,7 @@
     }else{
       controls.append(search,kind,sort);controls.classList.add('erp-floor-filters');
       count.classList.add('erp-floor-count');
-      for(const [value,label] of [['today','今日工作'],['all','全部未結案']]){
-        const tab=control(label,()=>{embeddedQueue=value;pick.value='all';embeddedLimit=24;draw();});
-        tab.dataset.queue=value;embeddedTabs.append(tab);
-      }
+      embeddedTabs.classList.add('erp-floor-queues');
       main.append(embeddedTabs,stageBar,controls);
     }
     const reportControls=element('div','','ws-reports');
@@ -534,34 +544,31 @@
         reportingPanel.append(reportSummary,selectedPeriod,reportButtons);main.append(reportingPanel);
       }
     }
-    let scope;
+    const scope=element('p','','ws-muted');
     if(floor){
-      scope=element('p','','ws-muted');
       const results=element('div','','ws-count');
       results.append(count,scope);
       main.append(toolbar,results,materialNotice,list);
-    }else main.append(count,materialNotice,list);
+    }else main.append(count,scope,materialNotice,list);
     function draw(){
       filter=pick.value;query=search.value;boardSort=sort.value;boardKind=kind.value;
       const terms=query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-      const onQueue=floor&&queue==='production';
-      const source=onQueue?board.filter(productionOrder):floor&&queue==='arrange'?
-        board.filter(o=>o.erpStatus==='待排程'&&o.issueState==='issued'&&!o.orderWork?.plan):floor&&queue==='issue'?board.filter(issueOrder):!floor&&embeddedQueue==='today'?board.filter(order=>
-        !order.linkedAssembly&&(order.daily?.target||order.daily?.quantity||order.daily?.activeMs>0||order.daily?.pausedMs>0)):board;
-      if(embeddedTabs)for(const tab of embeddedTabs.children){
-        const active=embeddedQueue===tab.dataset.queue;
+      const onQueue=queue==='production';
+      const sets=new Map(queues.map(([key,,accept])=>[key,board.filter(accept)]));
+      const source=sets.get(queue);
+      for(const tab of (embeddedTabs||queueControls).children){
+        const active=queue===tab.dataset.queue;
+        const label=queues.find(([key])=>key===tab.dataset.queue)[1];
+        tab.textContent=label+' '+sets.get(tab.dataset.queue).length;
         tab.setAttribute('aria-pressed',String(active));
-        tab.classList.toggle('btn-blue',active);tab.classList.toggle('btn-ghost',!active);
+        if(!floor){tab.classList.toggle('btn-blue',active);tab.classList.toggle('btn-ghost',!active);}
       }
       if(floor){
         const onlyOrderStatus=queue==='arrange'||queue==='issue';
         pick.hidden=onlyOrderStatus;
         controls.classList.toggle('ws-narrow',onlyOrderStatus);
-        for(const tab of queueControls.children){
-          tab.setAttribute('aria-pressed',String(queue===tab.dataset.queue));
-          if(tab.dataset.queue==='issue')tab.textContent='優先發料 '+board.filter(issueOrder).length;
-        }
-        for(const option of pick.options)option.hidden=onQueue&&['待檢驗','待出貨'].includes(option.value);
+        for(const option of pick.options)option.hidden=onQueue&&!['all','待排程','生產中'].includes(option.value);
+        pick.options[0].textContent=onQueue?'待排程及生產中':'所有未結案狀態';
       }
       const matches=source.filter(order=>(boardKind==='all'||boardKind===(order.kind||'assembly'))&&
         terms.every(term=>[order.number,order.sku,lineList(order.progress?.activeLines)].some(value=>String(value||'').toLowerCase().includes(term))));
@@ -581,13 +588,13 @@
       const result=stages.filter(reportMatches[reportFilter]).sort((a,b)=>{
         const due=(a.due||'9999').localeCompare(b.due||'9999');
         const byNumber=(a.number||'').localeCompare(b.number||'','zh-Hant',{numeric:true});
-        if(floor&&queue==='issue')return (a.orderWork?.plan?.issueBy||'9999').localeCompare(b.orderWork?.plan?.issueBy||'9999')||byNumber;
+        if(queue==='issue')return (planOf(a)?.issueBy||'9999').localeCompare(planOf(b)?.issueBy||'9999')||byNumber;
         if(boardSort==='number')return byNumber;
         if(boardSort==='quantity')return (Number(b.planned)||0)-(Number(a.planned)||0)||due||byNumber;
         if(boardSort==='new')return (b.created||'').localeCompare(a.created||'')||due||byNumber;
         if(onQueue){
-          const rank=o=>o.erpStatus==='生產中'?0:o.orderWork?.plan?1:2;
-          const byPlan=(a.orderWork?.plan?.startAt||'').localeCompare(b.orderWork?.plan?.startAt||'');
+          const rank=o=>o.erpStatus==='生產中'?0:planOf(o)?1:2;
+          const byPlan=(planOf(a)?.startAt||'').localeCompare(planOf(b)?.startAt||'');
           return rank(a)-rank(b)||byPlan||due||byNumber;
         }
         return due||byNumber;
@@ -595,19 +602,21 @@
       count.textContent=floor?'顯示 '+result.length+' / '+source.length+' 筆':
         '顯示 '+Math.min(embeddedLimit,result.length)+'／'+result.length+' 筆'+(result.length!==matches.length?' · 搜尋與類型共 '+matches.length+' 筆':'');
       if(stageBar){
-        stageBar.hidden=embeddedQueue==='today';
+        stageBar.hidden=['today','arrange','issue'].includes(queue);
         stageBar.replaceChildren();
         for(const [value,label] of filters){
+          if(onQueue&&!['all','待排程','生產中'].includes(value))continue;
           const n=value==='all'?matches.length:matches.filter(order=>order.erpStatus===value).length;
           const tile=control('',()=>{pick.value=value;embeddedLimit=24;draw();stageBar.querySelector('[aria-pressed="true"]')?.focus();});
           tile.setAttribute('aria-pressed',String(filter===value));
-          tile.append(element('span',value==='all'?'未結案':label),element('strong',String(n)));
+          tile.append(element('span',value==='all'?'全部':label),element('strong',String(n)));
           stageBar.append(tile);
         }
       }
       if(scope)scope.textContent={
-        production:'生產中優先 · 已排程依開工時間排列',
-        arrange:'ERP 待排程且尚未安排的訂單',
+        production:'待排程與生產中 · 生產中優先，再依開工時間排列',
+        today:'今天有目標、預計開工或已記錄工時與進度的執行單',
+        arrange:'已領料且尚未設定開工時間的待排程單',
         issue:'依最晚發料時間排列 · 在 ERP 辦理正式領料',
         all:'所有非蝦皮未結案訂單',
       }[queue];
@@ -634,7 +643,7 @@
         for(const label of ['工單／料號','狀態','完成進度','交期','操作'])columns.append(element('span',label));
         list.append(columns);
       }
-      if(!result.length)list.append(element('p',!floor&&embeddedQueue==='today'&&!source.length?'今天尚未安排工作。可從「全部未結案」挑選 ERP 訂單安排。':
+      if(!result.length)list.append(element('p',queue==='today'&&!source.length?'今天尚無工作紀錄。請切換「生產序列」查看待排程及生產中的訂單。':
         !board.length?'目前沒有未結案訂單。ERP 有新訂單時會自動顯示。':
         !source.length?'目前這個分頁沒有待處理的訂單。':
           '沒有符合條件的訂單。請調整搜尋或篩選。','empty'));
@@ -647,23 +656,24 @@
         const progress=order.progress;
         const assembly=!order.kind||order.kind==='assembly',hasWork=assembly||!!progress||!!order.daily?.target;
         const stage=progress?.handedOff>0&&progress.handedOff===order.planned?'已交接':progress?.started?'已開工':progress?.quantity>0?'已有報工':'尚未開工';
-        const today=embeddedQueue==='today'&&order.daily;
+        const today=queue==='today'&&order.daily;
         const open=control(today?'開啟工作':assembly?'開啟組立單':'查看生產',()=>{if(!pending){activeBatch=null;embeddedHistory=false;load(order.id);}},hasWork);
         const report=reporting(order);
         card.classList.add('erp-floor-card');
+        card.dataset.orderId=order.id;
         const heading=element('div','','erp-floor-card-heading');
         const status=element('span',order.erpStatus,'erp-floor-badge');status.dataset.status=order.erpStatus;
         heading.append(element('strong',order.number||'原單未編號'),status);
         if(progress?.activeLines?.length)heading.append(badge(lineList(progress.activeLines),'active'));
         const cumulative='累計 '+(progress?.quantity??0)+'／'+(order.planned??'—')+' 件';
-        const quantity=element('p',today?dailyProgress(today):hasWork?cumulative:'訂購 '+(order.planned??'—')+' 件','erp-floor-card-quantity');
+        const quantity=element('p',hasWork?cumulative:'訂購 '+(order.planned??'—')+' 件','erp-floor-card-quantity');
         card.append(heading,element('p',(orderKinds[order.kind]||'組立單')+' · '+(order.sku||'料件待核對'),'erp-floor-card-meta'),quantity);
-        if(hasWork&&Number(today?.target??order.planned)>0){
-          const meter=element('progress');meter.max=today?.target??order.planned;
-          meter.value=today?.target?today.quantity:progress?.quantity??0;
-          meter.setAttribute('aria-label',today?.target?'今日目標進度':'訂單回報進度');card.append(meter);
+        if(hasWork&&Number(order.planned)>0){
+          const meter=element('progress');meter.max=order.planned;
+          meter.value=progress?.quantity??0;
+          meter.setAttribute('aria-label','訂單回報進度');card.append(meter);
         }
-        if(today)card.append(element('p',cumulative+' · 作業 '+time(today.activeMs),'erp-floor-card-meta'));
+        if(today)card.append(element('p',dailyProgress(today)+' · 作業 '+time(today.activeMs),'erp-floor-card-meta'));
         else if(order.daily?.target||order.daily?.quantity||order.daily?.activeMs>0)card.append(element('p',dailyText(order.daily),'erp-floor-card-meta'));
         if(order.linkedAssembly)card.append(element('p','組立單 '+order.linkedAssembly.number,'erp-floor-card-meta'));
         if(order.materialCheck?.state==='shortage')card.append(element('p','缺料 '+order.materialCheck.lines.map(item=>item.code+' 缺 '+item.missing).join('、'),'info-warn'));
@@ -710,6 +720,7 @@
   }
   function renderFloorRow(order,reporting,slot){
     const row=element('article','','ws-row');
+    row.dataset.orderId=order.id;
     const assembly=!order.kind||order.kind==='assembly';
     const progress=order.progress||(!assembly?order.orderWork?.progress:null);
     const plan=order.orderWork?.plan;

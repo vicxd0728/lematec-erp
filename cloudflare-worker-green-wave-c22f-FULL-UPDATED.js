@@ -1120,7 +1120,7 @@ async function erpManagerWorkspace(request,env,cors,url){
   if(origin&&origin!==site)return reply({error:'請從正式 ERP 開啟工作站。'},403);
   if(request.method==='OPTIONS')return new Response(null,{status:204,headers});
   const path=url.pathname.slice('/api/manager'.length);
-  const expected={'/session':'GET','/today':'GET','/order':'GET','/record':'POST','/tasks':'GET','/task-order':'GET','/task-reply':'POST'}[path];
+  const expected={'/session':'GET','/today':'GET','/cases':'GET','/order':'GET','/record':'POST','/tasks':'GET','/task-order':'GET','/task-reply':'POST'}[path];
   if(!expected)return reply({error:'找不到工作站功能。'},404);
   if(request.method!==expected)return reply({error:'此操作不支援該方法。'},405);
   if(!(await erpClientAuthorized(request)))return reply({error:'請先登入 ERP。'},401);
@@ -1458,7 +1458,7 @@ async function erpWorkstation(request,env,cors,url,orderGuarded=false) {
       const orders=await managerResolveOrderSkus(env,organization.id,originalRows).catch(()=>originalRows);
       const showReadiness=!operatorCode&&(erpPlanning||independent);
       const [{data,status},readiness]=await Promise.all([
-        store({kind:'list',erpPlanning,includeOrderWork:independent||erpPlanning,
+        store({kind:'list',erpPlanning,includeOrderWork:independent||erpPlanning,includeToday:independent||erpPlanning,
           ids:orders.filter(order=>independent||erpPlanning||order.kind==='assembly').map(order=>order.id)}),
         showReadiness?readOrderReadiness(env,context,orders).catch(()=>null):null,
       ]);
@@ -1468,7 +1468,9 @@ async function erpWorkstation(request,env,cors,url,orderGuarded=false) {
       try{issued=await workstationIssuedOrders(env,organization.id,planned);}
       catch{issued=null;}
       const readinessById=new Map((readiness||[]).map(order=>[order.id,order]));
+      const todayIds=Array.isArray(data.todayIds)?new Set(data.todayIds):null;
       return reply({source:'notion',readAt:new Date().toISOString(),reportPeriod:data.period,orders:orders.map(order=>({...order,
+        ...(todayIds?{todayWork:todayIds.has(order.id),linkedWork:!!data.links?.[order.id]}:{}),
         progress:erpPlanning||independent||order.kind==='assembly'?data.totals[order.id]||
           (!data.links?.[order.id]&&data.orderWork?.[order.id]?.progress?{quantity:data.orderWork[order.id].progress.quantity}:null):null,reporting:data.reporting?.[order.id]||null,
         ...(showReadiness?{materialCheck:readinessById.get(order.id)||null}:{}),

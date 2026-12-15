@@ -66,6 +66,8 @@ jobs:
           cp preview/manager/{index.html,style.css,app.js} _publish/manager/
           mkdir -p _publish/live
           cp live/{index.html,style.css,app.js} _publish/live/
+          mkdir -p _publish/mes
+          cp mes/{index.html,style.css,app.js} _publish/mes/
           cp erp-themes.css _publish/erp-themes.css
           python - <<'PY'
           import os
@@ -80,6 +82,8 @@ jobs:
           version = f"V.{os.environ['ERP_PAGES_RUN_NUMBER']}"
           live = Path('_publish/live/index.html')
           live.write_text(live.read_text(encoding='utf-8').replace('V.LOCAL',version), encoding='utf-8', newline='\n')
+          mes = Path('_publish/mes/index.html')
+          mes.write_text(mes.read_text(encoding='utf-8').replace('V.LOCAL',version), encoding='utf-8', newline='\n')
           source = source.replace('src="./erp-purchase-ledger.js"', f'src="./erp-purchase-ledger.js?build={version}"')
           source = source.replace('src="./erp-instructions.js"', f'src="./erp-instructions.js?build={version}"')
           source = source.replace('src="./erp-workstation.js"', f'src="./erp-workstation.js?build={version}"')
@@ -208,6 +212,7 @@ jobs:
           expected_floor = Path('_publish/workstation/index.html').read_text(encoding='utf-8')
           expected_manager = Path('_publish/manager/index.html').read_text(encoding='utf-8')
           expected_live = Path('_publish/live/index.html').read_text(encoding='utf-8')
+          expected_mes = Path('_publish/mes/index.html').read_text(encoding='utf-8')
           def get(path):
               with urlopen(Request(base + path, headers={'User-Agent': 'lematec-floor-release/1.0'}), timeout=15) as response:
                   return response.read().decode('utf-8')
@@ -223,6 +228,8 @@ jobs:
                   manager = get('/manager/?verify=' + str(time.time_ns()))
                   manager_script = get('/manager/app.js?build=' + build_version)
                   if (get('/live/?verify=' + str(time.time_ns())) == expected_live
+                      and get('/mes/?verify=' + str(time.time_ns())) == expected_mes
+                      and all(get('/mes/'+asset+'?build='+build_version)==Path('_publish/mes/'+asset).read_text(encoding='utf-8') for asset in ('app.js','style.css'))
                       and all(get('/live/'+asset+'?build='+build_version)==Path('_publish/live/'+asset).read_text(encoding='utf-8') for asset in ('app.js','style.css'))
                       and home == expected_floor and 'id="floor-login-link"' in home and 'id="floor-code"' not in home
                       and 'class="erp-home-link" href="/">返回 ERP</a>' in home

@@ -2066,7 +2066,20 @@ html[data-theme="warm"] #themePanel{
 .erp-floor-report>summary{padding:10px 0;cursor:pointer;font-size:.82rem;color:var(--text2)}
 .erp-floor-report[open]{padding-bottom:10px}
 .erp-floor-report-filters{margin-top:8px}
-.erp-floor-stages{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}
+.erp-floor-stages{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px}
+.erp-floor .erp-floor-stages:has(>button:nth-child(3):last-child){grid-template-columns:repeat(3,minmax(0,1fr))}
+.erp-floor .erp-floor-queues{display:flex;flex-wrap:wrap;gap:6px}
+.erp-floor .erp-floor-queues .btn{min-height:44px;flex:1 1 110px;font-variant-numeric:tabular-nums}
+.progress-navigation{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:0 0 14px}
+.progress-navigation .btn{min-height:44px}
+.progress-navigation .progress-launch{margin-left:auto;display:inline-flex;align-items:center;text-decoration:none;justify-content:center;background:#007564;color:white;border:1px solid #179585;padding:9px 16px;font-weight:750;border-radius:9px}
+.progress-navigation [role=tablist]{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.progress-navigation .progress-extra{flex:1 1 100%;border-top:1px solid var(--border);padding-top:7px}
+.progress-extra .btn:not([aria-selected=true]){border-color:transparent}
+.progress-planning{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 10px;background:var(--bg2);border:1px solid var(--border);border-radius:12px;margin-bottom:12px}
+.progress-planning .btn{min-height:44px}
+.progress-planning small{color:var(--text2);margin-left:auto}
+@media(max-width:640px){.progress-navigation .btn,.progress-planning .btn{flex:auto}.progress-planning small{width:100%;margin:0}.erp-floor .erp-floor-queues .btn{flex-basis:40%}}
 .erp-floor-stages[hidden]{display:none}
 .erp-floor-stages .btn{display:grid;justify-content:stretch;gap:4px;padding:9px 12px;text-align:left;white-space:normal;background:var(--bg2)}
 .erp-floor-stages .btn strong{font-size:1.2rem;font-variant-numeric:tabular-nums}
@@ -2093,7 +2106,7 @@ html[data-theme="warm"] #themePanel{
   .erp-floor{gap:10px}.erp-floor-heading{gap:8px;padding:12px}
   .erp-floor-heading .btn{min-height:42px!important;padding:7px 10px}
   .erp-floor-filters{grid-template-columns:repeat(2,minmax(0,1fr))}.erp-floor-filters input{grid-column:1/-1}
-  .erp-floor-stages{grid-template-columns:repeat(5,minmax(0,1fr));gap:5px}.erp-floor-stages .btn{padding:6px 3px!important;gap:2px;font-size:.72rem!important;text-align:center;white-space:nowrap}.erp-floor-stages .btn strong{font-size:1.02rem}
+  .erp-floor-stages{grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}.erp-floor-stages .btn{padding:6px 3px!important;gap:2px;font-size:.72rem!important;text-align:center;white-space:nowrap}.erp-floor-stages .btn strong{font-size:1.02rem}
   .erp-floor-list{grid-template-columns:1fr}.erp-floor-card>.btn{width:100%}
 }
 .production-plan-list-head,.production-plan-month-head{justify-content:space-between}
@@ -8163,6 +8176,9 @@ async function startApp(){
     switchTab('schedule');
   }
   if(refreshed&&warehouseTarget&&CURRENT_TAB===homepage)await openWarehouseOrderTarget(warehouseTarget);
+  if(!warehouseTarget&&!mesTarget&&CURRENT_TAB===homepage&&new URLSearchParams(location.search).has('progress')){
+    openProgressRoute(new URLSearchParams(location.search),refreshed);
+  }
   if(!isViewOnly())flushReliableMirrorQueues({quiet:true}).catch(e=>console.warn('可靠性補同步失敗:',e));
   else if(ROLE==='ai')flushNotesNotionMirrorQueue({quiet:true}).catch(e=>console.warn('記事補同步失敗:',e));
   loadNotes().then(()=>schedulePendingNoteNotification(true)).catch(e=>console.warn('notes notify failed:',e));
@@ -14465,22 +14481,51 @@ function renderProgressOrderCharts(summary){
   </div>`;
 }
 
+function openProgressRoute(query,refreshed){
+  const page=query.get('progress'),tabs=ROLES[ROLE]?.tabs||[];
+  if(page==='qc'&&tabs.includes('qc'))return switchTab('qc');
+  if(!tabs.includes('schedule'))return;
+  if(page==='orders'){progressCenterView='orders';return switchTab('schedule');}
+  const id=query.get('sourceOrder');
+  if(!refreshed||!id||!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id))
+    return showToast('無法核對原單，請回 MES 重新讀取','warn');
+  const matches=orders.filter(o=>canonicalPageId(o.id)===canonicalPageId(id));
+  if(matches.length!==1||isShopeeProductionOrder(matches[0]))return showToast('找不到唯一的生產原單，請回 MES 重新核對','warn');
+  const order=matches[0];
+  if(page==='plan'&&['vic','manager','production'].includes(ROLE)&&['待領料','待排程','生產中'].includes(order.status)&&openErpProductionOrder(order.id))return;
+  if(page==='supply'&&['vic','manager','warehouse','purchase'].includes(ROLE)){
+    progressCenterView='supply';supplyOrderContext=order.id;
+    switchTab('schedule');progressOpenSupplyForOrder(order.id);return;
+  }
+  showToast('角色或訂單狀態已變更，請回 MES 重新核對','warn');
+}
 function renderProgressCenter(){
-  const tabs=[['orders','📋 訂單進度']];
-  if(window.erpMes?.allowed())tabs.push(['mes','MES 製造總覽']);
-  if(ROLE!=='production')tabs.push(['supply','🔗 供應鏈追蹤'],['legacy','📅 生產排程']);
-  if(canViewProductionQueue())tabs.push(['productionQueue','待安排生產']);
+  const tabs=[['orders','訂單追蹤']];
+  if(window.erpMes?.allowed())tabs.push(['mes','製造摘要']);
+  const hasWorkspace=['vic','manager','warehouse','purchase','production','qc'].includes(ROLE);
+  const primaryCount=tabs.length;
+  if(ROLE!=='production')tabs.push(['legacy','📅 生產排程']);
   if(window.erpWorkstation?.allowed())tabs.push(['workstation','現場生產']);
   if(canManageInstructions()){
     tabs.push(['wi','工作指導書']);
     if(window.erpInstructions?.refreshBadge)queueMicrotask(()=>window.erpInstructions.refreshBadge());
   }
   else if(progressCenterView==='wi')progressCenterView='orders';
+  if(ROLE!=='production')tabs.push(['supply','🔗 供應鏈追蹤']);
   const managerPath=canViewProductionQueue()?'/manager/?embed=1':
     MANAGER_TASK_ROLES.includes(ROLE)?'/manager/?view=tasks&embed=1':'';
   const managerLabel=canViewProductionQueue()?'廠長工作站':'異常待辦';
-  if(managerPath)tabs.push(['managerWork',managerLabel]);
-  const nav=`<div style="display:flex;gap:6px;flex-wrap:wrap;margin:0 0 16px"><div style="display:flex;gap:6px;flex-wrap:wrap" role="tablist" aria-label="進度中心檢視">${tabs.map(([key,label])=>`<button type="button" class="btn ${progressCenterView===key?'btn-blue':'btn-ghost'} btn-sm" role="tab" data-progress-view="${key}" aria-selected="${progressCenterView===key}" onclick="setProgressCenterView('${key}')">${label}</button>`).join('')}</div></div>`;
+  if(managerPath)tabs.splice(1,0,['managerWork',managerLabel]);
+  const planning=progressCenterView==='productionQueue'||progressCenterView==='legacy';
+  const navButton=([key,label],current)=>`<button type="button" class="btn ${current?'btn-blue':'btn-ghost'} btn-sm" role="tab" data-progress-view="${key}" aria-selected="${current}" onclick="setProgressCenterView('${key}')">${label}</button>`;
+  const split=primaryCount+Number(!!managerPath);
+  const nav=`<div class="progress-navigation"><div role="tablist" aria-label="進度中心檢視">${tabs.slice(0,split).map(t=>navButton(t,t[0]===progressCenterView)).join('')}</div>
+    ${hasWorkspace?'<a class="progress-launch" href="/mes/">'+(ROLE==='qc'?'開啟 MES 待辦':'開啟 MES ↗')+'</a>':''}
+    <div class="progress-extra" role="tablist" aria-label="生產作業">${tabs.slice(split).map(t=>navButton(t,t[0]==='legacy'?planning:t[0]===progressCenterView)).join('')}</div></div>`+
+    (planning&&canViewProductionQueue()?`<div class="progress-planning"><div role="tablist" aria-label="生產排程檢視">
+      ${navButton(['legacy','排程表'],progressCenterView==='legacy')}
+      ${navButton(['productionQueue','待安排生產'],progressCenterView==='productionQueue')}
+    </div><small>${progressCenterView==='legacy'?'查看行事曆與現場開工計畫':'核對領料和剩餘派工件數'}</small></div>`:'');
   const intro=`<div class="info-warn" style="margin-bottom:14px;background:rgba(45,212,191,.07);border-color:rgba(45,212,191,.22);color:var(--text)"><b>進度中心</b>：訂單狀態來自現有訂單；外包流轉與庫存出入是不同紀錄，不能用「加工完成」取代品檢或入庫。</div>`;
   if(progressCenterView==='mes'&&window.erpMes?.allowed()){
     queueMicrotask(()=>window.erpMes.mount(document.getElementById('mes-overview')));
@@ -14506,7 +14551,7 @@ function renderProgressCenter(){
     </div>`;
     return nav+shortcuts+`<iframe id="erp-manager-workspace" title="${managerLabel}" src="${escapeHtml(managerPath)}" style="display:block;width:100%;height:78vh;min-height:540px;border:0;border-radius:12px"></iframe>`;
   }
-  if(progressCenterView==='productionQueue'&&canViewProductionQueue())return intro+nav+renderProductionQueue();
+  if(progressCenterView==='productionQueue'&&canViewProductionQueue())return nav+renderProductionQueue();
   if(progressCenterView==='workstation'&&window.erpWorkstation?.allowed()){
     requestAnimationFrame(()=>{if(CURRENT_TAB==='schedule'&&progressCenterView==='workstation')window.erpWorkstation.initial();});
     return nav+'<section id="erp-workstation" class="erp-floor" aria-label="現場生產回報"></section>';

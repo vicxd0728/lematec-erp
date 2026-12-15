@@ -5,8 +5,8 @@ const root=path.resolve(__dirname,'..');
 (async()=>{
   const browser=await chromium.launch({channel:'chrome',headless:true});
   try{
-    for(const width of [1366,390]){
-      const ctx=await browser.newContext({viewport:{width,height:860},serviceWorkers:'block',hasTouch:width<500,timeZone:'America/Los_Angeles'});
+    for(const [width,height] of [[1366,860],[390,844],[820,1180],[1180,820]]){
+      const ctx=await browser.newContext({viewport:{width,height},serviceWorkers:'block',hasTouch:width!==1366,timeZone:'America/Los_Angeles'});
       const failures=[],writes=[],opened=[];
       const id=i=>'10000000-1234-4777-8888-00000000000'+i;
       const rows=['assembly','domestic','overseas','domestic','assembly'].map((kind,i)=>({
@@ -51,6 +51,7 @@ const root=path.resolve(__dirname,'..');
         }
       }
       await page.goto('http://127.0.0.1:8426/',{waitUntil:'domcontentloaded'});
+      await page.locator('#bootSplash').waitFor({state:'hidden',timeout:20000});
       await page.evaluate(({rows,width})=>{
         TOKEN='fixture';ROLE=width===390?'manager':'vic';
         document.querySelector('#loginScreen').style.display='none';
@@ -71,7 +72,9 @@ const root=path.resolve(__dirname,'..');
           status:'已領料',production_quantity:100,items:[{required_quantity:10,picked_quantity:10}]}))});
         progressCenterView='orders';showTab('schedule');
       },{rows,width});
+      assert.equal(await tab('待安排生產').count(),0);
       await tab('📅 生產排程').click();
+      await tab('排程表').waitFor();
       await page.locator('.production-plan-card').filter({hasText:'00:30'}).waitFor();
       await btn('月曆').click();
       await page.evaluate(()=>{scheduleFilters.month='2026-12';updateScheduleFilter('day','2026-12-01')});

@@ -1035,7 +1035,7 @@ function atomicWorkstation(sql,payload,now) {
     const reporting={},daily={},links={},managerBatches={};
     if(payload.managerBatches&&!['manager','vic'].includes(actorRole))reject(403,'只有廠長及 Vic 可以查看工作站批次摘要。');
     const totals=Object.fromEntries(rows.map(row=>[row.order_id,JSON.parse(row.body)]));
-    const scheduled=payload.erpPlanning?new Set([...sql.exec('SELECT order_id FROM floor_daily_plans WHERE day=?',period.day)].map(row=>row.order_id)):null;
+    const scheduled=payload.erpPlanning||payload.includeToday?new Set([...sql.exec('SELECT order_id FROM floor_daily_plans WHERE day=?',period.day)].map(row=>row.order_id)):null;
     const linked=(payload.erpPlanning||payload.includeOrderWork)?new Map([...sql.exec('SELECT customer_id,body FROM floor_order_links')].map(row=>[row.customer_id,JSON.parse(row.body)])):null;
     for(const id of ids){
       const link=linked?.get(id);
@@ -1050,7 +1050,7 @@ function atomicWorkstation(sql,payload,now) {
         });
       }
       if(payload.erpPlanning||payload.includeOrderWork){
-        if(payload.erpPlanning)daily[id]=dailyProduction(sql,executionId,period,now,batches);
+        if(payload.erpPlanning||(payload.includeToday&&!link&&(scheduled.has(id)||batches.length)))daily[id]=dailyProduction(sql,executionId,period,now,batches);
         if(link){
           links[id]=link;
           const linked=[...sql.exec('SELECT body FROM floor_totals WHERE order_id=?',executionId)][0];
@@ -1072,7 +1072,14 @@ function atomicWorkstation(sql,payload,now) {
         }
       }
     }
-    return {totals,reporting,period,...(payload.managerBatches?{managerBatches}:{}),...(payload.includeOrderWork?{orderWork,links}:{}),...(payload.erpPlanning?{daily,links}:{})};
+    // Use one Taipei day and the execution order only. Do not expose planning details to the floor list.
+    const todayIds=payload.includeToday?ids.filter(id=>{
+      if(links[id])return false;
+      const d=daily[id],work=orderWork[id];
+      const today=value=>value&&Number.isFinite(Date.parse(value))&&new Date(Date.parse(value)+8*3600000).toISOString().slice(0,10)===period.day;
+      return d?.target||d?.quantity||d?.activeMs>0||d?.pausedMs>0||today(work?.plan?.startAt)||today(work?.progress?.updatedAt);
+    }):undefined;
+    return {totals,reporting,period,...(todayIds?{todayIds}:{}),...(payload.managerBatches?{managerBatches}:{}),...(payload.includeOrderWork?{orderWork,links}:{}),...(payload.erpPlanning?{daily,links}:{})};
   }
   const orderId=source.id;
   const rows=[...sql.exec('SELECT * FROM floor_batches WHERE order_id=? ORDER BY created_at,id',orderId)];

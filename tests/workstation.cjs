@@ -1111,6 +1111,12 @@ test('shared ERP work and standalone order progress retain one reporting owner',
     command:{type:'link-assembly',requestId:randomUUID(),workUnitId:randomUUID(),assemblyId:child.id}});
   const linked=await send({kind:'read',includeOrderWork:true,source:{...third,customerProduction:false}});
   assert.equal(linked.linkedAssembly.id,child.id);
+  const ids=[order.id,another.id,third.id,child.id];
+  for(const erpPlanning of [true,false]){
+    const list=await send({kind:'list',ids,erpPlanning,includeOrderWork:true,includeToday:true,actorRole:'production'});
+    assert.deepEqual(list.todayIds,[order.id,another.id]);
+    if(!erpPlanning)assert.equal(list.daily,undefined);
+  }
   await send({kind:'order-work-event',includeOrderWork:true,source:{...third,customerProduction:false},command:entry(),actorRole:'production'},409);
 });
 
@@ -1147,6 +1153,22 @@ test('standalone recent production separates Taiwan dates and does not count shi
   assert.deepEqual(history[1].checkpoints,{am:1,pm:0});
   assert.equal(history[2].hasRecords,false);
   assert.equal(result.batches[0].quantity,5);
+});
+
+test('ERP and floor list planned starts only on the Taiwan date and never count an empty plan twice',async t=>{
+  let clock=Date.parse('2026-12-07T10:00:00+08:00');
+  t.mock.method(Date,'now',()=>clock);
+  const {source,send}=await fixture();
+  const ids=[source.id,source.id],command={type:'plan-order',requestId:randomUUID(),expectedVersion:0,
+    startAt:'2026-12-08T01:30:00+08:00',issueBy:'2026-12-08T01:00:00+08:00'};
+  await send({kind:'order-work-event',actorRole:'production',source:{...source,kind:'domestic',erpStatus:'待排程',writable:true},command});
+  for(const [hour,expected] of [[0,[]],[15,[source.id]],[39,[]]]){
+    clock=Date.parse('2026-12-07T10:00:00+08:00')+hour*3600000;
+    for(const erpPlanning of [true,false]){
+      const response=await send({kind:'list',ids,erpPlanning,includeOrderWork:true,includeToday:true,actorRole:'production'});
+      assert.deepEqual(response.todayIds,expected);
+    }
+  }
 });
 
 test('standalone daily customer progress uses changes in cumulative amounts and retains corrections',async t=>{

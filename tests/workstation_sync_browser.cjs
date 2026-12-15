@@ -102,6 +102,19 @@ fs.mkdirSync(process.env.QA_SHOTS,{recursive:true});
  await p.goto('https://erp.invalid/workstation/');
  await p.locator('.ws-row').first().waitFor();
  assert.equal(await p.locator('.ws-row').count(),2);
+ await erp.evaluate(()=>{ROLE='production';CURRENT_TAB='schedule';progressCenterView='workstation';renderTab('schedule')});
+ await erp.locator('.erp-floor-card').first().waitFor();
+ const ids=page=>page.locator('[data-order-id].ws-row,[data-order-id].erp-floor-card').evaluateAll(rows=>rows.map(r=>r.dataset.orderId));
+ const selectedQueue=page=>page.locator('[data-queue][aria-pressed=true]').getAttribute('data-queue');
+ assert.equal(await selectedQueue(erp),'production');
+ assert.equal(await selectedQueue(p),'production');
+ for(const key of ['production','today','issue','arrange','all','production']){
+   for(const page of [erp,p])await page.locator('[data-queue="'+key+'"]').click();
+   assert.deepEqual(await ids(erp),await ids(p),key);
+   if(key==='production')assert.equal((await ids(erp)).length,2);
+ }
+ await erp.evaluate(()=>{ROLE='vic';CURRENT_TAB='orders';document.getElementById('mainContent').replaceChildren()});
+ console.log(width,'PASS all five queue IDs');
  const siblingRow=p.locator('.ws-row').filter({hasText:'QA-OTHER'});
  assert.match(await siblingRow.innerText(),/抽檢異常 2 筆待處置/);
  assert.match(await siblingRow.innerText(),/(上午|下午)已回報 1／3 批 · 未報 2 批/);

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#102b37">
+<title>製造協調 · LEMATEC MES</title>
+<link rel="stylesheet" href="./style.css?build=V.LOCAL">
+<script defer src="./app.js?build=V.LOCAL"></script>
+</head>
+<body>
+<header><div class="bar">
+ <div class="logo"><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><path fill="#61e7c9" d="M1 1h7v23h23v7H1zM12 1h7v12h12v7H12zM23 1h8v8h-8z"/></svg>
+ <div>LEMATEC <em>MES</em><small>製造協調 V.1　·　ERP V.LOCAL</small></div></div>
+ <span id="role"></span><div class="tools"><span id="stamp" role="status"></span><button id="refresh">重新讀取</button><a href="/?progress=orders">返回 ERP</a></div>
+</div></header>
+<main>
+<p id="notice" role="alert" hidden></p>
+<div id="workspace" hidden>
+<nav aria-label="製造工作區" id="tabs"></nav>
+<div class="title"><div><small id="day"></small><h1 id="heading"></h1></div><div id="shortcuts"></div></div>
+<div id="stats"></div>
+<div id="lines"></div>
+<section class="layout">
+ <div id="panel" class="card"><div class="controls">
+ <input type="search" id="query" placeholder="搜尋單號、料號或異常" aria-label="搜尋單號、料號或異常">
+ <button id="clear">清除篩選</button></div>
+ <div id="count" aria-live="polite"></div><div id="rows"></div></div>
+ <aside class="card" tabindex="-1" id="detail" aria-label="明細"></aside>
+</section>
+</div>
+</main>
+</body></html>

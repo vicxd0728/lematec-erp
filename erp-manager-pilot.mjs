@@ -334,6 +334,9 @@ export function createManagerPilot(storage,{formal=false}={}) {
       }
       const today=localDay(),tomorrow=shiftDay(today,1);
       const sortCases=rows=>rows.sort((a,b)=>a.due.localeCompare(b.due)||a.createdAt.localeCompare(b.createdAt)||a.id.localeCompare(b.id));
+      // MES already reads the execution snapshot. Do not reload every order and BOM for its open cases.
+      if(path==='/cases')return Response.json({day:today,synthetic:false,source:'erp',updatedAt:new Date().toISOString(),
+        cases:sortCases(casesFor(today).filter(item=>item.status!=='已結案'))});
       if(path==='/today'){
         const day=date||today;
         if(![today,tomorrow].includes(day))problem(404,'請選擇今天或明天。');

@@ -60,6 +60,29 @@ function setup(orders = []) {
   return ctx;
 }
 
+test('MES returns to the exact order with the current role, never to a same-number sibling',()=>{
+  const id='a0000000-0000-4000-8000-000000000001';
+  const row={id,no:'QA-018',orderType:'國內',status:'待排程'};
+  const ctx=setup([{...row,id:id.slice(0,-1)+'2'},row]);
+  const opened=[];
+  ctx.switchTab=tab=>opened.push(tab);
+  ctx.openErpProductionOrder=orderId=>{opened.push('plan:'+orderId);return true;};
+  ctx.progressOpenSupplyForOrder=orderId=>opened.push('supply:'+orderId);
+  ctx.showToast=()=>{};
+  const open=(page,fresh=true)=>ctx.openProgressRoute(new URLSearchParams({progress:page,sourceOrder:id}),fresh);
+  vm.runInContext("progressCenterView='supply'",ctx);
+  assert.match(ctx.renderProgressCenter(),/href="\/mes\/"/);
+  open('plan');open('supply',false);assert.deepEqual(opened,[]);
+  open('supply');assert.deepEqual(opened,['schedule','supply:'+id]);
+  ctx.ROLE='manager';open('plan');assert.equal(opened.pop(),'plan:'+id);
+  row.status='已取消';open('plan');
+  row.status='待排程';row.orderType='蝦皮';open('plan');open('supply');
+  row.orderType='國內';ctx.orders.push({...row});open('plan');open('supply');
+  ctx.ROLE='qc';open('qc');assert.equal(opened.pop(),'qc');
+  ctx.ROLE='viewer';assert.doesNotMatch(ctx.renderProgressCenter(),/href="\/mes\/"/);
+  assert.deepEqual(opened,['schedule','supply:'+id]);
+});
+
 test('work instructions are a dedicated progress tab only for Vic and the manager', () => {
   const ctx=setup();
   ctx.queueMicrotask=()=>{};
@@ -694,9 +717,11 @@ test('production queue separates exact evidence, legacy matches and unclassified
 });
 test('production queue tab is visible only to the existing manager and Vic roles',()=>{
   const ctx=setup();
+  vm.runInContext("progressCenterView='legacy'",ctx);
   assert.doesNotMatch(ctx.renderProgressCenter(),/待安排生產/);
   ctx.ROLE='manager';
   assert.match(ctx.renderProgressCenter(),/待安排生產/);
+  assert.match(ctx.renderProgressCenter(),/生產排程檢視/);
   ctx.TOKEN='';
   assert.doesNotMatch(ctx.renderProgressCenter(),/待安排生產/);
 });

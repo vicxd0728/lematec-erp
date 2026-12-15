@@ -20,6 +20,31 @@ const get = id => document.getElementById(id);
 const route = new URL(location.href);
 const hosted=document.documentElement.dataset.managerRuntime==='erp';
 const taskMode=route.searchParams.get('view')==='tasks';
+let followedMesRoute=false;
+function followMesRoute(){
+  if(!hosted||followedMesRoute||pending)return;
+  const id=route.searchParams.get('case'),assign=route.searchParams.get('assign');
+  if(!id&&!assign)return;
+  followedMesRoute=true;
+  const exact=id?current.cases.filter(c=>c.id===id):[];
+  if(id&&exact.length===1){
+    const card=get('case-'+id);
+    if(card){
+      const group=card.closest('details');
+      if(group)group.open=true;
+      jumpTo(card);return;
+    }
+  }else if(!id&&!taskMode&&editingAllowed()&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(assign)){
+    const rows=current.orders.filter(o=>orderKey(o.id)===orderKey(assign));
+    if(rows.length===1&&['待領料','待排程','生產中'].includes(rows[0].erpStatus)){
+      const open=openCases().filter(c=>orderKey(c.orderId)===orderKey(assign));
+      if(!open.length){editCase(rows[0]);return;}
+      say('此單已有未結異常，請先核對既有交辦。');
+      jumpTo(open.length===1?get('case-'+open[0].id):get('cases-title'));return;
+    }
+  }
+  say('此紀錄已變更或不在目前權限範圍，請返回 MES 重新讀取。',true);
+}
 const taskRoles={warehouse:'倉管',production:'生管',qc:'品管',purchase:'採購',vic:'Vic'};
 const requestedRole=route.searchParams.get('role');
 const worker='https://green-wave-c22f.vic-e93.workers.dev';
@@ -495,6 +520,7 @@ async function load(day=current?.day,ordersOnly=false){
     if(taskMode)renderTasks();
     else render();
     say(pending?'有一筆送出尚待確認，請續接原紀錄。':(role==='vic'?'Vic · ':'')+'資料更新 '+timestamp(current.updatedAt));
+    followMesRoute();
   }catch(error){
     say((current?'清單未更新，保留上次資料。':'清單未能讀取。')+(error.status?error.message:'請重新讀取。'),true);
   }finally{isLoading=false;get('refresh').disabled=false;}
