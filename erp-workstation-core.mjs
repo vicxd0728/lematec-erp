@@ -1271,10 +1271,51 @@ function atomicWorkstation(sql,payload,now) {
   return {...receipt,batches,totals,...readExtras()};
 }
 
+// Query only. No clock sweep, record repair, schema initialisation or status change.
+export function mesSnapshot(sql,orders,now){
+  const byId=new Map(orders.map(o=>[o.id,o]));
+  const links=new Map([...sql.exec('SELECT customer_id,assembly_id FROM floor_order_links')].map(x=>[x.customer_id,x.assembly_id]));
+  const execution=new Map();
+  return orders.map(o=>{
+    const id=o.id,workId=links.get(id)||id,work=byId.get(workId);
+    const review={id,review:true,done:null,sent:null,rework:null,batches:[]};
+    if(!work||!o.productId||!Number.isSafeInteger(o.planned)||o.planned<1||
+      work.productId!==o.productId||work.planned!==o.planned||
+      (workId!==id&&(work.kind!=='assembly'||o.kind==='assembly')))return review;
+    try{
+      if(!execution.has(workId)){
+        const jobs=[...sql.exec('SELECT id,job FROM floor_batches WHERE order_id=?',workId)];
+        // The first native batch carries any previous manual quantity in openingQuantity.
+        const manual=!jobs.length&&!links.has(id)?orderWorkRow(sql,workId)?.progress:null;
+        const batches=jobs.map(row=>{
+          const job=JSON.parse(row.job);
+          if(job.orderId!==workId||job.productId!==o.productId||job.orderQuantity!==o.planned)throw Error('source mismatch');
+          const b=project(readEvents(sql,row.id),job);
+          if(!Number.isSafeInteger(b.quantity)||b.quantity<0||b.quantity>job.quantity)throw Error('invalid quantity');
+          const hold=b.timing.state==='invalid'||b.status==='review'||(b.status==='running'&&now-b.runningSince>=sessionLimitMs);
+          return {number:job.batch,line:b.productionLine||null,state:hold?'review':b.status,done:b.quantity,
+            planned:job.quantity,rework:b.rework?.remaining||0};
+        });
+        const sum=rows=>rows.reduce((n,b)=>n+b.done,0);
+        const done=batches.length?sum(batches):manual?.quantity??null;
+        if(done!==null&&(!Number.isSafeInteger(done)||done<0||done>o.planned))return review;
+        execution.set(workId,{workId,done,batches,
+          sent:batches.length?sum(batches.filter(b=>b.state==='handedOff')):null,
+          rework:batches.reduce((n,b)=>n+b.rework,0),review:batches.some(b=>b.state==='review')});
+      }
+      return {id,...execution.get(workId)};
+    }catch{return review;}
+  });
+}
+
 export async function workstationStorage(request,storage) {
   let committed=false;
   try {
     const payload=await request.json();
+    if(payload.kind==='mes'){
+      if(!orderProgressRoles.includes(payload.actorRole))reject(403,'此角色不可查看製造摘要。');
+      return Response.json({rows:mesSnapshot(storage.sql,payload.orders,Date.now())});
+    }
     const activation=payload.actorRole==='floor-invite'&&payload.kind==='access-activate';
     const qcAccess=['qc','qc-cron'].includes(payload.actorRole)&&String(payload.kind).startsWith('qc-');
     const summary=['order-summary','order-overdue','live'].includes(payload.kind);

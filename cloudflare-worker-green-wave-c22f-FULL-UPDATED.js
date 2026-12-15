@@ -1225,6 +1225,39 @@ async function erpManagerPilot(request,env,cors,url) {
   }
 }
 
+// Same snapshot for the ERP progress center and the existing CRM order feed.
+// Never serialize floor notes, staffing, stock counts or purchase details to CRM.
+async function mesOrderRows(env,orders,actorRole,commercial=false){
+  const scope=orders.filter(o=>o&&workstationOpenStatuses.includes(o.erpStatus)&&o.kind!=='other');
+  if(!scope.length)return [];
+  const context=await getSupabaseInventoryContext(env),org=context.organization.id;
+  const binding=env.PRODUCTION_SCHEDULE_GUARD;
+  const stub=binding.get(binding.idFromName('erp-workstation:v1:'+org));
+  const detail=!commercial&&workstationRoles.includes(actorRole);
+  const at=new Date().toISOString();
+  const [snapshot,materials,resolved]=await Promise.all([
+    stub.fetch('https://erp-internal/workstation',{method:'POST',body:JSON.stringify({
+      kind:'mes',actorRole,orders:scope.map(({id,kind,planned,productId})=>({id,kind,planned,productId}))
+    })}).then(async r=>{if(!r.ok)throw Error('snapshot');return (await r.json()).rows;}),
+    readOrderReadiness(env,context,scope).catch(()=>[]),
+    commercial?scope:managerResolveOrderSkus(env,org,scope).catch(()=>scope)
+  ]);
+  const byId=new Map(resolved.map(o=>[o.id,o])),progress=new Map(snapshot.map(r=>[r.id,r]));
+  const ready=new Map(materials.map(r=>[r.id,r]));
+  return scope.filter(o=>!commercial||o.kind!=='assembly').map(o=>{
+    const p=progress.get(o.id),work=byId.get(p?.workId)||o;
+    const check=ready.get(work.id);
+    const material=check?.state||(['待領料','待排程'].includes(work.erpStatus)?'unknown':null);
+    const review=!p||p.review;
+    const row={id:o.id,at,planned:o.planned,status:o.erpStatus,material,review,
+      done:review?null:p.done,sent:review?null:p.sent,rework:review?null:p.rework};
+    if(commercial)return row;
+    return {...row,number:o.number,kind:o.kind,sku:byId.get(o.id)?.sku||'',due:o.due,
+      workId:p?.workId||null,workNo:work.number,workStatus:work.erpStatus,
+      batches:detail?p?.batches||[]:[],lines:detail?check?.lines||[]:[],reason:detail?check?.reason||'':''};
+  });
+}
+
 async function erpWorkstation(request,env,cors,url,orderGuarded=false) {
   const reply=(body,status=200)=>Response.json(body,{status,headers:{...cors,'Cache-Control':'no-store'}});
   const auth=request.headers.get('Authorization')||'';
@@ -1235,6 +1268,15 @@ async function erpWorkstation(request,env,cors,url,orderGuarded=false) {
   if(!activate&&!operatorCode&&!(await erpClientAuthorized(request)))return unauthorizedErpClient(cors);
   const actorRole=activate?'floor-invite':operatorCode?'floor':cleanText(request.headers.get('X-ERP-Role')).toLowerCase();
   const qcPath=url.pathname.slice('/api/workstation/'.length);
+  if(qcPath==='mes'){
+    if(request.method!=='GET')return reply({error:'製造總覽僅供查詢。'},405);
+    if(operatorCode||!orderProgressRoles.includes(actorRole))return reply({error:'此角色不可查看製造總覽。'},403);
+    try{
+      const orders=await workstationOrderPages(erpBearerToken(request));
+      const rows=await mesOrderRows(env,orders,actorRole);
+      return reply({orders:rows,readAt:new Date().toISOString()});
+    }catch{return reply({error:'無法核對製造資料，請重新讀取。'},503);}
+  }
   if(qcPath==='office'){
     if(request.method!=='GET')return reply({error:'辦公室看板僅供查看。'},405);
     if(operatorCode||!outingReaders.includes(actorRole)||actorRole==='production')return reply({error:'目前角色無辦公室看板權限。'},403);
@@ -1810,8 +1852,20 @@ async function erpB2bOrderCreate(request, env, cors) {
       productPageId = material.id;
     }
     const existingPages = await notionQueryAll(token, BOARD_DB.orders);
-    const existing = existingPages.find((page) => cleanText(page?.properties?.['訂單號']?.title?.[0]?.plain_text) === orderNo);
-    if (existing) {
+    const sameNumber = existingPages.filter(page => cleanText(page?.properties?.['訂單號']?.title?.map(x=>x.plain_text??x.text?.content).join('')) === orderNo);
+    if (sameNumber.length) {
+      const matches = sameNumber.filter(page=>{
+        const p=page.properties, product=p['成品'], pi=cleanText(order.piNo || order.pi_no);
+        return !page.archived&&!page.in_trash&&product?.relation?.length===1&&!product.has_more&&
+          canonicalNotionId(product.relation[0].id)===canonicalNotionId(productPageId)&&
+          cleanText(p['客戶名稱']?.select?.name)===customerName&&p['訂購數量']?.number===quantity&&
+          p['交期']?.date?.start===deadline&&
+          cleanText(p['訂單類型']?.select?.name)===(cleanText(order.orderType || order.order_type)||'國外')&&
+          !['取消','已取消','作廢'].includes(propSelect(p,'狀態'))&&
+          (!pi||cleanText(p['PI單號']?.rich_text?.[0]?.plain_text)===pi);
+      });
+      if (matches.length!==1) return Response.json({error:'同號訂單無法唯一對應，請核對 ERP 原單的客戶、品項、件數與交期。未新增訂單。'}, {status:409,headers:jh(cors)});
+      const existing=matches[0];
       return respOK(cors, { ok: true, idempotent: true, formalOrderCreated: true, orderId: existing.id, orderNo });
     }
 
@@ -1832,7 +1886,8 @@ async function erpB2bOrderCreate(request, env, cors) {
     const piNo = cleanText(order.piNo || order.pi_no);
     if (piNo) properties['PI單號'] = { rich_text: [{ text: { content: piNo } }] };
 
-    const response = await fetchWithRetry(() => fetch('https://api.notion.com/v1/pages', {
+    // A lost create receipt must be reconciled against the source before any retry.
+    const response = await fetch('https://api.notion.com/v1/pages', {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${token}`,
@@ -1840,7 +1895,7 @@ async function erpB2bOrderCreate(request, env, cors) {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({ parent: { database_id: BOARD_DB.orders }, properties }),
-    }));
+    });
     const payload = await responseJson(response);
     if (!response.ok || payload.object === 'error') {
       return new Response(JSON.stringify({ error: payload.message || 'B2B order creation failed', detail: payload }), { status: response.status, headers: jh(cors) });
@@ -1881,7 +1936,22 @@ async function erpB2bOrderList(request, env, cors) {
       };
     }).filter((row) => (!orderNoFilter || row.orderNo === orderNoFilter) && (!customerFilter || row.customerName.toLowerCase().includes(customerFilter)));
     rows.sort((a, b) => String(b.updatedAt || b.createdAt).localeCompare(String(a.updatedAt || a.createdAt)));
-    return respOK(cors, { ok: true, source: 'notion', fetchedAt: taipeiISOString(), count: Math.min(rows.length, limit), orders: rows.slice(0, limit) });
+    const pageRows=rows.slice(0,limit);
+    // Do not delay the existing customer feed indefinitely if the optional projection is offline.
+    let timer;
+    try{
+      const progress=await Promise.race([
+        mesOrderRows(env,pages.map(workstationCandidate),'sales',true),
+        new Promise(resolve=>{timer=setTimeout(()=>resolve([]),2800);})
+      ]);
+      const summaries=new Map(progress.map(row=>[row.id,row]));
+      for(const row of pageRows){
+        const m=summaries.get(String(row.id).toLowerCase());
+        if(m&&m.planned===row.quantity&&m.status===row.status)row.mes=m;
+      }
+    }catch{/* ERP order data stays available without MES. */}
+    finally{clearTimeout(timer);}
+    return respOK(cors, { ok: true, source: 'notion', fetchedAt: taipeiISOString(), count: pageRows.length, orders: pageRows });
   } catch (error) {
     return resp500(cors, error.message);
   }

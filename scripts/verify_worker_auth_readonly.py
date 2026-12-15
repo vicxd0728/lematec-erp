@@ -120,6 +120,32 @@ def main():
         with urlopen(Request(workstation + "orders?planning=1", headers=floor_headers), timeout=30) as response:
             planning = json.load(response)
         planning_orders = planning.get("orders")
+        # Compare currently open orders via the real CRM read contract. No business writes.
+        with urlopen(Request(workstation + "mes", headers=floor_headers), timeout=45) as response:
+            mes_rows = json.load(response)["orders"]
+        mes = {row["id"]: row for row in mes_rows}
+        if len(mes) != len(mes_rows):
+            raise RuntimeError("MES identity duplicate")
+        with urlopen(Request("https://green-wave-c22f.vic-e93.workers.dev/api/orders/list?limit=500",
+                            headers={"Authorization": f"Bearer {token}", "User-Agent": user_agent}), timeout=45) as response:
+            feed = json.load(response)["orders"]
+        matched = 0
+        for item in feed:
+            row = mes.get(item["id"].lower())
+            if not row or row["kind"] == "assembly":
+                continue
+            summary = item.get("mes") or {}
+            if not summary or any(k in summary for k in ("batches", "lines", "workId", "note", "crew")):
+                raise RuntimeError("Missing or unsafe MES summary")
+            if any(summary.get(k) != row[k] for k in ("id", "planned", "status", "done", "sent", "rework", "review", "material")):
+                raise RuntimeError("MES and ERP customer feed need recheck")
+            matched += 1
+        if mes and not matched and any(row["kind"] != "assembly" for row in mes_rows):
+            raise RuntimeError("No common customer orders for MES verification")
+        print(f"MES authenticated read: {len(mes)} open rows, {matched} matching CRM feed rows, "
+              f"{sum(r['done'] is not None for r in mes_rows)} with quantities, "
+              f"{sum(r['review'] for r in mes_rows)} for review, "
+              f"{sum(r['material']=='unknown' for r in mes_rows)} with material data unavailable", flush=True)
         if planning.get("source") != "notion" or not isinstance(planning_orders, list) or any(
             row.get("issueState") not in (None, "issued", "pending", "unknown") or "issueState" not in row
             for row in planning_orders

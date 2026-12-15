@@ -2284,6 +2284,7 @@ html[data-theme="warm"] #themePanel{
 <script src="./erp-purchase-ledger.js"></script>
 <script src="./erp-instructions.js"></script>
 <script src="./erp-workstation.js"></script>
+<script src="./erp-mes.js"></script>
 <style>
 .pl-chart-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.pl-chart{min-width:0}.pl-chart ol{list-style:none;padding:0;margin:0}.pl-chart li{margin:14px 0}.pl-chart li>div:first-child{display:flex;justify-content:space-between;gap:12px;overflow-wrap:anywhere}.pl-chart li b{flex-shrink:0}.pl-bar-track{height:10px;background:var(--bg3);border-radius:6px;overflow:hidden;margin-top:6px}.pl-bar-track span{display:block;height:100%;background:var(--accent,var(--cyan));border-radius:6px}.pl-source-tools{padding:10px 0}.pl-source-tools summary{cursor:pointer;min-height:44px;line-height:44px}.pl-pending-list .btn{min-height:44px}@media(max-width:700px){.pl-chart-grid{grid-template-columns:1fr}}
 .dash-kpi-grid:has(>.pl-overview-kpi){grid-template-columns:repeat(4,minmax(0,1fr))}@media(max-width:700px){.dash-kpi-grid:has(>.pl-overview-kpi){grid-template-columns:repeat(2,minmax(0,1fr))}}
@@ -8154,6 +8155,13 @@ async function startApp(){
 
   const refreshed=await refreshAll();
   const warehouseTarget=warehouseOrderTarget();
+  const mesTarget=new URLSearchParams(location.search).get('mes');
+  if(refreshed&&!warehouseTarget&&mesTarget&&CURRENT_TAB===homepage&&window.erpMes?.allowed()&&
+    /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(mesTarget)){
+    window.erpMes.focus(mesTarget.toLowerCase());
+    progressCenterView='mes';
+    switchTab('schedule');
+  }
   if(refreshed&&warehouseTarget&&CURRENT_TAB===homepage)await openWarehouseOrderTarget(warehouseTarget);
   if(!isViewOnly())flushReliableMirrorQueues({quiet:true}).catch(e=>console.warn('可靠性補同步失敗:',e));
   else if(ROLE==='ai')flushNotesNotionMirrorQueue({quiet:true}).catch(e=>console.warn('記事補同步失敗:',e));
@@ -8341,6 +8349,7 @@ function resetRoleSessionRefreshState(){
   resetStaffOutings();
   productionQueue=null;
   window.erpWorkstation?.reset();
+  window.erpMes?.reset();
   if(_refreshTimer){clearTimeout(_refreshTimer);_refreshTimer=null;}
   _refreshing=false;
   window._backgroundRefreshing=false;
@@ -14284,9 +14293,10 @@ const PROGRESS_DUE_BUCKETS=[
 
 function canManageInstructions(){return ['vic','manager'].includes(ROLE);}
 function setProgressCenterView(view){
-  if(!['orders','supply','legacy','productionQueue','workstation','managerWork','wi'].includes(view))return;
+  if(!['orders','supply','legacy','productionQueue','workstation','managerWork','wi','mes'].includes(view))return;
+  if(view==='mes'&&!window.erpMes?.allowed())return;
   if(view==='wi'&&!canManageInstructions())return;
-  if(ROLE==='production'&&!['orders','workstation','managerWork'].includes(view))return;
+  if(ROLE==='production'&&!['orders','workstation','managerWork','mes'].includes(view))return;
   if(view==='managerWork'&&!canViewProductionQueue()&&!MANAGER_TASK_ROLES.includes(ROLE))return;
   if(view==='productionQueue'&&!canViewProductionQueue())return;
   if(view==='workstation'&&!window.erpWorkstation?.allowed())return;
@@ -14457,6 +14467,7 @@ function renderProgressOrderCharts(summary){
 
 function renderProgressCenter(){
   const tabs=[['orders','📋 訂單進度']];
+  if(window.erpMes?.allowed())tabs.push(['mes','MES 製造總覽']);
   if(ROLE!=='production')tabs.push(['supply','🔗 供應鏈追蹤'],['legacy','📅 生產排程']);
   if(canViewProductionQueue())tabs.push(['productionQueue','待安排生產']);
   if(window.erpWorkstation?.allowed())tabs.push(['workstation','現場生產']);
@@ -14471,6 +14482,10 @@ function renderProgressCenter(){
   if(managerPath)tabs.push(['managerWork',managerLabel]);
   const nav=`<div style="display:flex;gap:6px;flex-wrap:wrap;margin:0 0 16px"><div style="display:flex;gap:6px;flex-wrap:wrap" role="tablist" aria-label="進度中心檢視">${tabs.map(([key,label])=>`<button type="button" class="btn ${progressCenterView===key?'btn-blue':'btn-ghost'} btn-sm" role="tab" data-progress-view="${key}" aria-selected="${progressCenterView===key}" onclick="setProgressCenterView('${key}')">${label}</button>`).join('')}</div></div>`;
   const intro=`<div class="info-warn" style="margin-bottom:14px;background:rgba(45,212,191,.07);border-color:rgba(45,212,191,.22);color:var(--text)"><b>進度中心</b>：訂單狀態來自現有訂單；外包流轉與庫存出入是不同紀錄，不能用「加工完成」取代品檢或入庫。</div>`;
+  if(progressCenterView==='mes'&&window.erpMes?.allowed()){
+    queueMicrotask(()=>window.erpMes.mount(document.getElementById('mes-overview')));
+    return nav+'<div id="mes-overview" aria-label="MES 製造總覽"></div>';
+  }
   if(progressCenterView==='wi'&&canManageInstructions()){
     queueMicrotask(()=>{
       if(CURRENT_TAB!=='schedule'||progressCenterView!=='wi'||!canManageInstructions())return;

@@ -58,6 +58,7 @@ jobs:
           cp erp-purchase-ledger.js _publish/erp-purchase-ledger.js
           cp erp-instructions.js _publish/erp-instructions.js
           cp erp-workstation.js _publish/erp-workstation.js
+          cp erp-mes.js _publish/erp-mes.js
           mkdir -p _publish/workstation
           cp erp-workstation-floor.html _publish/workstation/index.html
           cp erp-workstation-floor.js _publish/erp-workstation-floor.js
@@ -82,6 +83,7 @@ jobs:
           source = source.replace('src="./erp-purchase-ledger.js"', f'src="./erp-purchase-ledger.js?build={version}"')
           source = source.replace('src="./erp-instructions.js"', f'src="./erp-instructions.js?build={version}"')
           source = source.replace('src="./erp-workstation.js"', f'src="./erp-workstation.js?build={version}"')
+          source = source.replace('src="./erp-mes.js"', f'src="./erp-mes.js?build={version}"')
           path.write_text(source.replace(marker, f'<span class="topbar-version" data-erp-version>{version}</span>'), encoding='utf-8', newline='\n')
           floor_path = Path('_publish/workstation/index.html')
           floor = floor_path.read_text(encoding='utf-8')
