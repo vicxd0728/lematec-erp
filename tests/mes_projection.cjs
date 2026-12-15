@@ -1,5 +1,5 @@
 const fixture=require('./instructions.cjs'),assert=require('node:assert/strict'),{randomUUID:id}=require('node:crypto');
-async function scenario(){
+async function scenario({unstarted=false}={}){
  const f=await fixture(),{source,state,call}=f;
  const customer=id(),other=id(),unit=id(),read=global.fetch;
  state.issued=true;source.erpStatus='生產中';
@@ -22,11 +22,13 @@ async function scenario(){
  };
  const act=(type,version,extra={})=>({type,workUnitId:unit,orderId:source.id,requestId:id(),expectedVersion:version,quantityDelta:0,occurredAt:new Date().toISOString(),...extra});
  const send=c=>call('/api/workstation/events?view=floor','production',c);
- await send(act('start',0,{requestId:unit,productionLine:'line1',crewSize:3,workNote:'PRIVATE-NOTE'}));
- const report=act('report',2,{quantityDelta:20});
- await send(report);await send(report);
- const db=f.db();
+ if(!unstarted){
+   await send(act('start',0,{requestId:unit,productionLine:'line1',crewSize:3,workNote:'PRIVATE-NOTE'}));
+   const report=act('report',2,{quantityDelta:20});
+   await send(report);await send(report);
+ }
  await call('/api/workstation/orders?planning=1','manager');
+ const db=f.db();
  db.prepare('INSERT INTO floor_order_links (customer_id,assembly_id,body) VALUES (?,?,?)').run(customer,source.id,JSON.stringify({id:source.id,number:source.number}));
  return {...f,customer,other,flags,db,act,sendReport:()=>send(act('report',3,{quantityDelta:10}))};
 }

@@ -15,6 +15,7 @@ test('switching to another module starts at its top', async () => {
   const content = { scrollTop: 700 };
   const ctx = vm.createContext({
     CURRENT_TAB: 'orders', ROLE: 'warehouse', ROLES: { warehouse: { tabs: ['orders', 'inbound'] } },
+    window:{_erpCoreEntry:async()=>{}},clearOrderOverdueFilter:()=>{},
     document: {
       querySelectorAll: () => [],
       getElementById: id => id === 'mainContent' ? content : null,
@@ -25,6 +26,7 @@ test('switching to another module starts at its top', async () => {
   });
   vm.runInContext(section('function switchTab(tab){', 'function showTab(tab)'), ctx);
   ctx.switchTab('inbound');
+  assert.equal(ctx.window._erpCoreEntry,null,'explicit navigation cancels the pending deep link');
   assert.equal(content.scrollTop, 0);
 });
 
@@ -32,12 +34,14 @@ test('brand home returns to the top even when dashboard is already selected', ()
   const content = { scrollTop: 980 };
   const calls = [];
   const ctx = vm.createContext({
-    switchTab: tab => calls.push(tab),
+    ROLE:'vic',switchTab: tab => calls.push(tab),
     document: { getElementById: id => id === 'mainContent' ? content : null },
   });
   vm.runInContext(section('function goHome(){', 'function switchTab(tab){'), ctx);
   ctx.goHome();
   assert.deepEqual(calls, ['dashboard']);
+  ctx.ROLE='production';ctx.goHome();
+  assert.deepEqual(calls,['dashboard','schedule']);
   assert.equal(content.scrollTop, 0);
 });
 

@@ -36,6 +36,10 @@ test('warehouse order links retain the original UUID and only open an eligible p
   ctx.orderIdentityRead=async()=>({rows:[{deducted:true}],picks:[{status:'已領料'}]});
   await ctx.openWarehouseOrderTarget(target);
   assert.deepEqual(calls.splice(0),[['source',id],['records',id]]);
+  order.status='待領料';
+  ctx.confirmOrderIssueStatus=async()=>calls.push(['unexpected-status-write']);
+  await ctx.openWarehouseOrderTarget(target);
+  assert.deepEqual(calls.splice(0),[['source',id],['records',id]]);
   ctx.ROLE='production';
   await ctx.openWarehouseOrderTarget(target);
   assert.deepEqual(calls.splice(0),[['source',id]]);

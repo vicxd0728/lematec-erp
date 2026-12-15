@@ -189,7 +189,7 @@ function detail(r){
   if(r.batches.length&&!r.review)html+='<h3>批次實績</h3>'+r.batches.map(b=>'<div class="pair item"><b>'+esc(lines[b.line]||'未指定產線')+' · 第 '+fmt(b.number)+' 批</b><span>'+esc(states[b.state]||'待核對')+' '+fmt(b.done)+' / '+fmt(b.planned)+'</span></div>').join('');
   const links=[];
   const waiting=missing(r)||pendingIssue(r);
-  if(ok&&planner&&!planError&&p)links.push(link('/?progress=plan&sourceOrder='+w,waiting?'查看排程':'安排與派工',!waiting&&!uncertain(r)));
+  if(ok&&planner&&!planError&&p)links.push(link('/?progress=plan&sourceOrder='+w,waiting?'查看排程':role==='production'?'安排今日工作':'安排與派工',!waiting&&!uncertain(r)));
   if(ok&&['待排程','生產中'].includes(r.workStatus)&&planner)links.push(link('/workstation/?order='+w,'現場工單'));
   if(ok&&['待領料','待排程'].includes(r.workStatus)&&['warehouse','purchase','vic','manager'].includes(role)&&p?.issueState!=='issued'&&!['review','unknown','issued_pending_sync'].includes(r.material))links.push(link('/?order='+w+'&action=pick','領料核對',role==='warehouse'));
   if(w&&!conflict(r)&&['warehouse','purchase','vic','manager'].includes(role))links.push(link('/?progress=supply&sourceOrder='+w,'供應鏈追蹤',role==='purchase'||missing(r)&&lead));

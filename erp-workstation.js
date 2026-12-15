@@ -413,7 +413,7 @@
       showReadTime();
     }else{
       const link=element('a','開啟現場子系統','btn btn-ghost');
-      link.href='/workstation/';
+      link.href=selected?'/workstation/?order='+encodeURIComponent(selected):'/workstation/';
       if(!['vic','manager'].includes(activeRole())){link.target='_blank';link.rel='noopener';}
       header.append(link);
       main.dataset.view=selected?'detail':'queue';
@@ -431,7 +431,24 @@
         control('續接原回執',()=>submit(pending),true));
     }
     if(selected){
-      if(detail?.source.id===selected)renderOrder(main);
+      if(detail?.source.id===selected){
+        renderOrder(main);
+        if(!floor&&new URLSearchParams(location.search).get('sourceOrder')===selected){
+          const summary=main.querySelector('[data-dispatch-summary]');
+          const shortcuts=stack();
+          for(const [name,label] of [['daily','今日目標'],['dispatch','派工件數']]){
+            const input=main.querySelector('[data-plan-field="'+name+'"]');
+            if(!input)continue;
+            shortcuts.append(control(label,()=>{
+              const details=input.closest('details');
+              if(details)details.open=true;
+              input.scrollIntoView({block:'center'});
+              input.focus({preventScroll:true});
+            },name==='dispatch'));
+          }
+          if(shortcuts.childElementCount)summary?.after(shortcuts);
+        }
+      }
       if(floor&&!pending&&detail?.source.id===selected)floorShortcuts(main);
     }else if(board)renderBoard(main);
   }
@@ -1249,6 +1266,7 @@
     if(batches.length&&!same&&source.writable)main.append(element('p','物料、領料單或訂購數量已變更。請先與生管核對。','info-warn'));
     if(!operatorView()&&source.writable&&same&&!pending&&source.planned>allocated&&(batches.length||!detail.daily?.target)){
       const qty=number(source.planned-allocated);qty.value=String(source.planned-allocated);
+      qty.dataset.planField='dispatch';
       const from=element('input'),to=element('input');from.type=to.type='datetime-local';
       const form=formAction(main,'確認派工',[['本批派工件數',qty]],()=>begin('dispatch',null,0,{
         batchQuantity:Number(qty.value),windowFrom:from.value?from.value+'+08:00':'',windowTo:to.value?to.value+'+08:00':'',
@@ -1289,9 +1307,10 @@
     const cap=Math.max(0,daily.quantity)+Math.max(0,source.planned-finished);
     if(!(cap>0)||!source.productId)return;
     const section=element('details','','info-box');
-    section.open=daily.target===null&&!batches.length;
+    section.open=daily.target===null&&!batches.length||(!floor&&new URLSearchParams(location.search).get('sourceOrder')===source.id);
     section.append(element('summary',daily.target===null?'安排今日工作':'調整今日目標'));
     const qty=number(cap);qty.min=String(Math.max(1,daily.quantity));qty.value=String(daily.target??cap);
+    qty.dataset.planField='daily';
     const inputs=[['今日目標件數',qty]];
     let ready;
     if(source.customerProduction){

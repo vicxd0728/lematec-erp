@@ -8129,9 +8129,14 @@ async function startApp(){
   document.getElementById('app').style.display='flex';
   updateLiveClock();
   const entry=new URLSearchParams(location.search);
+  const warehouseTarget=warehouseOrderTarget(),mesTarget=entry.get('mes');
+  const progress=!warehouseTarget&&!mesTarget?entry.get('progress'):'';
+  const orderLaunch=!!warehouseTarget&&ROLES[ROLE].tabs.includes('orders');
+  const scheduleLaunch=ROLES[ROLE].tabs.includes('schedule')&&(['plan','supply','orders'].includes(progress)||!!mesTarget&&window.erpMes?.allowed());
+  const qcLaunch=progress==='qc'&&ROLES[ROLE].tabs.includes('qc');
   const supplyEntry=ROLE!=='production'&&ROLES[ROLE].tabs.includes('schedule')&&entry.get('supply')==='1';
   const shortageEntry=ROLES[ROLE].tabs.includes('orders')&&entry.get('shortage')==='1';
-  const homepage=shortageEntry?'orders':ROLE==='production'||supplyEntry?'schedule':
+  const homepage=orderLaunch?'orders':scheduleLaunch?'schedule':qcLaunch?'qc':shortageEntry?'orders':ROLE==='production'||supplyEntry?'schedule':
     entry.get('board')==='1'&&ROLES[ROLE].tabs.includes('ops')?'ops':'dashboard';
   CURRENT_TAB=homepage;
   if(shortageEntry){
@@ -8150,7 +8155,19 @@ async function startApp(){
   const badge=document.getElementById('roleBadge');
   badge.textContent=ri.label;
   badge.style.cssText=`padding:2px 8px;border-radius:20px;font-size:0.6875rem;font-weight:700;background:${ri.color}20;color:${ri.color}`;
-  buildNav(); showTab(homepage); initOnlineTracking();
+  if(scheduleLaunch)progressCenterView='orders';
+  const direct=orderLaunch||scheduleLaunch||qcLaunch;
+  const sessionRole=ROLE,sessionToken=TOKEN;
+  window._erpCoreEntry=direct?async()=>{
+    if(CURRENT_TAB!==homepage||ROLE!==sessionRole||TOKEN!==sessionToken)return;
+    if(orderLaunch)return openWarehouseOrderTarget(warehouseTarget);
+    if(mesTarget&&window.erpMes?.allowed()&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(mesTarget)){
+      window.erpMes.focus(mesTarget.toLowerCase());
+      progressCenterView='mes';switchTab('schedule');return;
+    }
+    if(progress==='plan'||progress==='supply')openProgressRoute(entry,true);
+  }:null;
+  buildNav(); if(!direct)showTab(homepage); initOnlineTracking();
   startLoginAudit();
   preloadSupabaseInventoryForDisplay();
 
@@ -8159,26 +8176,14 @@ async function startApp(){
   if(syncEl) syncEl.textContent='⟳ 同步中...';
 
   const mc = document.getElementById('mainContent');
-  mc.innerHTML=`<div class="loading-row"><div class="spin"></div>載入資料中，請稍候...</div>`;
+  mc.innerHTML=`<div class="loading-row" role="status"><div class="spin"></div>${direct?progress==='plan'?'正在核對工單，開啟安排與派工…':'正在核對 ERP 資料…':'載入資料中，請稍候...'}</div>`;
 
-  if(hydrateAppCache()){
+  if(hydrateAppCache()&&!direct){
     if(syncEl) syncEl.textContent='快取資料';
     renderTab(CURRENT_TAB);
   }
 
-  const refreshed=await refreshAll();
-  const warehouseTarget=warehouseOrderTarget();
-  const mesTarget=new URLSearchParams(location.search).get('mes');
-  if(refreshed&&!warehouseTarget&&mesTarget&&CURRENT_TAB===homepage&&window.erpMes?.allowed()&&
-    /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(mesTarget)){
-    window.erpMes.focus(mesTarget.toLowerCase());
-    progressCenterView='mes';
-    switchTab('schedule');
-  }
-  if(refreshed&&warehouseTarget&&CURRENT_TAB===homepage)await openWarehouseOrderTarget(warehouseTarget);
-  if(!warehouseTarget&&!mesTarget&&CURRENT_TAB===homepage&&new URLSearchParams(location.search).has('progress')){
-    openProgressRoute(new URLSearchParams(location.search),refreshed);
-  }
+  await refreshAll();
   if(!isViewOnly())flushReliableMirrorQueues({quiet:true}).catch(e=>console.warn('可靠性補同步失敗:',e));
   else if(ROLE==='ai')flushNotesNotionMirrorQueue({quiet:true}).catch(e=>console.warn('記事補同步失敗:',e));
   loadNotes().then(()=>schedulePendingNoteNotification(true)).catch(e=>console.warn('notes notify failed:',e));
@@ -8359,6 +8364,7 @@ function waitMs(ms){return new Promise(resolve=>setTimeout(resolve,ms));}
 function markLoaded(key){window['_'+key+'Loaded']=true;window['_'+key+'LoadedAt']=Date.now();}
 function isFresh(key,ttl=120000){return !!window['_'+key+'Loaded']&&Date.now()-(window['_'+key+'LoadedAt']||0)<ttl;}
 function resetRoleSessionRefreshState(){
+  window._erpCoreEntry=null;
   invalidateBackgroundDataRefresh();
   orderReadinessSnapshot=null;
   orderReadinessRequest=null;
@@ -9030,9 +9036,17 @@ async function refreshAll(manual=false){
   setSyncState(manual?'手動同步中...':'同步核心資料中...','syncing',true);
   const refreshStarted=performance.now();
   const loadedTabs=[];
+  const arrival=window._erpCoreEntry;
+  let arrived=false;
   try{
     await loadCoreEssentials({force:manual});
     saveAppCache();
+    // One-shot deep links wait for authoritative orders but never for unrelated dashboards.
+    if(arrival&&arrival===window._erpCoreEntry){
+      window._erpCoreEntry=null;
+      await arrival();
+      arrived=true;
+    }
     if(!['notes','corders','stocklog','schedule'].includes(CURRENT_TAB))renderLoadedTab(CURRENT_TAB);
     setSyncState('核心資料已載入，優先補目前分頁...','syncing',true);
 
@@ -9061,10 +9075,14 @@ async function refreshAll(manual=false){
   }catch(e){
     if(syncEl)syncEl.textContent='❌ 失敗';
     setSyncState('同步失敗，點此重試','err',true);
+    if((arrived&&!document.querySelector('#mainContent > .loading-row'))||document.querySelector('#erp-workstation[data-view="detail"]')){
+      showToast('其他資料尚未同步，已保留目前畫面。請按同步重試。','warn');
+      return;
+    }
     document.getElementById('mainContent').innerHTML=
       `<div class="info-box" style="background:rgba(245,101,101,.08);border:1px solid rgba(245,101,101,.2);color:var(--red);margin:8px">
-        ❌ 載入失敗: ${e.message}
-        <br><button class="btn btn-ghost btn-sm" onclick="refreshAll()" style="margin-top:8px">重試</button>
+        ❌ 載入失敗: ${escapeHtml(e.message)}
+        <br><button class="btn btn-ghost btn-sm" onclick="this.disabled=true;refreshAll(true)" style="margin-top:8px">重試</button>
       </div>`;
   }finally{
     _refreshing=false;
@@ -9933,6 +9951,7 @@ function dismissActionReceipt(id){
   if(CURRENT_TAB==='dashboard')renderTab('dashboard');
 }
 function switchTab(tab){
+  if(typeof window!=='undefined')window._erpCoreEntry=null;
   const previousTab=CURRENT_TAB;
   if(tab==='inventory')window._inventorySub='stock';
   if(previousTab==='orders'&&previousTab!==tab)clearOrderOverdueFilter();
@@ -14519,8 +14538,11 @@ function renderProgressCenter(){
   const planning=progressCenterView==='productionQueue'||progressCenterView==='legacy';
   const navButton=([key,label],current)=>`<button type="button" class="btn ${current?'btn-blue':'btn-ghost'} btn-sm" role="tab" data-progress-view="${key}" aria-selected="${current}" onclick="setProgressCenterView('${key}')">${label}</button>`;
   const split=primaryCount+Number(!!managerPath);
+  const arrival=typeof location==='undefined'?null:new URLSearchParams(location.search);
+  const sourceId=arrival?.get('sourceOrder');
+  const returnId=['plan','supply'].includes(arrival?.get('progress'))&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(sourceId||'')?sourceId.toLowerCase():'';
   const nav=`<div class="progress-navigation"><div role="tablist" aria-label="進度中心檢視">${tabs.slice(0,split).map(t=>navButton(t,t[0]===progressCenterView)).join('')}</div>
-    ${hasWorkspace?'<a class="progress-launch" href="/mes/">'+(ROLE==='qc'?'開啟 MES 待辦':'開啟 MES ↗')+'</a>':''}
+    ${hasWorkspace?'<a class="progress-launch" href="/mes/'+(returnId?'?order='+returnId:'')+'">'+(returnId?'返回 MES 工單':ROLE==='qc'?'開啟 MES 待辦':'開啟 MES ↗')+'</a>':''}
     <div class="progress-extra" role="tablist" aria-label="生產作業">${tabs.slice(split).map(t=>navButton(t,t[0]==='legacy'?planning:t[0]===progressCenterView)).join('')}</div></div>`+
     (planning&&canViewProductionQueue()?`<div class="progress-planning"><div role="tablist" aria-label="生產排程檢視">
       ${navButton(['legacy','排程表'],progressCenterView==='legacy')}
@@ -27622,10 +27644,10 @@ async function openWarehouseOrderTarget({id,action}){
     if(CURRENT_TAB!=='orders')return;
     const active=audit.picks.filter(row=>!row.archived_at&&!ORDER_PICKING_INACTIVE_STATUSES.has(row.status));
     const deducted=audit.rows.some(isOrderPickingDeductLog)&&!orderAuditPickingIsResolvedByReversal(audit.rows);
-    if(order.status==='待領料'&&active.length===1&&['已領料','已確認扣料'].includes(active[0].status)){
-      const result=await confirmOrderIssueStatus(order);
-      renderTab(CURRENT_TAB);
-      showToast(result.pending?'領料狀態待同步：'+result.error:'已核對原領料單，可安排開工',result.pending?'warn':'ok');
+    if(order.status==='待領料'&&(active.some(row=>['已領料','已確認扣料'].includes(row.status))||
+       (typeof orderActivePickingRecords==='function'&&orderActivePickingRecords(order.id).some(isPickingPicked)))){
+      goToOrderPickingRows(order.id);
+      showToast('原單已有領料紀錄，請先核對原領料單及同步狀態，勿重複發料。','warn');
       return;
     }
     if(deducted||active.length>1||active.some(row=>!['待領料','待確認','缺料待補'].includes(row.status))){
