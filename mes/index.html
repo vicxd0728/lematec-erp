@@ -11,11 +11,12 @@
 <body>
 <header><div class="bar">
  <div class="logo"><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><path fill="#61e7c9" d="M1 1h7v23h23v7H1zM12 1h7v12h12v7H12zM23 1h8v8h-8z"/></svg>
- <div>LEMATEC <em>MES</em><small>製造協調 V.2　·　ERP V.LOCAL</small></div></div>
+ <div>LEMATEC <em>MES</em><small>製造協調 V.3　·　ERP V.LOCAL</small></div></div>
  <span id="role"></span><div class="tools"><span id="stamp" role="status"></span><button id="refresh">重新讀取</button><a href="/?progress=orders">返回 ERP</a></div>
 </div></header>
 <main>
 <p id="notice" role="alert" hidden></p>
+<div id="case-receipt" class="item" role="status" hidden></div>
 <div id="workspace" hidden>
 <nav aria-label="製造工作區" id="tabs"></nav>
 <div class="title"><div><small id="day"></small><h1 id="heading"></h1></div><div id="shortcuts"></div></div>
@@ -34,5 +35,10 @@
  <div class="plan-head pair"><h2 id="plan-title">排程與派工</h2><button id="plan-close" type="button">關閉</button></div>
  <div id="plan-content"></div>
  <div id="plan-result" role="status" aria-live="polite"></div>
+</dialog>
+<dialog id="case-editor" aria-labelledby="case-title">
+ <div class="pair case-head"><h2 id="case-title">異常交辦</h2><button type="button" id="case-close">關閉</button></div>
+ <section id="case-content"></section>
+ <div id="case-result" role="status"></div>
 </dialog>
 </body></html>

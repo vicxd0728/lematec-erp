@@ -14,6 +14,7 @@ const csp=read('_headers').split('/mes/*')[1].split('Content-Security-Policy: ')
   try{
    const p=await ctx.newPage(),errors=[],writes=[],reads=[];
    const simulated=[];
+   const caseWrites=[];
    let allowDispatch=false;
    p.setDefaultTimeout(11000);
    p.setDefaultNavigationTimeout(25000);
@@ -45,6 +46,16 @@ const csp=read('_headers').split('/mes/*')[1].split('Content-Security-Policy: ')
    }))})+')</script>';
    await ctx.route('**/*',async route=>{
     const req=route.request(),u=new URL(req.url()),s=u.pathname;
+    if(req.method()==='POST'&&['/api/manager/record','/api/manager/task-reply'].includes(s)){
+     const cmd=req.postDataJSON();
+     if((cmd.action==='case-create'?cmd.orderId===f.source.id:caseWrites.length&&cmd.id===caseWrites[0].requestId)&&
+         ['case-create','case-update','task-accept','task-reply'].includes(cmd.action)){
+      caseWrites.push(cmd);
+      const res=await f.send(new Request(req.url(),{headers:req.headers(),method:'POST',body:req.postData()}));
+      if(caseWrites.length===1&&res.ok)return route.abort();
+      return route.fulfill({status:res.status,json:await res.json(),headers:{'access-control-allow-origin':'*'}});
+     }
+    }
     if(allowDispatch&&s==='/api/workstation/events'&&req.method()==='POST'){
      const cmd=req.postDataJSON();
      if(cmd.orderId===f.source.id&&['daily-plan','dispatch','plan-order','clear-order-plan','start','end_session'].includes(cmd.type)){
@@ -96,7 +107,7 @@ const csp=read('_headers').split('/mes/*')[1].split('Content-Security-Policy: ')
    const refresh=async()=>{await p.click('#refresh');await p.waitForSelector('#refresh:enabled');};
    const shot=async name=>{
     assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
-    await p.screenshot({path:path.join(out,width+'-mes-'+name+'.png'),fullPage:!await p.locator('#planning[open]').count(),timeout:30000});
+    await p.screenshot({path:path.join(out,width+'-mes-'+name+'.png'),fullPage:!await p.locator('dialog[open]').count(),timeout:30000});
    };
    await open(base+'?order='+f.customer);
    await wait('20');
@@ -176,25 +187,72 @@ const csp=read('_headers').split('/mes/*')[1].split('Content-Security-Policy: ')
    assert.equal(await detail.locator('[data-plan]').count(),0);
    assert.equal(await detail.locator('[href*="progress=plan"]').count(),0);
    conflict=false;await refresh();
-   await p.getByText('交辦異常',{exact:true}).click();
-   await p.locator('#dialog-body input[name=orderNumber]').waitFor();
-   assert.equal(await p.locator('#dialog-body input[name=orderNumber]').inputValue(),f.source.number);
-   // Simulate another authorized user submitting while MES is still open.
    const day=(await f.call('/api/manager/today','manager')).day;
-   const id=crypto.randomUUID(),cmd={action:'case-create',requestId:id,day,expectedVersion:0,orderId:f.source.id,
-    issue:'確認包材交期',owner:'採購',due:day,next:'追蹤回廠日期',reviewAt:'',status:'待接手',evidence:''};
-   await f.call('/api/manager/record','manager',cmd);
-   await f.call('/api/manager/record','manager',cmd);
-   await p.reload();await p.locator('#case-'+id).waitFor();
+   const sheet=p.locator('#case-editor'),caseBtn=name=>sheet.getByRole('button',{name,exact:true});
+   const beforeCase=p.url();
+   await p.getByText('交辦異常',{exact:true}).click();
+   assert.equal(p.url(),beforeCase);
+   assert.match(await sheet.innerText(),/SFG-QA-001/);
+   await sheet.locator('[name=issue]').fill('確認包材交期');
+   await sheet.locator('[name=owner]').selectOption('採購');
+   await sheet.locator('[name=next]').fill('追蹤回廠日期');
+   await shot('assign');
+   await caseBtn('儲存交辦').click();await caseBtn('續接原回執').waitFor();
+   await p.reload();await p.getByText('核對未確認操作',{exact:true}).click();
+   await caseBtn('續接原回執').click();
+   await p.locator('#case-receipt').filter({hasText:'已取回原回執'}).waitFor();
+   assert.equal(caseWrites.length,2);assert.deepEqual(caseWrites[0],caseWrites[1]);
+   const id=caseWrites[0].requestId;
+   assert.equal((await f.call('/api/manager/cases','vic')).cases.length,1);
+   await p.goto('https://lematec-erp.pages.dev/manager/?assign='+f.source.id);await p.locator('#case-'+id).waitFor();
    assert.equal(await p.locator('#dialog-body form').count(),0);
    assert.equal(await p.evaluate(()=>document.activeElement.id),'case-'+id);
    await open(base+'?view=tasks');
-   await enter('追蹤與驗證');await p.locator('#case-'+id).waitFor();
+   await enter('工作站紀錄 ↗');await p.locator('#case-'+id).waitFor();
    assert.equal(await p.evaluate(()=>document.activeElement.id),'case-'+id);
    role='purchase';await open(base+'?view=tasks');await wait('確認包材交期');
    assert.equal(await p.locator('.row').count(),1);await shot('tasks');
-   await p.getByText('接手或回覆',{exact:true}).click();await p.locator('#case-'+id).waitFor();
+   await detail.getByText('接手或回覆',{exact:true}).click();await caseBtn('確認接手').click();
+   await detail.getByText('處理中',{exact:true}).waitFor();
+   await detail.getByText('接手或回覆',{exact:true}).click();
+   await sheet.locator('[name=text]').fill('已聯繫供應商');
+   await sheet.locator('[name=supplierEta]').fill(day);
+   await sheet.locator('[name=evidence]').fill('QA 廠商回單');
+   assert.equal(await sheet.locator('[name=status]').count(),0);
+   await shot('reply');await caseBtn('送出回覆').click();
+   await detail.getByText('待驗證',{exact:true}).waitFor();
+   assert.equal(p.url(),base+'?view=tasks');
+   await enter('工作站紀錄 ↗');await p.locator('#case-'+id).waitFor();
    assert.equal(await p.evaluate(()=>document.activeElement.id),'case-'+id);
+   assert.match(await p.locator('#case-'+id).innerText(),/已聯繫供應商/);
+   role='manager';await open(base+'?view=tasks');await wait('確認包材交期');
+   await detail.getByText('追蹤與驗證',{exact:true}).click();
+   assert.ok((await sheet.innerText()).includes('預計回廠 '+day));
+   assert.match(await sheet.innerText(),/QA 廠商回單/);
+   const closeCase=async()=>{
+    await sheet.locator('[name=status]').selectOption('已結案');
+    assert.ok(await sheet.locator('[name=evidence]').evaluate(x=>x.required));
+    await sheet.locator('[name=evidence]').fill('QA 已核對交期');
+    p.once('dialog',d=>d.accept());await caseBtn('確認結案').click();
+   };
+   // The purchase team adds information while the supervisor is reviewing version 3.
+   await f.call('/api/manager/task-reply','purchase',{id,day,action:'task-reply',requestId:crypto.randomUUID(),
+     expectedVersion:3,text:'補充交貨時段',evidence:'QA 更新'});
+   await closeCase();await p.locator('#case-result').filter({hasText:'已更新'}).waitFor();
+   assert.equal(await sheet.locator('[name=evidence]').inputValue(),'QA 已核對交期');
+   p.once('dialog',d=>d.accept());await caseBtn('讀取最新回覆').click();
+   await sheet.locator('.case-latest').getByText(/補充交貨時段/).waitFor();
+   assert.equal(await sheet.locator('[name=evidence]').inputValue(),'QA 已核對交期');
+   assert.equal(await sheet.locator('[name=status]').inputValue(),'待驗證');
+   await shot('verify');await closeCase();
+   await p.locator('#case-receipt').filter({hasText:'已結案'}).waitFor();
+   assert.equal(p.url(),base+'?view=tasks');
+   assert.equal((await f.call('/api/manager/cases','vic')).cases.length,0);
+   const closed=(await f.call('/api/manager/tasks','purchase')).cases[0];
+   assert.equal(closed.version,5);assert.equal(closed.activity.length,5);
+   assert.equal(closed.evidence,'QA 已核對交期');
+   assert.equal(closed.activity[2].supplierEta,day);
+   assert.equal(closed.activity[3].text,'補充交貨時段');
    role='qc';await open();await p.locator('#workspace').waitFor();reads.length=0;await refresh();
    assert.deepEqual(reads,['/api/manager/tasks']);assert.equal(await p.locator('.row').count(),0);
    await p.getByRole('link',{name:'ERP 品管'}).click();

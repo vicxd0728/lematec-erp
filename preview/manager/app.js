@@ -996,6 +996,9 @@ async function send(payload,form){
     const receipt=get('last-receipt');
     receipt.textContent='最近回執 · '+message+' · '+result.requestId.slice(0,8)+' · '+timestamp(result.record.updatedAt);
     receipt.hidden=false;
+    if(hosted&&payload.action!=='handover-save'){
+      try{localStorage.setItem('erp-case-changed',payload.requestId);}catch{}
+    }
     await load();
   }catch(error){
     if(!unknown(error)){sessionStorage.removeItem(pendingKey);pending=null;}
@@ -1043,7 +1046,7 @@ document.addEventListener('visibilitychange',()=>{
 if(hosted){
   if(shortageLinkPending)showLinkReceipt('前一筆缺料關聯結果尚未確認，請續接原關聯。');
   window.addEventListener('storage',event=>{
-    if(event.key==='erp-work-changed')refreshManagerOrders();
+    if(['erp-work-changed','erp-case-changed'].includes(event.key))refreshManagerOrders();
     if(event.storageArea===localStorage&&['lt','lr',null].includes(event.key))location.reload();
   });
   if(!token)signIn(needsPinFor?'請用 '+needsPinFor+' 自己的 ERP 密碼完成本分頁驗證，無需切換帳號。':

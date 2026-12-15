@@ -61,6 +61,32 @@ if(require.main===module)require('node:test').test('MES shared case queue respec
  assert.equal((await tasks('purchase')).cases[0].evidence,'QA-驗證紀錄');
  assert.equal(count(),n);
 });
+if(require.main===module)require('node:test').test('MES distinct cases on one work order retain departmental ownership through reassignment',async t=>{
+ const f=await scenario();t.after(f.close);
+ const list=async role=>(await f.call('/api/manager/tasks',role)).cases;
+ const {day}=await f.call('/api/manager/cases','manager');
+ const save=(cmd,status=200)=>f.call('/api/manager/record','vic',cmd,status);
+ const job={action:'case-create',requestId:id(),expectedVersion:0,orderId:f.source.id,
+   day,due:day,issue:'原料短缺',owner:'採購',next:'查回廠日',reviewAt:'',evidence:'',status:'待接手'};
+ await save(job);
+ await save({...job,requestId:id()},409);
+ const other={...job,requestId:id(),issue:'包材待核對',owner:'包材倉',next:'核對數量'};
+ await save(other);
+ assert.deepEqual((await list('warehouse')).map(c=>c.id),[other.requestId]);
+ assert.deepEqual((await list('purchase')).map(c=>c.id),[job.requestId]);
+ const update={...job,action:'case-update',id:job.requestId,requestId:id(),expectedVersion:1,status:'已結案'};
+ await save(update,422);
+ const change={...update,owner:'品管',next:'確認來料品質',requestId:id(),status:'處理中'};
+ await save(change);await save(change);
+ assert.equal((await list('purchase')).length,0);
+ const [qc]=await list('qc');
+ assert.equal(qc.status,'待接手');assert.equal(qc.activity.length,2);assert.equal(qc.version,2);
+ const accept={action:'task-accept',requestId:id(),id:job.requestId,day,expectedVersion:2};
+ await f.call('/api/manager/task-reply','purchase',accept,404);
+ await f.call('/api/manager/task-reply','qc',accept);
+ assert.equal((await list('qc'))[0].status,'處理中');
+ assert.equal((await list('warehouse'))[0].version,1);
+});
 if(require.main===module)require('node:test').test('CRM confirmed draft -> ERP pending issue -> MES and floor planning; reconcile lost receipt',async t=>{
  const f=await fixture();t.after(f.close);
  const read=global.fetch, pages=[], order={orderNo:'QA-MES-001',customerName:'QA',quantity:100,deadline:'2027-01-15',productPageId:f.source.productId};

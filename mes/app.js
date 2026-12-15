@@ -63,6 +63,10 @@ function stage(r){
 function warn(message){$('notice').hidden=!message;$('notice').textContent=message;}
 function clearData(){
   closePlanning();
+  if(locked){
+    closeCase();
+    $('case-receipt').replaceChildren();$('case-receipt').hidden=true;
+  }
   orders=[];jobs=[];cases=[];plans.clear();$('workspace').hidden=true;
   for(const k of ['rows','detail','stats','lines','shortcuts','tabs'])$(k).replaceChildren();
   $('stamp').textContent='';
@@ -92,7 +96,7 @@ async function load(){
     if(!check())return;
     if([m,t,p].some(result=>result.reason?.message==='auth'))throw Error('auth');
     const a=m.value,b=t.value,c=p.value;
-    taskError=b?.synthetic!==false||b.source!=='erp'||!Array.isArray(b.cases)||b.cases.some(x=>!x.id);
+    taskError=b?.synthetic!==false||b.source!=='erp'||!validRows(b.cases)||b.cases.some(x=>!uuid.test(x.orderId)||!Number.isSafeInteger(x.version));
     if(qc&&taskError||!qc&&(!validRows(a?.orders)||a.orders.some(r=>r.workId&&!uuid.test(r.workId)||!Array.isArray(r.batches)||!Array.isArray(r.lines))))throw Error('invalid');
     const readAt=new Date(qc?b.updatedAt:a.readAt);
     if(!Number.isFinite(+readAt))throw Error('invalid');
@@ -170,10 +174,13 @@ function orderRow(r){
 }
 function caseDetail(c){
   const eta=c.activity?.filter(e=>e.supplierEta).at(-1)?.supplierEta;
+  const reply=c.activity?.filter(e=>e.type==='回覆結果').at(-1);
   return '<div class="item"><div class="pair"><b>'+esc(c.orderNumber)+'</b><span class="tag">'+esc(c.status)+'</span></div><h3>'+esc(c.issue)+'</h3><p class="'+(late(c)?'risk':'')+'">'+esc(c.owner)+' · '+esc(c.due||'日期待定')+(late(c)?' 已逾期':' 前處理')+'</p><p>'+esc(c.next)+'</p>'+
     (c.reviewAt?'<small>下次檢視 '+esc(c.reviewAt.replace('T',' '))+'</small>':'')+
     (eta?'<small>供應商預計回廠 '+esc(eta)+'</small>':'')+
-    '<div class="actions">'+link('/manager/?'+(lead?'':'view=tasks&')+'case='+encodeURIComponent(c.id),lead?'追蹤與驗證':'接手或回覆',true)+
+    (reply?'<p class="block">'+esc(reply.actor)+'回覆 · '+esc(reply.text)+'</p>':'')+
+    '<div class="actions"><button class="primary" data-case="'+esc(c.id)+'">'+(lead?'追蹤與驗證':'接手或回覆')+'</button>'+
+    link('/manager/?'+(lead?'':'view=tasks&')+'case='+encodeURIComponent(c.id),'工作站紀錄 ↗')+
     (!qc&&uuid.test(c.orderId)?link('/?order='+c.orderId+'&action=order','交辦來源單'):'')+'</div></div>';
 }
 function detail(r){
@@ -199,7 +206,7 @@ function detail(r){
   html+='<div class="actions">'+links.join('')+'</div><small>「—」表示尚無可核對的數字。送檢後由品管判定。</small>';
   if(!taskError){
     html+='<h3>'+(lead?'相關未結異常':'本部門待辦')+' · '+list.length+'</h3>'+list.map(caseDetail).join('');
-    if(lead&&!list.length&&ok)html+='<div class="actions">'+link('/manager/?assign='+w,'交辦異常')+'</div>';
+    if(lead&&ok)html+='<div class="actions"><button data-assign="'+esc(w)+'">'+(list.length?'交辦其他異常':'交辦異常')+'</button></div>';
   }
   return html;
 }
@@ -382,6 +389,197 @@ panel.addEventListener('submit',e=>{
   if(type==='daily-plan')submitPlan(type,{target:Number(f.get('target')),day:snapshot.daily.day,planVersion:snapshot.daily.plan?.version??0,...(f.has('materialsReady')?{materialsReady:true}:{})});
   if(type==='plan-order')submitPlan(type,{startAt:at('startAt'),issueBy:at('issueBy')});
 });
+// Use the manager service's existing case ID, version and receipt on every surface.
+const caseBox=$('case-editor'),caseBody=$('case-content'),caseStatus=$('case-result');
+const caseKey='mes-case-receipt:v1:'+role;
+let caseBusy=false,caseDraft=false;
+function closeCase(){
+  caseBusy=caseDraft=false;
+  caseBox.close();caseBody.replaceChildren();caseStatus.textContent='';
+}
+function leaveCase(){
+  if(!caseBusy&&(!caseDraft||confirm('尚有未儲存的內容，確定關閉？')))closeCase();
+}
+$('case-close').onclick=leaveCase;
+caseBox.oncancel=e=>{e.preventDefault();leaveCase();};
+caseBody.addEventListener('input',()=>{caseDraft=true;});
+function pendingCase(){
+  const raw=sessionStorage.getItem(caseKey);
+  if(!raw)return null;
+  const cmd=JSON.parse(raw);
+  const valid=lead?['case-create','case-update']:['task-accept','task-reply'];
+  if(!valid.includes(cmd.action)||!uuid.test(cmd.requestId)||!uuid.test(cmd.action==='case-create'?cmd.orderId:cmd.id))throw Error('invalid');
+  return cmd;
+}
+function caseBanner(text,retry=false){
+  const banner=$('case-receipt');banner.hidden=false;banner.textContent=text;
+  if(retry){
+    const b=document.createElement('button');b.textContent='核對未確認操作';
+    b.onclick=()=>openCase();banner.append(b);
+  }
+}
+function restoreCase(){
+  if(!check())return;
+  try{if(pendingCase())caseBanner('有一筆異常處理尚未確認。',true);}
+  catch{caseBanner('無法讀取待確認的操作編號，請先聯絡主管核對原紀錄。');}
+}
+function caseRetry(cmd){
+  caseDraft=false;
+  const label={'case-create':'交辦','case-update':'更新','task-accept':'接手','task-reply':'回覆'}[cmd.action];
+  $('case-title').textContent='確認原操作';
+  caseBody.innerHTML='<b>'+label+' · '+esc(cmd.day)+'</b><p>'+esc(cmd.issue||cmd.text||'確認接手')+'</p>'+
+    '<small>操作編號 '+esc(cmd.requestId)+'</small><button class="primary" id="retry-case">續接原回執</button>';
+  $('retry-case').onclick=()=>sendCase(cmd,true);
+  caseStatus.textContent='回執未確認，請沿用原編號，避免重複登記。';
+  caseBanner('異常處理尚未確認。',true);
+}
+async function sendCase(cmd,retry=false){
+  if(!check()||caseBusy||!caseBox.open)return;
+  const staff=cmd.action.startsWith('task-');
+  if(staff===lead)return;
+  try{
+    const stored=pendingCase();
+    if(stored&&stored.requestId!==cmd.requestId){caseRetry(stored);return;}
+    if(retry&&!stored){caseStatus.textContent='操作編號已變更，請重新核對紀錄。';return;}
+    sessionStorage.setItem(caseKey,JSON.stringify(cmd));
+  }catch{caseStatus.textContent='瀏覽器無法保留操作編號，本次尚未送出。';return;}
+  caseBusy=true;$('case-close').disabled=true;
+  const controls=[...caseBody.querySelectorAll(':enabled')];
+  controls.forEach(el=>el.disabled=true);
+  caseStatus.textContent='正在等待儲存回執…';
+  try{
+    const res=await fetch('https://green-wave-c22f.vic-e93.workers.dev/api/manager/'+(staff?'task-reply':'record'),{
+      method:'POST',headers:{Authorization:'Bearer '+user.token,'X-ERP-Role':role,'Content-Type':'application/json'},
+      body:JSON.stringify(cmd),signal:AbortSignal.timeout(18000),cache:'no-store'});
+    const data=await res.json();
+    if(!check())return;
+    if([400,401,403,404,409,413,415,422].includes(res.status)&&!retry){
+      sessionStorage.removeItem(caseKey);
+      caseStatus.textContent=(data.error||'操作未接受')+(res.status===409?' 請核對最新紀錄，原輸入保留在此。':'');
+      if(res.status===409){
+        load();
+        if(cmd.id){
+          const review=document.createElement('button');
+          review.textContent='讀取最新回覆';
+          review.onclick=async()=>{
+            if(caseBusy||!caseBox.open||!check())return;
+            review.disabled=true;
+            try{
+              const latest=await read('manager/'+(lead?'cases':'tasks'));
+              if(!check()||!caseBox.open||!review.isConnected)return;
+              const fresh=latest.cases.find(c=>c.id===cmd.id);
+              if(latest.synthetic!==false||latest.source!=='erp'||!fresh||fresh.status==='已結案'||fresh.day!==cmd.day){
+                caseStatus.textContent='這筆異常已結案、改派或無法核對。請關閉並重新讀取。';return;
+              }
+              const previous=cases.find(c=>c.id===cmd.id);
+              if(!previous||previous.orderId!==fresh.orderId||fresh.version<=cmd.expectedVersion)throw Error();
+              const draft=caseBody.querySelector('form');
+              const fields=lead?['evidence']:['text','evidence','supplierEta'];
+              const keep=fields.map(name=>[name,draft.elements[name]?.value]);
+              if(!confirm('重新載入最新狀態與回覆？保留未送出的回覆及佐證，其他欄位採用最新資料。'))return;
+              cases=cases.map(c=>c.id===fresh.id?fresh:c);draw();
+              caseBox.close();openCase(null,fresh.id);
+              for(const [name,value] of keep){
+                const input=caseBody.querySelector('[name="'+name+'"]');
+                if(value&&input&&!input.value){input.value=value;caseDraft=true;}
+              }
+              caseStatus.textContent='已載入最新回覆。請重新確認後送出。';
+            }catch{if(review.isConnected)review.textContent='未取得最新回覆，請重試';}
+            finally{review.disabled=false;}
+          };
+          caseStatus.append(review);
+        }
+      }
+      return;
+    }
+    const row=data.record;
+    if(!res.ok||data.requestId!==cmd.requestId||row?.id!==(cmd.id||cmd.requestId)||
+      row.version!==cmd.expectedVersion+1||row.day!==cmd.day||(!staff&&row.orderId!==cmd.orderId))throw Error('receipt');
+    sessionStorage.removeItem(caseKey);
+    closeCase();
+    caseBanner(row.orderNumber+' · '+row.owner+' · '+row.status+'　'+(data.duplicate?'已取回原回執':'已儲存')+' '+cmd.requestId.slice(0,8));
+    try{localStorage.setItem('erp-case-changed',cmd.requestId);}catch{}
+    if(view==='tasks'&&(row.status==='已結案'||filter))selected='';
+    load();
+  }catch{if(check())caseRetry(cmd);}
+  finally{
+    caseBusy=false;$('case-close').disabled=false;
+    controls.forEach(el=>el.disabled=false);
+  }
+}
+function openCase(orderId,id){
+  if(!check()||caseBusy)return;
+  caseDraft=false;caseStatus.textContent='';caseBody.replaceChildren();
+  $('case-close').disabled=false;
+  caseBox.showModal();
+  try{const cmd=pendingCase();if(cmd){caseRetry(cmd);return;}}
+  catch{caseStatus.textContent='未能確認上次紀錄，請聯絡主管。';return;}
+  const item=cases.find(c=>c.id===id),job=jobs.find(o=>o.workId===orderId);
+  if(taskError||(id?!item:!lead||!job||conflict(job)||job.review)){
+    caseStatus.textContent='原工單或異常已改變，請關閉後重新讀取。';return;
+  }
+  const day=item?.day||today,version=item?.version??0;
+  const owner=item?.owner||'',short=!item&&missing(job);
+  const issue=item?.issue||(short?'缺料 · '+job.lines.map(l=>l.code+' 缺 '+fmt(l.missing)).join('、').slice(0,226):'');
+  const next=item?.next||(short?'核對短缺數量，回覆預計到料日及補料安排。':'');
+  const options=(list,value)=>list.map(v=>'<option '+(v===value?'selected':'')+'>'+v+'</option>').join('');
+  const note=(name,label,value='',limit=240,required=true)=>'<label>'+label+'<textarea name="'+name+'" rows="2" maxlength="'+limit+'" '+(required?'required':'')+'>'+esc(value)+'</textarea></label>';
+  const history=item?.activity?.length?'<details '+(item.status==='待驗證'?'open':'')+'><summary>處理紀錄 · '+item.activity.length+' 筆</summary>'+
+    [...item.activity].reverse().map(e=>'<div class="item"><small>'+esc(dateTime(e.at))+' · '+esc(e.actor)+' · '+esc(e.type)+'</small><p>'+esc(e.text)+'</p>'+
+      (e.supplierEta?'<b>預計回廠 '+esc(e.supplierEta)+'</b>':'')+(e.evidence?'<p>佐證 · '+esc(e.evidence)+'</p>':'')+'</div>').join('')+'</details>':'';
+  $('case-title').textContent=lead?(item?'追蹤與驗證':'交辦異常'):'接手或回覆';
+  const head='<div class="case-summary"><b>'+esc(item?.orderNumber||job.workNo||job.number)+'</b> · '+
+    (item?esc(owner)+' · '+esc(item.status)+'<p>'+esc(issue)+'</p><small>'+esc(item.next)+' · '+esc(item.due)+' 前</small>':esc(job.sku))+'</div>';
+  const assigned=lead?
+    note('issue','異常原因',issue)+'<div class="case-pair"><label>接手部門<select required name="owner"><option value="">請選擇</option>'+
+      options(['採購','生管','組立','物料倉','包材倉','品管','廠長'],owner)+'</select></label>'+
+    '<label>處理期限<input type="date" required name="due" min="'+esc(day)+'" value="'+esc(item?.due||day)+'"></label></div>'+
+    note('next','下一步',next)+'<label>下次檢視（台灣，選填）<input type="datetime-local" name="reviewAt" value="'+esc(item?.reviewAt||'')+'"></label>':'';
+  const fields=lead?(item?
+    '<label>處理狀態<select name="status">'+options(['待接手','處理中','待驗證','已結案'],item.status)+'</select></label>'+
+      note('evidence','結案證據（結案必填）',item.evidence,240,false)+
+      '<details><summary>改派部門、調整期限或下一步</summary>'+assigned+'</details>':assigned):
+    note('text','處理結果','',300)+(role==='purchase'?'<label>供應商回覆回廠日（選填）<input type="date" name="supplierEta"></label>':'')+
+    note('evidence','佐證（選填）','',240,false);
+  const latest=item?.activity?.filter(event=>event.type==='回覆結果').at(-1);
+  const lastEta=item?.activity?.filter(event=>event.supplierEta).at(-1)?.supplierEta;
+  const summary=latest?'<div class="case-latest"><small>最近回覆 · '+esc(latest.actor)+' · '+esc(dateTime(latest.at))+'</small><p>'+esc(latest.text)+
+    '</p>'+(lastEta?'<b>預計回廠 '+esc(lastEta)+'</b>':'')+(latest.evidence?'<p>佐證 · '+esc(latest.evidence)+'</p>':'')+'</div>':'';
+  caseBody.innerHTML=head+summary+history+(!lead&&item.status==='待接手'?'<button id="accept-case">確認接手</button>':'')+
+    '<form>'+fields+'<button type="submit" class="primary">'+(lead?(item?'儲存更新':'儲存交辦'):'送出回覆')+'</button></form>';
+  const form=caseBody.querySelector('form');
+  if(latest)caseBody.querySelector('details').open=false;
+  if(lead&&item){
+    const {owner:team,status,evidence}=form.elements;
+    const adjust=()=>{
+      status.disabled=team.value!==owner;
+      if(status.disabled)status.value='待接手';
+      evidence.required=status.value==='已結案';
+      form.querySelector('button').textContent=status.disabled?'改派並等待接手':evidence.required?'確認結案':'儲存更新';
+    };
+    team.onchange=status.onchange=adjust;adjust();
+  }
+  function command(action,values={}){
+    return {action,day,expectedVersion:version,requestId:crypto.randomUUID(),...(item?{id:item.id}:{}),...values};
+  }
+  if($('accept-case'))$('accept-case').onclick=()=>{
+    if(!caseDraft||confirm('接手後會更新紀錄並清除未送出的文字，確定接手？'))sendCase(command('task-accept'));
+  };
+  form.onsubmit=e=>{
+    e.preventDefault();
+    if(caseBusy)return;
+    const values=Object.fromEntries(new FormData(form));
+    if(lead){
+      if(values.status==='已結案'&&!values.evidence.trim()){caseStatus.textContent='請填寫結案證據。';return;}
+      const cmd=command(item?'case-update':'case-create',{status:'待接手',evidence:'',...values,
+        orderId:item?.orderId||orderId,...(item?.supplyId?{supplyId:item.supplyId}:{})});
+      if(cmd.status==='已結案'&&!confirm('確認已核對處理結果與證據，結案 '+item.orderNumber+'？'))return;
+      sendCase(cmd);
+    }else sendCase(command('task-reply',values));
+  };
+  caseBox.scrollTop=0;
+}
+restoreCase();
 function reset(){
   selected='';filter='';$('query').value='';$('rows').scrollTop=0;
 }
@@ -389,6 +587,7 @@ $('workspace').addEventListener('click',event=>{
   if(!check()){event.preventDefault();return;}
   const b=event.target.closest('button');if(!b)return;
   const d=b.dataset;
+  if(d.assign||d.case){openCase(d.assign,d.case);return;}
   if(d.plan){openPlanning(d.plan);return;}
   if(d.view){reset();view=d.view;}
   else if(d.filter){filter=filter===d.filter?'':d.filter;selected='';$('rows').scrollTop=0;}
@@ -401,7 +600,7 @@ $('workspace').addEventListener('click',event=>{
 });
 $('query').oninput=()=>{selected='';$('rows').scrollTop=0;draw();};
 $('refresh').onclick=load;
-window.addEventListener('storage',e=>{if(check()&&e.key==='erp-work-changed')load();});
+window.addEventListener('storage',e=>{if(check()&&['erp-work-changed','erp-case-changed'].includes(e.key))load();});
 window.addEventListener('pageshow',e=>{if(e.persisted)load();});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)load();});
 setInterval(()=>{if(!document.hidden)load();},60000);
