@@ -50,6 +50,9 @@
       filter.value=scope;
       const visible=all.filter(r=>match(r,scope));
       $('#count').textContent=visible.length+' 筆 · 依交期排序';
+      if(selected&&rows.some(r=>r.id===selected)&&!visible.some(r=>r.id===selected)){
+        scope=query=q.value='';return draw();
+      }
       if(!selected&&visible.length)selected=visible[0].id;
       const scroll=list.scrollTop;
       list.innerHTML=visible.map(r=>`<button data-id="${esc(r.id)}" aria-pressed="${selected===r.id}"><span class="pair">${esc(r.number||'未編號')}<small>${esc(r.status)}</small></span>
@@ -61,7 +64,7 @@
         return;
       }
       const linked=r.workId&&r.workId!==r.id;
-      const visibleWork=r.workId&&!r.review&&window.erpWorkstation?.allowed();
+      const visibleWork=r.workId&&r.workStatus!=='已完成'&&!r.review&&window.erpWorkstation?.allowed();
       detail.innerHTML=`<div class="pair"><div><small>${esc(r.kind==='assembly'?'組立單':r.kind==='domestic'?'國內訂單':'國外訂單')} · ${esc(r.number)}</small><h2>${esc(r.sku||'料號待核對')}</h2></div><b>${esc(r.status)} · ${esc(r.due||'無交期')}</b></div>
         ${linked?`<p>關聯組立單 ${esc(r.workNo)} · ${esc(r.workStatus)}，以下為該單實績。</p>`:''}
         <div class="numbers">${[['需求',r.planned],['已報工',r.done],['已送檢',r.sent]].map(([k,n])=>`<div><small>${k}</small><strong>${fmt(n)}</strong></div>`).join('')}</div>

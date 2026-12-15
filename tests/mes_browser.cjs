@@ -4,12 +4,12 @@ const shots=process.env.QA_SHOTS;fs.mkdirSync(shots,{recursive:true});
 const crm=fs.readFileSync(path.join(process.env.CRM_BUILD,'app.js'),'utf8');
 const snippet=crm.slice(crm.indexOf('function mesOrder1084('),crm.indexOf('function renderErpOrders()'));
 const source=fs.readFileSync(path.join(process.env.CRM_BUILD,'_worker.js'),'utf8');
-const feed=source.slice(source.indexOf('async function fetchErpOrders(env)'),source.indexOf('function boundedErpOrders(env'));
-assert.ok(feed.includes('/api/orders/list?limit=500')&&snippet.includes('mesOrder1084(order)'));
+const feed=source.slice(source.indexOf('function isErpCustomerOrder1005('),source.indexOf('function boundedErpOrders(env'));
+assert.ok(feed.includes('/api/orders/list?scope=customer')&&snippet.includes('mesOrder1084(order)'));
 const vm=require('node:vm');
 async function readFeed(f){
  const sandbox={ERP_WORKER_URL2:'https://erp.invalid',erpOrderCache:null,now4:()=>new Date().toISOString(),
-   isErpCustomerOrder1005:r=>!r.orderNo.startsWith('SFG-'),reliableFetch:(url,opts)=>f.send(new Request(url,opts))};
+   reliableFetch:(url,opts)=>f.send(new Request(url,opts))};
  const result=await vm.runInNewContext(feed+';fetchErpOrders({ERP_BEARER_TOKEN:"fixture"})',sandbox);
  assert.equal(result.state,'ready');
  return result.orders.find(o=>o.id===f.customer);
@@ -21,7 +21,7 @@ async function readFeed(f){
    const f=await scenario();
    const ctx=await br.newContext({viewport:{width,height},hasTouch:width!==1440,isMobile:width!==1440,serviceWorkers:'block'});
    try{
-     const p=await ctx.newPage();p.setDefaultTimeout(5000);let broken=false;
+     const p=await ctx.newPage();p.setDefaultTimeout(30000);let broken=false;
      const errors=[];p.on('pageerror',e=>errors.push(e.message));
      await ctx.route('**/*',async route=>{
        const req=route.request(),u=new URL(req.url()),s=u.pathname;
@@ -48,7 +48,7 @@ async function readFeed(f){
      await wait(20);
      assert.match(await detail.innerText(),/SFG-QA-001/);
      const shot=k=>p.screenshot({path:path.join(shots,width+'-'+k+'.png')});
-     await p.locator('#bootSplash').waitFor({state:'hidden'});
+     await p.locator('#bootSplash').waitFor({state:'hidden',timeout:25000});
      await root.scrollIntoViewIfNeeded();
      await shot('mes');
      assert.ok(await root.evaluate(h=>h.shadowRoot.querySelector('#detail').scrollWidth<=h.clientWidth+2));

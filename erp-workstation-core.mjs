@@ -1286,7 +1286,7 @@ export function mesSnapshot(sql,orders,now){
       if(!execution.has(workId)){
         const jobs=[...sql.exec('SELECT id,job FROM floor_batches WHERE order_id=?',workId)];
         // The first native batch carries any previous manual quantity in openingQuantity.
-        const manual=!jobs.length&&!links.has(id)?orderWorkRow(sql,workId)?.progress:null;
+        const manual=!jobs.length?orderWorkRow(sql,workId)?.progress:null;
         const batches=jobs.map(row=>{
           const job=JSON.parse(row.job);
           if(job.orderId!==workId||job.productId!==o.productId||job.orderQuantity!==o.planned)throw Error('source mismatch');
@@ -1312,6 +1312,13 @@ export async function workstationStorage(request,storage) {
   let committed=false;
   try {
     const payload=await request.json();
+    if(payload.kind==='mes-links'){
+      if(!orderProgressRoles.includes(payload.actorRole))reject(403,'此角色不可查看製造摘要。');
+      const ids=new Set(payload.ids);
+      const linked=[...storage.sql.exec('SELECT customer_id,assembly_id FROM floor_order_links')]
+        .filter(x=>ids.has(x.customer_id)&&!ids.has(x.assembly_id)).map(x=>x.assembly_id);
+      return Response.json({linked});
+    }
     if(payload.kind==='mes'){
       if(!orderProgressRoles.includes(payload.actorRole))reject(403,'此角色不可查看製造摘要。');
       return Response.json({rows:mesSnapshot(storage.sql,payload.orders,Date.now())});

@@ -127,9 +127,14 @@ def main():
         print(f"MES read: {len(mes_rows)} rows, {len(mes)} distinct UUIDs", flush=True)
         if len(mes) != len(mes_rows):
             raise RuntimeError("MES identity duplicate")
-        with urlopen(Request("https://green-wave-c22f.vic-e93.workers.dev/api/orders/list?limit=500",
+        with urlopen(Request("https://green-wave-c22f.vic-e93.workers.dev/api/orders/list?scope=customer",
                             headers={"Authorization": f"Bearer {token}", "User-Agent": user_agent}), timeout=45) as response:
-            feed = json.load(response)["orders"]
+            result = json.load(response)
+            feed = result["orders"]
+            if not result.get("customerFeed") or result.get("truncated") or len(feed) != result["count"]:
+                raise RuntimeError("Incomplete customer order feed")
+            if len({r["id"].lower() for r in feed}) != len(feed):
+                raise RuntimeError("Duplicate original IDs in customer order feed")
         print(f"CRM feed: {len(feed)} rows, {sum('mes' in r for r in feed)} summaries", flush=True)
         matched = 0
         for item in feed:
@@ -145,8 +150,8 @@ def main():
                 print("MES inconsistent fields", *mismatched, flush=True)
                 raise RuntimeError("MES and ERP customer feed need recheck")
             matched += 1
-        if mes and not matched and any(row["kind"] != "assembly" for row in mes_rows):
-            raise RuntimeError("No common customer orders for MES verification")
+        if matched != sum(row["kind"] != "assembly" for row in mes_rows):
+            raise RuntimeError("Customer coverage mismatch in MES verification")
         print(f"MES authenticated read: {len(mes)} open rows, {matched} matching CRM feed rows, "
               f"{sum(r['done'] is not None for r in mes_rows)} with quantities, "
               f"{sum(r['review'] for r in mes_rows)} for review, "

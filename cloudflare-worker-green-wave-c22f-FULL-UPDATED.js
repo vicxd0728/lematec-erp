@@ -175,6 +175,7 @@ export default {
     if (request.method === 'POST' && url.pathname === '/api/assembly/complete') {
       return erpAssemblyComplete(request, env, cors);
     }
+    if (request.method === 'POST' && url.pathname === '/api/orders/update') return crmShipment(request,env,cors);
     if (request.method === 'POST' && url.pathname === '/api/orders/create') {
       return erpB2bOrderCreate(request, env, cors);
     }
@@ -607,6 +608,18 @@ export class ProductionScheduleGuard {
 
   async fetch(request) {
     const url=new URL(request.url);
+    if(url.pathname==='/crm-claim'){
+      const signature=await request.text();
+      if(this.claiming)return new Response(null,{status:409});
+      this.claiming=true;
+      try{
+        const old=await this.storage.get('signature');
+        if(old&&old!==signature)return new Response(null,{status:409});
+        if(!old)await this.storage.put('signature',signature);
+        return new Response(null);
+      }finally{this.claiming=false;}
+    }
+    if(url.pathname==='/crm-create')return guardedCrmCreate(this,await request.json());
     if(url.pathname==='/order-operation')return this.orderOperation(request);
     if(url.pathname==='/workstation')return workstationStorage(request,this.storage);
     if(url.pathname==='/wi-drive')return instructionDriveStorage(request,this.storage);
@@ -679,7 +692,8 @@ export class ProductionScheduleGuard {
     const proxyClose=input.kind==='proxy'&&(input.body?.body?.archived===true||input.body?.body?.in_trash===true||input.body?.body?.properties?.['狀態']?.select?.name==='取消');
     const canResumeClose=(input.kind==='stock'&&['cancel','archive'].includes(input.body?.action))||proxyClose;
     const stockRequest=()=>new Request(input.url,{method:'POST',headers:input.headers,body:JSON.stringify(input.body)});
-    const result=await this.orderGate.run({key:input.key,signature:input.signature,cacheResult:input.kind==='proxy',
+    const recordResult=input.kind==='proxy'||input.kind==='crmShipment';
+    const result=await this.orderGate.run({key:input.key,signature:input.signature,cacheResult:recordResult,
       // Reversal uses the original transaction's atomic idempotency key. Its
       // exact-receipt readback is safe to resume; a Notion status PATCH is not.
       reconcile:canResumeReversal||canResumeClose?async()=>{
@@ -688,14 +702,15 @@ export class ProductionScheduleGuard {
           value:canResumeClose?{status:direct.status,body:await direct.clone().text()}:undefined}:{state:'unknown'};
       }:undefined,
       execute:async()=>{
-        if(input.kind==='proxy')direct=await guardedOrderProxy(input.body,this.env,cors);
+        if(input.kind==='crmShipment')direct=await writeCrmShipment(input.body,input.headers.Authorization.slice(7),cors);
+        else if(input.kind==='proxy')direct=await guardedOrderProxy(input.body,this.env,cors);
         else{
           const req=new Request(input.url,{method:'POST',headers:input.headers,body:JSON.stringify(input.body)});
           direct=input.kind==='workstation'?
             await erpWorkstation(req,this.env,cors,new URL(input.url),true):
             await erpOrderStockAction(req,this.env,cors,true);
         }
-        if(direct.ok)return {state:'confirmed',value:input.kind==='proxy'?{status:direct.status,body:await direct.clone().text()}:undefined};
+        if(direct.ok)return {state:'confirmed',value:recordResult?{status:direct.status,body:await direct.clone().text()}:undefined};
         const failure=await direct.clone().json().catch(()=>null);
         if(input.kind==='workstation'&&input.body?.type==='handoff'&&failure?.code==='handoff_source_changed')return {state:'confirmed'};
         if(failure?.code==='order_rejected_before_write'||failure?.startConflict?.receipt)return {state:'rejected-before-write'};
@@ -708,6 +723,7 @@ export class ProductionScheduleGuard {
       error:'原單操作結果尚未確認，系統已暫停這張單的後續修改。請保留原回執，聯繫管理人員核對。'},
       {status:409,headers:cors});
     if(result.replayed){
+      if(input.kind==='crmShipment')return writeCrmShipment(input.body,input.headers.Authorization.slice(7),cors,true);
       if(input.kind==='proxy'&&!(await guardedProxyReplayMatches(input.body)))return Response.json({object:'error',code:'order_replay_changed',
         message:'先前操作已記錄，但原訂單後來已有變更。請重新讀取並核對，勿直接重送。'},{status:409,headers:cors});
       return new Response(result.value.body,{status:result.value.status,headers:{...cors,'Content-Type':'application/json'}});
@@ -1237,24 +1253,41 @@ async function erpManagerPilot(request,env,cors,url) {
 async function mesOrderRows(env,orders,actorRole,commercial=false,preload=null){
   const scope=orders.filter(o=>o&&workstationOpenStatuses.includes(o.erpStatus)&&o.kind!=='other');
   if(!scope.length)return [];
-  const context=preload?await preload.context:await getSupabaseInventoryContext(env),org=context.organization.id;
+  const context=preload?.context?await preload.context:await getSupabaseInventoryContext(env),org=context.organization.id;
   const binding=env.PRODUCTION_SCHEDULE_GUARD;
   const stub=binding.get(binding.idFromName('erp-workstation:v1:'+org));
+  // Only verified completed assemblies may supply history. Keep them out of dispatch and live counts.
+  const historical=orders.filter(o=>o?.kind==='assembly'&&o.erpStatus==='已完成');
+  if(!commercial&&preload?.token){
+    const response=await stub.fetch('https://erp-internal/workstation',{method:'POST',
+      body:JSON.stringify({kind:'mes-links',actorRole,ids:scope.map(o=>o.id)})});
+    if(!response.ok)throw Error('links');
+    const {linked}=await response.json();
+    const resolve=async()=>{
+      while(linked.length){
+        const id=linked.shift();
+        if(!workstationId.test(id))continue;
+        const page=await corderRecoveryNotion(preload.token,id).catch(()=>null),o=workstationCandidate(page);
+        if(o?.id===id&&o.kind==='assembly'&&o.erpStatus==='已完成')historical.push(o);
+      }
+    };
+    await Promise.all(Array.from({length:Math.min(3,linked.length)},resolve));
+  }
   const detail=!commercial&&workstationRoles.includes(actorRole);
   const at=new Date().toISOString();
   const [snapshot,materials,resolved]=await Promise.all([
     stub.fetch('https://erp-internal/workstation',{method:'POST',body:JSON.stringify({
-      kind:'mes',actorRole,orders:scope.map(({id,kind,planned,productId})=>({id,kind,planned,productId}))
+      kind:'mes',actorRole,orders:scope.concat(historical).map(({id,kind,planned,productId})=>({id,kind,planned,productId}))
     })}).then(async r=>{if(!r.ok)throw Error('snapshot');return (await r.json()).rows;}),
-    readOrderReadiness(env,context,scope,preload?.inputs).catch(()=>[]),
+    readOrderReadiness(env,context,scope,preload?.inputs).catch(()=>null),
     commercial?scope:managerResolveOrderSkus(env,org,scope).catch(()=>scope)
   ]);
-  const byId=new Map(resolved.map(o=>[o.id,o])),progress=new Map(snapshot.map(r=>[r.id,r]));
-  const ready=new Map(materials.map(r=>[r.id,r]));
+  const byId=new Map(resolved.concat(historical).map(o=>[o.id,o])),progress=new Map(snapshot.map(r=>[r.id,r]));
+  const ready=new Map((materials||[]).map(r=>[r.id,r]));
   return scope.filter(o=>!commercial||o.kind!=='assembly').map(o=>{
     const p=progress.get(o.id),work=byId.get(p?.workId)||o;
     const check=ready.get(work.id);
-    const material=check?.state||(['待領料','待排程'].includes(work.erpStatus)?'unknown':null);
+    const material=check?.state||(!materials||['待領料','待排程'].includes(work.erpStatus)?'unknown':null);
     const review=!p||p.review;
     const row={id:o.id,at,planned:o.planned,status:o.erpStatus,material,review,
       done:review?null:p.done,sent:review?null:p.sent,rework:review?null:p.rework};
@@ -1280,7 +1313,7 @@ async function erpWorkstation(request,env,cors,url,orderGuarded=false) {
     if(operatorCode||!orderProgressRoles.includes(actorRole))return reply({error:'此角色不可查看製造總覽。'},403);
     try{
       const orders=await workstationOrderPages(erpBearerToken(request));
-      const rows=await mesOrderRows(env,orders,actorRole);
+      const rows=await mesOrderRows(env,orders,actorRole,false,{token:erpBearerToken(request)});
       return reply({orders:rows,readAt:new Date().toISOString()});
     }catch{return reply({error:'無法核對製造資料，請重新讀取。'},503);}
   }
@@ -1830,6 +1863,41 @@ async function erpStaffOutings(request, env, cors, url) {
   }
 }
 
+async function crmShipment(request,env,cors){
+  const token=erpBearerToken(request);
+  if(!token||token!==cleanText(env.NOTION_TOKEN||env.ERP_NOTION_TOKEN||'')||!(await erpClientAuthorized(request)))
+    return Response.json({error:'僅授權 CRM 連線可回寫。'},{status:403,headers:cors});
+  const b=await request.json().catch(()=>null);
+  const day=b?.shipDate;
+  if(!b||b.operation!=='update-status'||b.humanConfirmed!==true||!workstationId.test(b.orderId)||
+    !workstationId.test(b.operationId)||!cleanText(b.orderNo)||!Number.isFinite(Date.parse(b.expectedUpdatedAt))||
+    b.expectedStatus!=='待出貨'||b.status!=='已完成'||!/^\d{4}-\d{2}-\d{2}$/.test(day)||
+    !Number.isFinite(Date.parse(day))||new Date(day).toISOString().slice(0,10)!==day||day>taipeiISOString().slice(0,10))
+    return resp400(cors,'僅可確認待出貨原單，請填有效實際出貨日。其他狀態請回 ERP 原單處理。');
+  return guardedOrderOperation(request,env,cors,b.orderId,'crmShipment',{
+    requestId:b.operationId,orderId:b.orderId.toLowerCase(),orderNo:cleanText(b.orderNo),shipDate:day,expectedUpdatedAt:b.expectedUpdatedAt
+  });
+}
+async function writeCrmShipment(b,token,cors,verifyOnly=false){
+  const rejection=error=>Response.json({code:'order_rejected_before_write',error},{status:409,headers:cors});
+  const unknown=()=>Response.json({error:'出貨結果待核對，請查 ERP 原單。'},{status:503,headers:cors});
+  const read=async()=>{
+    const page=await corderRecoveryNotion(token,b.orderId),row=workstationCandidate(page);
+    if(!row||!['domestic','overseas'].includes(row.kind)||row.id!==b.orderId||row.number!==b.orderNo)return null;
+    return {status:row.erpStatus,day:page.properties['實際出貨日']?.date?.start,version:page.last_edited_time};
+  };
+  const confirmed=r=>r?.status==='已完成'&&r.day===b.shipDate;
+  const success=()=>respOK(cors,{ok:true,updated:true,readBack:true,orderId:b.orderId,orderNo:b.orderNo,status:'已完成',shipDate:b.shipDate});
+  let row;
+  try{row=await read();}catch{return rejection('無法讀取原單，請重新整理。');}
+  if(verifyOnly)return confirmed(row)?success():rejection('原單已變更，請重新讀取。');
+  if(!row||row.status!=='待出貨'||row.version!==b.expectedUpdatedAt||row.day&&row.day!==b.shipDate)
+    return rejection('原單已變更或非待出貨，請重新整理並核對日期。');
+  try{
+    await corderRecoveryNotion(token,b.orderId,{'實際出貨日':{date:{start:b.shipDate}},'狀態':{select:{name:'已完成'}}});
+    return confirmed(await read())?success():unknown();
+  }catch{return unknown();}
+}
 async function erpB2bOrderCreate(request, env, cors) {
   try {
     if (!(await erpClientAuthorized(request))) return unauthorizedErpClient(cors);
@@ -1851,31 +1919,80 @@ async function erpB2bOrderCreate(request, env, cors) {
     if (!productPageId && productCode) {
       const materialPages = await notionQueryAll(token, BOARD_DB.materials);
       const normalizedCode = productCode.toLowerCase();
-      const material = materialPages.find((page) => {
+      const materials = materialPages.filter((page) => {
         const code = cleanText(page?.properties?.['料件編號']?.rich_text?.[0]?.plain_text || page?.properties?.['料件編號']?.title?.[0]?.plain_text || page?.properties?.['Name']?.title?.[0]?.plain_text).toLowerCase();
         return code === normalizedCode;
       });
+      if(materials.length>1)return resp400(cors,'料號對應多筆資料，請先核對 ERP 料件。');
+      const material=materials[0];
       if (!material) return resp400(cors, `ERP 找不到料號：${productCode}`);
       productPageId = material.id;
     }
-    const existingPages = await notionQueryAll(token, BOARD_DB.orders);
-    const sameNumber = existingPages.filter(page => cleanText(page?.properties?.['訂單號']?.title?.map(x=>x.plain_text??x.text?.content).join('')) === orderNo);
-    if (sameNumber.length) {
-      const matches = sameNumber.filter(page=>{
-        const p=page.properties, product=p['成品'], pi=cleanText(order.piNo || order.pi_no);
-        return !page.archived&&!page.in_trash&&product?.relation?.length===1&&!product.has_more&&
-          canonicalNotionId(product.relation[0].id)===canonicalNotionId(productPageId)&&
-          cleanText(p['客戶名稱']?.select?.name)===customerName&&p['訂購數量']?.number===quantity&&
-          p['交期']?.date?.start===deadline&&
-          cleanText(p['訂單類型']?.select?.name)===(cleanText(order.orderType || order.order_type)||'國外')&&
-          !['取消','已取消','作廢'].includes(propSelect(p,'狀態'))&&
-          (!pi||cleanText(p['PI單號']?.rich_text?.[0]?.plain_text)===pi);
-      });
-      if (matches.length!==1) return Response.json({error:'同號訂單無法唯一對應，請核對 ERP 原單的客戶、品項、件數與交期。未新增訂單。'}, {status:409,headers:jh(cors)});
-      const existing=matches[0];
-      return respOK(cors, { ok: true, idempotent: true, formalOrderCreated: true, orderId: existing.id, orderNo });
-    }
+    if(!workstationId.test(productPageId)||!Number.isSafeInteger(quantity))return resp400(cors,'請核對料號與整數件數。');
+    const price=order.unitPrice??order.unit_price;
+    const item={orderNo,customerName,productPageId:productPageId.toLowerCase(),quantity,deadline,
+      orderType:cleanText(order.orderType||order.order_type)||'國外',piNo:cleanText(order.piNo||order.pi_no),
+      note:cleanText(order.note||order.notes),unitPrice:price==null||price===''?null:Number(price)};
+    if(!['國內','國外'].includes(item.orderType)||item.note.length>2000||item.unitPrice!==null&&(!Number.isFinite(item.unitPrice)||item.unitPrice<0))
+      return resp400(cors,'請核對訂單類型、單價及備註長度。');
+    const signature=await sha256Short(JSON.stringify(item)),draft=cleanText(body.artifactId);
+    const key=draft?await sha256Short('draft:'+draft):signature;
+    const guard=env.PRODUCTION_SCHEDULE_GUARD;
+    if(!guard)return resp500(cors,'建單保護服務無法連線，未建立訂單。');
+    const name=await sha256Short(orderNo);
+    const stub=guard.get(guard.idFromName('crm-number:v1:'+name));
+    const response=await stub.fetch('https://erp-internal/crm-create',{method:'POST',
+      body:JSON.stringify({item,key,signature,token,claim:!!draft,append:!!draft&&body.appendLine===true})});
+    return new Response(response.body,{status:response.status,headers:jh(cors)});
+  } catch {
+    return resp500(cors,'建立結果待核對。請保留原草稿並核對 ERP 原單，勿另建草稿。');
+  }
+}
 
+// One durable owner per displayed order number. Only hashes and original IDs persist.
+async function guardedCrmCreate(owner,{item:order,key,signature,token,claim,append}){
+  const {storage}=owner;
+  const error=(message,status=409)=>Response.json({error:message},{status});
+  const pending='上次建立結果待核對。請沿用原草稿查詢，勿重複建立。';
+  if(owner.creating)return error('同單正在建立，請稍後用原草稿核對。');
+  owner.creating=true;
+  try{
+    const {orderNo,customerName,productPageId,quantity,deadline}=order;
+    const before=await storage.get('pending'),saved=await storage.get('ok:'+key);
+    if(before&&(before.key!==key||before.signature!==signature))return error(pending);
+    if(saved&&saved.signature!==signature)return error('草稿已用於其他內容，請核對 ERP 原單。');
+    const pages=await notionQueryAll(token,BOARD_DB.orders,{property:'訂單號',title:{equals:orderNo}});
+    const txt=xs=>cleanText((xs||[]).map(x=>x.plain_text??x.text?.content).join(''));
+    const same=pages.filter(p=>txt(p.properties?.['訂單號']?.title)===orderNo);
+    const group=p=>!p.archived&&!p.in_trash&&!['取消','已取消','作廢'].includes(propSelect(p.properties,'狀態'))&&
+      cleanText(p.properties['客戶名稱']?.select?.name)===customerName&&propSelect(p.properties,'訂單類型')===order.orderType&&
+      txt(p.properties['PI單號']?.rich_text)===order.piNo;
+    const product=p=>p.properties['成品']?.relation?.length===1&&!p.properties['成品'].has_more&&
+      canonicalNotionId(p.properties['成品'].relation[0].id)===canonicalNotionId(productPageId);
+    const matches=same.filter(p=>group(p)&&product(p)&&p.properties['訂購數量']?.number===quantity&&
+      p.properties['交期']?.date?.start===deadline&&(p.properties['產品單價']?.number??null)===order.unitPrice&&
+      txt(p.properties['業務備註']?.rich_text)===order.note);
+    const confirm=async(id,idempotent)=>{
+      await storage.put('ok:'+key,{signature,id});
+      await storage.delete('pending');
+      return Response.json({ok:true,idempotent,formalOrderCreated:true,orderId:id,orderNo});
+    };
+    const conflict='同號訂單資料不同或無法唯一核對，未新增。請查原單、單價與備註；不同產品請明確勾選追加。';
+    if(saved&&matches[0]?.id!==saved.id)return error(conflict);
+    if(matches.length>1)return error(conflict);
+    if(!matches.length){
+      if(before||saved)return error(pending);
+      if(same.length&&(!append||same.some(p=>!group(p)||product(p)||p.properties['成品']?.relation?.length!==1||p.properties['成品'].has_more)))return error(conflict);
+      if(!same.length&&append)return error('找不到相同單號的原單，未追加。');
+    }
+    if(claim){
+      const guard=owner.env.PRODUCTION_SCHEDULE_GUARD;
+      const lock=guard.get(guard.idFromName('crm-draft:v1:'+key));
+      const result=await lock.fetch('https://erp-internal/crm-claim',{method:'POST',body:signature});
+      if(!result.ok)return error('此草稿已用於其他訂單或內容，請先核對原單。');
+    }
+    if(matches.length)return await confirm(matches[0].id,true);
+    await storage.put('pending',{key,signature});
     const properties = {
       '訂單號': { title: [{ text: { content: orderNo } }] },
       '客戶名稱': { select: { name: customerName } },
@@ -1904,13 +2021,13 @@ async function erpB2bOrderCreate(request, env, cors) {
       body: JSON.stringify({ parent: { database_id: BOARD_DB.orders }, properties }),
     });
     const payload = await responseJson(response);
-    if (!response.ok || payload.object === 'error') {
-      return new Response(JSON.stringify({ error: payload.message || 'B2B order creation failed', detail: payload }), { status: response.status, headers: jh(cors) });
+    if(!response.ok||!workstationId.test(payload?.id)){
+      if([400,401,403,404,422,429].includes(response.status))await storage.delete('pending');
+      return error(response.ok||response.status>=500?pending:'ERP 未接受建立，請核對原資料與權限。',response.ok?502:response.status);
     }
-    return respOK(cors, { ok: true, formalOrderCreated: true, idempotent: false, orderId: payload.id, orderNo });
-  } catch (error) {
-    return resp500(cors, error.message);
-  }
+    return await confirm(payload.id,false);
+  }catch{return error(pending,500);}
+  finally{owner.creating=false;}
 }
 
 async function erpB2bOrderList(request, env, cors) {
@@ -1926,11 +2043,13 @@ async function erpB2bOrderList(request, env, cors) {
     const context=getSupabaseInventoryContext(env).catch(()=>null);
     const preload={context,inputs:context.then(c=>c?readMaterialInputs(env,c):null).catch(()=>null)};
     const pages = await notionQueryAll(token, BOARD_DB.orders);
+    const customerFeed=url.searchParams.get('scope')==='customer';
+    const candidates=pages.map(workstationCandidate);
     const rows = pages.map((page) => {
       const props = page.properties || {};
       return {
         id: page.id,
-        orderNo: cleanText(props['訂單號']?.title?.[0]?.plain_text),
+        orderNo: cleanText(props['訂單號']?.title?.map(x=>x.plain_text??x.text?.content).join('')),
         customerName: cleanText(props['客戶名稱']?.select?.name),
         quantity: Number(props['訂購數量']?.number || 0),
         unitPrice: props['產品單價']?.number ?? null,
@@ -1945,13 +2064,15 @@ async function erpB2bOrderList(request, env, cors) {
         updatedAt: cleanText(page.last_edited_time),
       };
     }).filter((row) => (!orderNoFilter || row.orderNo === orderNoFilter) && (!customerFilter || row.customerName.toLowerCase().includes(customerFilter)));
-    rows.sort((a, b) => String(b.updatedAt || b.createdAt).localeCompare(String(a.updatedAt || a.createdAt)));
-    const pageRows=rows.slice(0,limit);
+    rows.sort((a,b)=>(Date.parse(b.updatedAt||b.createdAt)||0)-(Date.parse(a.updatedAt||a.createdAt)||0));
+    const ids=new Set(candidates.filter(o=>o&&['overseas','domestic'].includes(o.kind)).map(o=>o.id));
+    // CRM already renders progressively. Do not truncate open orders or their history before classification.
+    const pageRows=customerFeed?rows.filter(r=>ids.has(r.id.toLowerCase())):rows.slice(0,limit);
     // Do not delay the existing customer feed indefinitely if the optional projection is offline.
     let timer;
     try{
       const progress=await Promise.race([
-        mesOrderRows(env,pages.map(workstationCandidate),'sales',true,preload),
+        mesOrderRows(env,candidates,'sales',true,preload),
         new Promise(resolve=>{timer=setTimeout(()=>resolve([]),4500);})
       ]);
       const summaries=new Map(progress.map(row=>[row.id,row]));
@@ -1961,7 +2082,9 @@ async function erpB2bOrderList(request, env, cors) {
       }
     }catch{/* ERP order data stays available without MES. */}
     finally{clearTimeout(timer);}
-    return respOK(cors, { ok: true, source: 'notion', fetchedAt: taipeiISOString(), count: pageRows.length, orders: pageRows });
+    const mesPartial=pageRows.some(o=>workstationOpenStatuses.includes(o.status)&&(!o.mes||o.mes.material==='unknown'));
+    return respOK(cors, { ok: true, source: 'notion', fetchedAt: taipeiISOString(), count: pageRows.length, orders: pageRows,
+      customerFeed,mesPartial,sourceCount:rows.length,truncated:!customerFeed&&rows.length>pageRows.length });
   } catch (error) {
     return resp500(cors, error.message);
   }
@@ -5328,6 +5451,7 @@ const ERP_ROUTE_ROLES = {
   '/api/notes/shadow/delete': ['vic', 'manager', 'sales', 'warehouse', 'purchase', 'qc', 'ai'],
   '/api/notes/write': ['vic', 'manager', 'sales', 'warehouse', 'purchase', 'qc', 'ai'],
   '/api/orders/create': ['vic', 'manager', 'sales', 'purchase'],
+  '/api/orders/update': ['system'],
   '/api/assembly/complete': ['vic', 'manager', 'qc'],
   '/api/shopee/transfer': ['vic', 'manager', 'warehouse', 'purchase', 'sales'],
   '/api/reliability/mirror/enqueue': ['vic', 'manager', 'sales', 'warehouse', 'purchase', 'qc', 'ai'],
