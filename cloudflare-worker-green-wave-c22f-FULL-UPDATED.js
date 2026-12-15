@@ -1107,7 +1107,7 @@ function managerOrder(order,{daily,progress,readiness,shiftReports,slotCounts=sh
     {key:'review',label:'領料待核對',request:readiness.reason,source:'正式領料'}:
     ['待檢驗','待品檢'].includes(order.erpStatus)?{key:'qc',label:order.erpStatus,request:'請核對原單的檢驗進度',source:'正式工單'}:null;
   return {id:order.id,number:order.number,sku:order.sku,kind:order.kind,erpStatus:order.erpStatus,due:order.due,planned:order.planned,
-    owner:managerOrderOwners[order.kind],label:managerOrderLabels[order.kind],daily:daily?.target??null,
+    startAt:orderWork?.plan?.startAt||null,assignment:daily?.plan?.assignment||null,planVersion:daily?.plan?.version||0,owner:managerOrderOwners[order.kind],label:managerOrderLabels[order.kind],daily:daily?.target??null,
     done:daily&&(daily.quantity!==0||daily.activeMs>0||reported)?daily.quantity:null,cumulative:progress?.quantity??orderWork?.progress?.quantity??null,
     activeMs:progress?.activeMs??null,shiftReports,pickingNumber,safety,...(batches?{batches}:{})};
 }
@@ -1191,12 +1191,13 @@ async function erpManagerWorkspace(request,env,cors,url){
       const day=floor.period.day;
       const tomorrow=new Date(Date.parse(day+'T00:00:00Z')+86400000).toISOString().slice(0,10);
       const readiness=new Map((checks||[]).map(row=>[row.id,row]));
-      const rows=orders.map(order=>managerOrder(order,{daily:floor.daily[order.id],progress:floor.totals[order.id],slotCounts:floor.reporting?.[order.id]?.slots,
-        orderWork:floor.orderWork[order.id],readiness:readiness.get(order.id),batches:floor.managerBatches?.[order.id]}));
+      const rows=orders.map(order=>({workId:floor.links?.[order.id]?.id||order.id,...managerOrder(order,{daily:floor.daily[order.id],progress:floor.totals[order.id],slotCounts:floor.reporting?.[order.id]?.slots,
+        orderWork:floor.orderWork[order.id],readiness:readiness.get(order.id),batches:floor.managerBatches?.[order.id]})}));
       const tomorrowOrders=rows.flatMap(row=>{
+        if(row.workId!==row.id)return [];
         const startAt=floor.orderWork[row.id]?.plan?.startAt;
         return workstationFloorStatus(row.erpStatus)&&startAt&&managerWorkDay.format(new Date(startAt))===tomorrow?
-          [{...row,startAt,daily:null,done:null}]:[];
+          [{...row,startAt,daily:null,done:null,assignment:null}]:[];
       }).sort((a,b)=>a.startAt.localeCompare(b.startAt)||a.id.localeCompare(b.id));
       const first=tomorrowOrders[0];
       source={day,updatedAt:new Date().toISOString(),orders:rows,tomorrowOrders,
@@ -1397,7 +1398,8 @@ async function erpWorkstation(request,env,cors,url,orderGuarded=false) {
   }
   const transfer=write&&command?.type==='handoff';
   if(transfer&&!['manager','vic'].includes(actorRole)&&(floorView||!['purchase','warehouse'].includes(actorRole)))return reply({error:'請由廠長或 Vic 確認送檢。'},403);
-  if(write&&floorView&&!orderWork&&!staffing&&!planningCommand&&!markStarted&&!markIssued&&!transfer&&!floorActions.includes(command?.type))return reply({error:'此操作須由主管在 ERP 處理。'},403);
+  if(write&&command?.type==='void_time'&&!['vic','manager'].includes(actorRole))return reply({error:'僅限廠長或 Vic 作廢指定工時。'},403);
+  if(write&&floorView&&command?.type!=='void_time'&&!orderWork&&!staffing&&!planningCommand&&!markStarted&&!markIssued&&!transfer&&!floorActions.includes(command?.type))return reply({error:'此操作須由主管在 ERP 處理。'},403);
   const lookup=instructions&&request.method==='GET'&&url.searchParams.get('feedback')==='all'?cleanText(url.searchParams.get('lookup')):'';
   let id=cleanText(write?command?.orderId:url.searchParams.get('id')).toLowerCase();
   if((summary||read||write)&&!lookup&&!workstationId.test(id))return reply({error:'缺少有效的原訂單 ID。'},400);
@@ -1470,7 +1472,7 @@ async function erpWorkstation(request,env,cors,url,orderGuarded=false) {
       const readinessById=new Map((readiness||[]).map(order=>[order.id,order]));
       const todayIds=Array.isArray(data.todayIds)?new Set(data.todayIds):null;
       return reply({source:'notion',readAt:new Date().toISOString(),reportPeriod:data.period,orders:orders.map(order=>({...order,
-        ...(todayIds?{todayWork:todayIds.has(order.id),linkedWork:!!data.links?.[order.id]}:{}),
+        ...(todayIds?{todayWork:todayIds.has(order.id),...(data.assignments?.[order.id]?{assignment:data.assignments[order.id]}:{}),linkedWork:!!data.links?.[order.id]}:{}),
         progress:erpPlanning||independent||order.kind==='assembly'?data.totals[order.id]||
           (!data.links?.[order.id]&&data.orderWork?.[order.id]?.progress?{quantity:data.orderWork[order.id].progress.quantity}:null):null,reporting:data.reporting?.[order.id]||null,
         ...(showReadiness?{materialCheck:readinessById.get(order.id)||null}:{}),

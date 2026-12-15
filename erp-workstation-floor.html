@@ -451,13 +451,18 @@ html[data-hud]{
 @media(max-width:369px){
   .ws-single-count>button[type=submit]{grid-row:auto}
 }
+
+.ws-single-count [data-estimate]{min-height:44px;width:100%;box-sizing:border-box}
+.ws-actions select{width:100%;min-width:0;max-width:100%}
+.ws-actions details{min-width:0}
+.ws-rail-item{touch-action:manipulation}
 </style>
 <script defer src="/erp-workstation-floor.js"></script>
 <script defer src="/erp-instructions.js"></script>
 <script defer src="/erp-workstation.js"></script>
 </head>
 <body>
-<header><div class="header"><div class="brand"><strong>LEMATEC · 生管工作站</strong><span class="version"><span data-floor-version>V.19</span> · <span data-floor-build>ERP V.LOCAL</span></span></div>
+<header><div class="header"><div class="brand"><strong>LEMATEC · 生管工作站</strong><span class="version"><span data-floor-version>V.20</span> · <span data-floor-build>ERP V.LOCAL</span></span></div>
   <div class="session"><button type="button" id="hud-mode" aria-pressed="false" title="切換戰術儀表與原版介面">科技風</button><a class="erp-home-link" href="/">返回 ERP</a><span id="floor-person" hidden></span><button id="floor-logout" type="button" hidden>登出工作站</button></div></div></header>
 <main>
   <section id="floor-signin" class="card">

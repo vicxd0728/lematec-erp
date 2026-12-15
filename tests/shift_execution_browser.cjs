@@ -1,0 +1,67 @@
+// All reads and writes are intercepted and sent only to the in-memory fixture.
+const {chromium}=require(process.env.PLAYWRIGHT_CORE_PATH||'playwright-core');
+const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
+const scenario=require('./mes_projection.cjs');
+(async()=>{
+ const browser=await chromium.launch({headless:true,executablePath:process.env.QA_BROWSER_PATH});
+ try{for(const [width,height] of [[390,844],[1180,820],[820,1180],[1440,980]]){
+  const f=await scenario(),base='https://lematec-erp.pages.dev',errors=[],writes=[];
+  const ctx=await browser.newContext({viewport:{width,height},hasTouch:width!==1440,isMobile:width!==1440,serviceWorkers:'block'});
+  const p=await ctx.newPage();p.setDefaultTimeout(12000);
+  p.on('pageerror',e=>errors.push(e.message));
+  await ctx.addInitScript(()=>{localStorage.setItem('lt','fixture');localStorage.setItem('lr','manager');
+    sessionStorage.setItem('lematec_admin_pin_verified_manager','1');});
+  await ctx.route('**/*',async route=>{
+    const req=route.request(),u=new URL(req.url()),s=u.pathname;
+    const headers={'access-control-allow-origin':'*','access-control-allow-headers':'*'};
+    if(req.method()==='OPTIONS')return route.fulfill({headers});
+    if(u.origin===base){
+      if(s==='/manager/')return route.fulfill({contentType:'text/html',body:fs.readFileSync('preview/manager/index.html','utf8').replace('data-manager-runtime="local"','data-manager-runtime="erp"')});
+      if(s==='/workstation/')return route.fulfill({path:path.resolve('erp-workstation-floor.html')});
+      if(/^\/manager\/(app.js|style.css)$/.test(s))return route.fulfill({path:path.resolve('preview'+s)});
+      if(/^\/erp-[a-z-]+\.js$/.test(s))return route.fulfill({path:path.resolve(s.slice(1))});
+    }
+    if(/^\/api\/(workstation\/(orders|order|events|access)|manager\/(today|record))$/.test(s)){
+      const cmd=req.method()==='POST'?req.postDataJSON():null;
+      if(cmd)writes.push(cmd.action||cmd.type);
+      const res=await f.send(new Request(req.url(),{method:req.method(),headers:req.headers(),...(cmd?{body:req.postData()}:{})}));
+      const json=await res.json();if(!res.ok)errors.push(s+' '+json.error);
+      return route.fulfill({status:res.status,headers,json});
+    }
+    return route.abort();
+  });
+  const btn=name=>p.getByRole('button',{name,exact:true});
+  try{
+    await p.goto(base+'/manager/');
+    const row=p.locator('[data-order="'+f.source.id+'"]');
+    await row.getByText('安排人力',{exact:true}).click();
+    const form=p.locator('dialog[open]');
+    for(const [field,value] of [['今日目標件數','50'],['今日順位','1'],['負責人或組別','QA組'],['預計人數','4']])await form.getByLabel(field).fill(value);
+    await form.getByLabel('預排產線').selectOption('line1');
+    await btn('儲存今日安排').click();
+    await row.getByText(/順位 1.*QA組/).waitFor();
+    await btn('收班確認').click();
+    for(const field of ['已完待檢','合格待入庫','未完待續','接手人','首批備料及安排'])await form.getByLabel(field).fill('QA-'+field);
+    await btn('儲存收班確認').click();await p.getByText(/接手人 · QA-接手人/).waitFor();
+    await p.reload();await p.getByText(/接手人 · QA-接手人/).waitFor();
+    await row.getByText('工時與報工',{exact:true}).click();
+    await p.getByText(/順位 1.*QA組/).first().waitFor();
+    await btn('75%').click();await btn('中途回報（繼續計時）').click();
+    await p.getByText(/本批估計 75% · 實報 20 件/).waitFor();
+    await p.getByText('誤開工 · 停表並作廢',{exact:true}).click();
+    await p.getByLabel('作廢原因').fill('QA-錯單');p.once('dialog',d=>d.accept());
+    await btn('確認作廢工時').click();
+    await btn('開始生產').waitFor();
+    await p.reload();await btn('開始生產').waitFor();
+    assert.equal(await p.getByText(/本批估計 75%/).count(),0);
+    const b=(await f.call('/api/workstation/order?view=floor&id='+f.source.id,'manager')).batches[0];
+    assert.equal(b.activeMs,0);assert.equal(b.quantity,20);assert.equal(b.status,'paused');
+    assert.equal(b.events.at(-1).reason,'QA-錯單');
+    assert.deepEqual(writes,['daily-plan','handover-save','estimate','void_time']);
+    assert.deepEqual(errors,[]);
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+    console.log(width,'PASS manager assignment + closing readback + estimate + void time, no extra writes');
+  }catch(e){console.log(width,errors,writes,(await p.locator('body').innerText()).slice(-620));throw e}
+  finally{await ctx.close();f.close()}
+ }}finally{await browser.close()}
+})().catch(e=>{console.error(e);process.exitCode=1});

@@ -5,6 +5,7 @@ const {randomUUID}=require('node:crypto');
 const {readFileSync}=require('node:fs');
 const path=require('node:path');
 const vm=require('node:vm');
+require('./shift_execution.cjs');
 
 test('manager display resolves only unique original product links and keeps uncertain SKU blank',async()=>{
   const {fillMissingOrderSkus}=await import('../erp-order-readiness.mjs');

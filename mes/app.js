@@ -153,11 +153,11 @@ function draw(){
   const test=Object.hasOwn(lines,filter)?r=>!r.review&&r.batches.some(b=>b.line===filter):metrics.find(m=>m[0]===filter)?.[2]||(()=>true);
   const term=$('query').value.trim().toLowerCase();
   const rows=scope.filter(r=>test(r)&&[r.number,r.sku,r.workNo,r.orderNumber,r.owner,r.issue,...(r.lines||[]).map(l=>l.code)].join(' ').toLowerCase().includes(term));
-  if(!task)rows.sort((x,y)=>view==='plan'?(plan(x)?.floorPlan?.startAt||'9999').localeCompare(plan(y)?.floorPlan?.startAt||'9999')||(x.due||'9999').localeCompare(y.due||'9999'):Number(urgent(y))-Number(urgent(x))||(x.due||'9999').localeCompare(y.due||'9999'));
+  if(!task)rows.sort((x,y)=>view==='plan'?(plan(x)?.daily?.plan?.assignment?.rank??1000)-(plan(y)?.daily?.plan?.assignment?.rank??1000)||(plan(x)?.floorPlan?.startAt||'9999').localeCompare(plan(y)?.floorPlan?.startAt||'9999')||(x.due||'9999').localeCompare(y.due||'9999'):Number(urgent(y))-Number(urgent(x))||(x.due||'9999').localeCompare(y.due||'9999'));
   if(!selected&&rows.length)selected=rows[0].id;
   const row=rows.find(r=>r.id===selected);
   const noData=task&&taskError?'待辦讀取失敗，請重新讀取。':planError&&view==='plan'&&['pending','ready'].includes(filter)?'尚未取得領料與排程資料。':'沒有符合的紀錄。';
-  $('count').textContent=task&&taskError?'待辦未取得':rows.length+' / '+scope.length+(task?' 件異常 · 期限近的在前':view==='overview'?' 張原單 · 優先顯示異常':view==='plan'?' 張工單 · 依預計開工時間排列':' 張工單 · 已合併關聯報工');
+  $('count').textContent=task&&taskError?'待辦未取得':rows.length+' / '+scope.length+(task?' 件異常 · 期限近的在前':view==='overview'?' 張原單 · 優先顯示異常':view==='plan'?' 張工單 · 依順位及預計開工時間排列':' 張工單 · 已合併關聯報工');
   const scroll=$('rows').scrollTop;
   $('rows').innerHTML=rows.map(r=>'<button class="row" data-select="'+esc(r.id)+'" aria-pressed="'+(row===r)+'">'+(task?caseRow(r):orderRow(r))+'</button>').join('')||'<p class="empty">'+noData+'</p>';
   $('rows').scrollTop=scroll;
@@ -166,9 +166,12 @@ function draw(){
 function caseRow(r){
   return '<span><b>'+esc(r.orderNumber)+'</b><small>'+esc(r.owner)+'</small></span><span>'+esc(r.status)+'<small class="'+(late(r)?'risk':'')+'">'+esc(r.due||'未填期限')+'</small></span><span>'+esc(r.issue)+'</span>';
 }
+function staffLine(a){
+  return a?'<small>順位 '+fmt(a.rank)+' · '+esc(lines[a.line]||'待核對')+' · '+esc(a.lead)+' · 預計 '+fmt(a.crew)+' 人</small>':'';
+}
 function orderRow(r){
   const p=plan(r),work=view!=='overview';
-  return '<span><b>'+esc(work?r.workNo||r.number:r.number)+'</b><small>'+esc(r.sku||'料號待核對')+' · '+esc(work?'工單':kinds[r.kind])+'</small></span>'+
+  return '<span><b>'+esc(work?r.workNo||r.number:r.number)+'</b><small>'+esc(r.sku||'料號待核對')+' · '+esc(work?'工單':kinds[r.kind])+'</small>'+staffLine(p?.daily?.plan?.assignment)+'</span>'+
     '<span class="'+(urgent(r)?'risk':'ok')+'">'+esc(stage(r))+'<small class="'+(late(r)?'risk':'')+'">'+(view==='plan'&&!conflict(r)&&p?.floorPlan?'開工 '+dateTime(p.floorPlan.startAt):(late(r)?'逾期 ':'交期 ')+esc(r.due||'未填'))+'</small></span>'+
     '<span>'+fmt(r.done)+' / '+fmt(r.planned)+' 件'+bar(r.done,r.planned)+'<small>'+esc(r.status)+(r.workId&&r.workId!==r.id?' · 連結組立':'')+'</small></span>';
 }
@@ -192,9 +195,9 @@ function detail(r){
   html+='<div class="'+(urgent(r)?'warning':'block')+'"><b>'+esc(stage(r))+'</b>'+(r.reason?'<small>'+esc(r.reason)+'</small>':'')+r.lines.map(l=>'<div class="item"><b>'+esc(l.code)+'</b> · 缺 '+fmt(l.missing)+'<small>需求 '+fmt(l.needed)+' · 可用 '+fmt(l.stock)+'</small></div>').join('')+'</div>';
   if(p&&!conflict(r)){
     if(p.floorPlan)html+='<p>預計開工 '+dateTime(p.floorPlan.startAt)+'</p><small>最晚發料 '+dateTime(p.floorPlan.issueBy)+'</small>';
-    if(p.daily)html+='<p>今日報工 '+fmt(p.daily.quantity)+' / '+fmt(p.daily.target)+' 件</p>';
+    if(p.daily)html+='<p>今日報工 '+fmt(p.daily.quantity)+' / '+fmt(p.daily.target)+' 件</p>'+staffLine(p.daily.plan?.assignment);
   }
-  if(r.batches.length&&!r.review)html+='<h3>批次實績</h3>'+r.batches.map(b=>'<div class="pair item"><b>'+esc(lines[b.line]||'未指定產線')+' · 第 '+fmt(b.number)+' 批</b><span>'+esc(states[b.state]||'待核對')+' '+fmt(b.done)+' / '+fmt(b.planned)+'</span></div>').join('');
+  if(r.batches.length&&!r.review)html+='<h3>批次實績</h3>'+r.batches.map(b=>'<div class="pair item"><b>'+esc(lines[b.line]||'未指定產線')+' · 第 '+fmt(b.number)+' 批</b><span>'+esc(states[b.state]||'待核對')+' '+fmt(b.done)+' / '+fmt(b.planned)+(b.estimatePct==null?'':'<small>本批估計 '+fmt(b.estimatePct)+'%</small>')+'</span></div>').join('');
   const links=[];
   const waiting=missing(r)||pendingIssue(r);
   if(ok&&planner&&!planError&&p)links.push('<button type="button" data-plan="'+esc(w)+'" class="'+(!waiting&&!uncertain(r)?'primary':'')+'">'+(waiting?'查看排程':role==='production'?'安排今日工作':'安排與派工')+'</button>');
@@ -304,8 +307,15 @@ function renderPlanner(data,r){
     html+='<p>已安排今日工作，現場首次開工時建立批次。</p>';
   }else if(!ready)html+='<p class="warning">'+esc(s.block||'發料待核對，暫停派工。')+'</p>';
   if(cap>0&&(ready||s.customerProduction&&s.formalIssue)){
+    const a=d.plan?.assignment;
     html+='<form data-action="daily-plan"><label>今日目標件數<input name="target" type="number" inputmode="numeric" min="'+Math.max(1,d.quantity)+'" max="'+cap+'" required value="'+(d.target??cap)+'"></label>'+
       (s.customerProduction?'<label><input type="checkbox" name="materialsReady" required> 確認原單獨立生產，物料已備妥</label>':'')+
+      '<details><summary>'+(a?'調整今日順位與人力':'安排順位與人力（選填）')+'</summary>'+
+      '<label>今日順位<input name="rank" type="number" min="1" max="999" value="'+esc(a?.rank??'')+'"></label>'+
+      '<label>預排產線<select name="line"><option value="">請選擇</option><option value="line1" '+(a?.line==='line1'?'selected':'')+'>產線一</option><option value="line2" '+(a?.line==='line2'?'selected':'')+'>產線二</option></select></label>'+
+      '<label>負責人或組別<input name="lead" maxlength="40" value="'+esc(a?.lead||'')+'"></label>'+
+      '<label>預計人數<input name="crew" type="number" min="1" max="999" value="'+esc(a?.crew??'')+'"></label>'+
+      (a?'<label><input name="clearStaff" type="checkbox">取消今日人力安排，保留目標</label>':'')+'</details>'+
       '<small>今日目標只用來追蹤進度，不累加派工件數。</small><button>儲存今日目標</button></form>';
   }
   const current=work?.plan;
@@ -322,7 +332,7 @@ async function sendPlan(command,resume=false){
     !Object.hasOwn(planTypes,command.type)||command.type==='dispatch'&&!lead)return;
   const seq=generation;
   saving=true;$('plan-close').disabled=true;
-  panel.querySelectorAll('button,input').forEach(node=>node.disabled=true);
+  panel.querySelectorAll('button,input,select').forEach(node=>node.disabled=true);
   feedback('正在核對原單…');
   let stored=resume;
   try{
@@ -386,7 +396,17 @@ panel.addEventListener('submit',e=>{
   const form=e.target,type=form.dataset.action,f=new FormData(form);
   const at=name=>f.get(name)?f.get(name)+'+08:00':'';
   if(type==='dispatch')submitPlan(type,{batchQuantity:Number(f.get('batchQuantity')),windowFrom:at('windowFrom'),windowTo:at('windowTo')});
-  if(type==='daily-plan')submitPlan(type,{target:Number(f.get('target')),day:snapshot.daily.day,planVersion:snapshot.daily.plan?.version??0,...(f.has('materialsReady')?{materialsReady:true}:{})});
+  if(type==='daily-plan'){
+    const fields=['rank','line','lead','crew'],clear=f.has('clearStaff');
+    const any=fields.some(k=>f.get(k))||snapshot.daily.plan?.assignment;
+    if(!clear&&any&&fields.some(k=>!f.get(k)?.trim())){
+      form.querySelector('details').open=true;feedback('請補齊今日順位、產線、負責人及預計人數。');return;
+    }
+    if(clear&&!confirm('確認取消今日順位和人力安排？'))return;
+    submitPlan(type,{target:Number(f.get('target')),day:snapshot.daily.day,planVersion:snapshot.daily.plan?.version??0,
+      ...(clear?{assignment:null}:any?{assignment:{rank:Number(f.get('rank')),line:f.get('line'),lead:f.get('lead').trim(),crew:Number(f.get('crew'))}}:{}),
+      ...(f.has('materialsReady')?{materialsReady:true}:{})});
+  }
   if(type==='plan-order')submitPlan(type,{startAt:at('startAt'),issueBy:at('issueBy')});
 });
 // Use the manager service's existing case ID, version and receipt on every surface.

@@ -296,7 +296,13 @@ const csp=read('_headers').split('/mes/*')[1].split('Content-Security-Policy: ')
    await btn('續接原回執').click();
    await p.locator('[data-dispatch-summary]').filter({hasText:/已派工 35.*尚未派工 65/}).waitFor();
    assert.equal(simulated.length,2);assert.equal(simulated[0].requestId,simulated[1].requestId);
-   await btn('儲存今日目標').locator('..').locator('input[type=number]').fill('25');
+   await btn('儲存今日目標').locator('..').locator('input[name=target]').fill('25');
+   const staffing=p.locator('[data-action=daily-plan] details');
+   await staffing.locator('summary').click();
+   await staffing.locator('[name=rank]').fill('1');
+   await staffing.locator('[name=line]').selectOption('line2');
+   await staffing.locator('[name=lead]').fill('QA組');
+   await staffing.locator('[name=crew]').fill('3');
    await btn('儲存今日目標').click();
    await p.getByText(/今日完成 0／25/).first().waitFor();
    assert.equal(p.url(),base+'?order='+f.customer);
@@ -350,9 +356,12 @@ const csp=read('_headers').split('/mes/*')[1].split('Content-Security-Policy: ')
    await p.getByLabel('本次工作人數').fill('3');
    await btn('開始生產').click();
    const stop=btn('結束本次');
+   await p.getByText(/順位 1.*QA組/).first().waitFor();
+   await p.locator('[data-estimate]').fill('60');
    await stop.locator('..').locator('input[type=number]').fill('7');
    await stop.click();
    await watchDetail.getByText(/今日報工 7 \/ 28/).waitFor({timeout:9000});
+   await watchDetail.getByText(/本批估計 60%/).waitFor({timeout:9000});
    await watch.close();
    await p.goto(erpPlan());
    await p.getByText(/今日完成 7／28/).first().waitFor();

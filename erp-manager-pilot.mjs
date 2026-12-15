@@ -268,12 +268,24 @@ export function createManagerPilot(storage,{formal=false}={}) {
     const current=open.map(row=>[row.id,row.version]);
     if(JSON.stringify(current)!==JSON.stringify(command.openCases))problem(409,'未結異常剛有更新，請重新核對後再做收班確認。');
     if(formal&&source?.day!==day)problem(409,'日期已更新，請重新讀取。');
-    const nextOrder=formal?source.nextOrder:tomorrowOrder;
+    let nextOrder=formal?source.nextOrder:tomorrowOrder;
+    let review;
+    if(formal&&command.review!==undefined){
+      const r=command.review;
+      if(!r||typeof r!=='object')problem(422,'請重新核對收班內容。');
+      review={inspection:field(r.inspection,240,'已完待檢'),inbound:field(r.inbound,240,'合格待入庫'),
+        carry:field(r.carry,240,'未完待續'),receiver:field(r.receiver,40,'接手人'),prep:field(r.prep,240,'首批備料及安排')};
+      if(command.nextOrder!=null){
+        const first=source.tomorrowOrders.find(o=>o.id===command.nextOrder.id);
+        if(!first)problem(409,'選定首批已不在明日排程，請重新讀取。');
+        nextOrder={id:first.id,number:first.number,startAt:first.startAt};
+      }
+    }else if(formal&&receiptRecord('handover:'+day)?.review)problem(409,'已有逐項收班紀錄，請重新載入新版後再更新。');
     if(formal&&JSON.stringify(command.nextOrder??null)!==JSON.stringify(nextOrder??null)){
       problem(409,'明日首批排程已更新，請重新核對。');
     }
     const note=field(command.note,300,'待續或明日首批說明',open.length>0);
-    return {type:'handover',note,nextOrder:nextOrder?.number??null,...(formal?{nextOrderId:nextOrder?.id??null,nextStartAt:nextOrder?.startAt??null}:{}),
+    return {type:'handover',note,...(review?{review}:{}),nextOrder:nextOrder?.number??null,...(formal?{nextOrderId:nextOrder?.id??null,nextStartAt:nextOrder?.startAt??null}:{}),
       open:open.map(({id,orderNumber,owner,next,due,reviewAt})=>({id,orderNumber,owner,next,due,reviewAt}))};
   }
 
@@ -344,6 +356,7 @@ export function createManagerPilot(storage,{formal=false}={}) {
         return Response.json({day,dates:[today,tomorrow],synthetic:false,source:'erp',updatedAt:source.updatedAt,
           orders:day===today?source.orders:source.tomorrowOrders,
           cases:day===today?sortCases(casesFor(today)):[],
+          tomorrowChoices:source.tomorrowOrders.map(({id,number,sku,startAt})=>({id,number,sku,startAt})),
           handover:receiptRecord('handover:'+day),history:day===today?recentHandovers(today):[],nextOrder:source.nextOrder});
       }
       if(path==='/tasks'){
