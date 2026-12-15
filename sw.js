@@ -1,4 +1,4 @@
-const CACHE_NAME = 'lematec-erp-v141';
+const CACHE_NAME = 'lematec-erp-v142';
 const CORE_ASSETS = [
   './manifest.webmanifest',
   './erp-action-receipts.js',
@@ -37,34 +37,29 @@ self.addEventListener('fetch', (event) => {
 
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
-  if (url.origin === self.location.origin && (url.pathname === '/live' || url.pathname.startsWith('/live/'))) return;
-  if (url.origin === self.location.origin && (url.pathname === '/manager' || url.pathname.startsWith('/manager/'))) return;
-
-  if (request.mode === 'navigate') {
-    event.respondWith(
-      fetch(request, { cache: 'no-store' })
-        .then((response) => {
-          const responseCopy = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put('./index.html', responseCopy));
-          return response;
-        })
-        .catch(() => caches.match('./index.html') || caches.match('./'))
-    );
-    return;
-  }
-
-  // Prefer fresh app logic, including extracted helpers, while retaining offline fallback.
-  if (url.origin === self.location.origin && (url.pathname === '/' || url.pathname.endsWith('.html') || url.pathname.endsWith('/erp-action-receipts.js') || url.pathname.endsWith('/erp-purchase-ledger.js'))) {
-    event.respondWith(
-      fetch(request, { cache: 'no-store' })
-        .then((response) => {
-          if (!response.ok) throw new Error('Application logic unavailable');
-          const responseCopy = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(request, responseCopy));
-          return response;
-        })
-        .catch(() => caches.match(request) || caches.match('./index.html') || caches.match('./'))
-    );
+  if (url.origin !== self.location.origin || /^\/(?:live|manager|workstation|api)(?:\/|$)/.test(url.pathname)) return;
+  const home = url.pathname === '/' || url.pathname === '/index.html';
+  const navigation = request.mode === 'navigate';
+  if (navigation && !home) return;
+  if (home || url.pathname.endsWith('.html') || /^\/erp-[\w-]+\.js$/.test(url.pathname)) {
+    event.respondWith((async () => {
+      const key = home ? './index.html' : request;
+      let response;
+      try {
+        response = await fetch(request, { cache: 'no-store' });
+      } catch {
+        const saved = await caches.match(key, {cacheName:CACHE_NAME});
+        if (saved) return saved;
+        return new Response('目前離線，請恢復網路後重新整理 ERP。', {
+          status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+        });
+      }
+      if (!home && !response.ok) return (await caches.match(key, {cacheName:CACHE_NAME})) || response;
+      if (response.ok && !response.redirected && (!home || response.headers.get('content-type')?.includes('text/html'))) {
+        try { await (await caches.open(CACHE_NAME)).put(key, response.clone()); } catch { /* Quota must not block a fresh response. */ }
+      }
+      return response;
+    })());
     return;
   }
 
@@ -72,7 +67,7 @@ self.addEventListener('fetch', (event) => {
     caches.match(request).then((cached) => {
       const fetchPromise = fetch(request).then((response) => {
         const responseCopy = response.clone();
-        if (url.origin === self.location.origin) {
+        if (response.ok && !response.redirected) {
           caches.open(CACHE_NAME).then((cache) => cache.put(request, responseCopy));
         }
         return response;

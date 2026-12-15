@@ -79,10 +79,45 @@
     if(floor&&response.status===401)floor.expired(data.error,requestToken);
     return {data,status:response.status,ok:response.ok};
   }
+  // Keep the draft only in this session's DOM. Do not turn an unsubmitted draft into a receipt.
+  let heldDraft=null;
+  function holdDraft(reason){
+    const root=host(), status=root?.querySelector('[data-workstation-message]');
+    if(!status||!detail||!selected||pending||!editing())return false;
+    const batch=detail.batches.find(b=>b.job.workUnitId===activeBatch);
+    const count=root.querySelector('form.ws-single-count input[type=number]')?.value;
+    const enabled=[...root.querySelectorAll('button:enabled,input:enabled,textarea:enabled,select:enabled')];
+    enabled.forEach(el=>{el.disabled=true;});
+    const held=heldDraft={id:selected,batch,login:loginId(),enabled,status};
+    const note=element('span', (reason||'原單暫時無法使用。')+' '+(count?'已保留 '+count+' 件，':'已保留輸入，')+'尚未送出。請先核對原單和批次。');
+    const row=stack();
+    row.append(button('重新核對原單',()=>load(held.id,true,true)),button('放棄輸入並返回',()=>{
+      if(heldDraft!==held||syncing||!sameSession()||!confirm('確定放棄未送出的資料並返回清單？'))return;
+      heldDraft=null;detail=null;activeBatch=null;load(null);
+    }));
+    status.className='info-warn';status.replaceChildren(note,row);
+    held.note=note;
+    status.scrollIntoView({block:'center'});
+    return true;
+  }
+  function recheckDraft(result){
+    const held=heldDraft,old=held.batch,source=result.data?.source;
+    const next=result.data?.batches?.find(b=>b.job.workUnitId===old?.job.workUnitId);
+    if(!result.ok||held.login!==loginId()||!old||!next||selected!==held.id||source?.id!==held.id||
+       !source.writable||source.productId!==detail.source.productId||source.planned!==detail.source.planned||
+       source.erpStatus!==detail.source.erpStatus||old.version!==next.version||old.status!==next.status||
+       next.quantity!==old.quantity||next.job.quantity!==old.job.quantity){
+      held.note.textContent='原單仍無法確認或批次已變更。輸入仍保留，不能送出，請先與生管核對。';
+      return;
+    }
+    held.enabled.forEach(el=>{if(el.isConnected)el.disabled=false;});
+    heldDraft=null;
+    message('已核對相同原單與批次。請檢查保留的內容後再送出。');
+  }
   function initial(){
     if(!allowed())return;
     if(!sameSession()){
-      owner=token();role=activeRole();board=detail=selected=activeBatch=null;
+      heldDraft=null;owner=token();role=activeRole();board=detail=selected=activeBatch=null;
       queue=floor&&role==='warehouse'?'issue':'production';readAt=null;syncFailed=false;boardSort='due';reportPanelOpen=false;
       busy=false;filter='all';query='';pending=null;boardKind='all';boardPeriod=null;reportFilter='all';boardSlot='';
       railSearch='';railScroll=0;
@@ -142,12 +177,13 @@
   }
   async function load(id=selected,background=false,manual=false){
     if(busy||!sameSession())return;
+    if(heldDraft&&(!manual||!background||id!==heldDraft.id||heldDraft.login!==loginId()))return;
     if(background&&syncing)return;
     if(background&&pending){
       if(manual)message('請先續接原回執，再重新讀取。',true);
       return;
     }
-    if(floor&&background&&selected&&editing()){
+    if(floor&&background&&selected&&editing()&&!heldDraft){
       if(manual)message('表單仍在編輯中，已保留輸入。送出後會讀回最新資料。');
       return;
     }
@@ -162,15 +198,18 @@
     const sequence=++loadSequence;
     if(background){
       syncing=true;
-      if(manual)message('正在更新 ERP 資料…');
+      if(heldDraft)heldDraft.note.textContent='正在核對原單與批次…';
+      else if(manual)message('正在更新 ERP 資料…');
     }
     else{busy=true;render();message('正在讀取正式 ERP 資料…');}
     try{
       const history=floor?new URLSearchParams(location.search).get('history')==='1':embeddedHistory;
       const result=await api(selected?'order?id='+encodeURIComponent(selected)+(history?'&history=1':''):'orders');
       if(sequence!==loadSequence||!sameSession())return;
+      if(heldDraft){recheckDraft(result);return;}
       if(!result.ok){
         if(background&&result.status===404&&selected){
+          if(holdDraft(result.data.error))return;
           detail=null;render();message(result.data.error,true);return;
         }
         throw Error(result.data.error);
@@ -207,6 +246,7 @@
       if(manual)message('已重新讀取 ERP 資料。');
     }catch(error){
       if(sequence===loadSequence&&sameSession()){
+        if(heldDraft){heldDraft.note.textContent='核對失敗，已保留輸入。請稍後重新核對原單。';return;}
         if(!background){
           if(selected)detail=null;else board=null;
           render();
@@ -333,7 +373,7 @@
   }
   function render(){
     let main=host();
-    if(!main||!sameSession())return;
+    if(!main||!sameSession()||heldDraft)return;
     drawBoard=null;
     main.replaceChildren();
     if(floor&&selected&&!pending&&detail?.source.id===selected&&!new URLSearchParams(location.search).has('history')){
@@ -1554,7 +1594,7 @@
     }
   }
   function begin(type,batch,quantityDelta,extra){
-    if(pending||busy||!sameSession())return;
+    if(heldDraft||pending||busy||!sameSession())return;
     const requestId=crypto.randomUUID();
     const command={type,requestId,workUnitId:batch?.job.workUnitId||requestId,orderId:selected,
       expectedVersion:batch?.version||0,occurredAt:new Date().toISOString(),quantityDelta,...extra};
@@ -1729,5 +1769,5 @@
 
   window.erpWorkstation={allowed,initial,refreshEmbedded,editing,renderQc,openEmbedded(id,history=false,reportFocus=null,staffing=false){
     if(!floor&&allowed())embeddedOrderRequest={id,history,reportFocus,staffing};
-  },reset(){window.erpInstructions?.reset();loadSequence++;owner=role=board=detail=selected=activeBatch=pending=embeddedOrderRequest=embeddedReportFocus=null;busy=false;}};
+  },reset(){heldDraft=null;window.erpInstructions?.reset();loadSequence++;owner=role=board=detail=selected=activeBatch=pending=embeddedOrderRequest=embeddedReportFocus=null;busy=false;}};
 })();

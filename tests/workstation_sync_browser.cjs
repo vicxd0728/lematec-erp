@@ -131,7 +131,31 @@ fs.mkdirSync(process.env.QA_SHOTS,{recursive:true});
    await rail.locator('input').fill('');
  }
  await button('開始生產').click();
- await button('結束本次').waitFor();await p.waitForTimeout(250);await pos('結束本次');await snap('active');assert.equal(await p.locator('form:visible input[type=number]:visible').count(),1);
+ await button('結束本次').waitFor();await p.waitForTimeout(250);await pos('結束本次');await snap('active');
+ // A background request can start before the first keystroke, then resolve after it.
+ const qtyInput=button('結束本次').locator('..').locator('input[type=number]');
+ await p.evaluate(()=>document.activeElement?.blur());
+ let release,notify;
+ const started=new Promise(resolve=>{notify=resolve}),gate=new Promise(resolve=>{release=resolve});
+ const pattern='**/api/workstation/order?**';
+ const missing=async route=>{notify();await gate;await route.fulfill({status:404,json:{error:'此單已離開現場清單。'}})};
+ await p.route(pattern,missing);
+ await p.evaluate(()=>window.ticks.forEach(fn=>fn()));
+ await Promise.race([started,new Promise((_,reject)=>setTimeout(()=>reject(Error('no background read')),4000))]);
+ await qtyInput.fill('7');release();
+ await button('重新核對原單').waitFor();
+ assert.equal(await qtyInput.inputValue(),'7');assert.ok(await button('結束本次').isDisabled());
+ await snap('held');
+ await button('重新核對原單').click();
+ await p.getByText(/原單仍無法確認/).waitFor();
+ assert.ok(await qtyInput.isDisabled());
+ await p.unroute(pattern,missing);
+ await button('重新核對原單').click();
+ await p.getByText(/已核對相同原單/).waitFor();
+ assert.equal(await qtyInput.inputValue(),'7');assert.ok(await button('結束本次').isEnabled());
+ await qtyInput.fill('');await qtyInput.blur();
+ console.log(width,'PASS held 404 draft 7, locked, recheck, restore without submission');
+ assert.equal(await p.locator('form:visible input[type=number]:visible').count(),1);
  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
  assert.ok(await button('結束本次').evaluate(b=>b.getBoundingClientRect().bottom<=innerHeight));
  assert.ok(await button('結束本次').evaluate(b=>{

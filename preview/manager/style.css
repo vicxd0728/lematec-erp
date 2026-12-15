@@ -283,3 +283,8 @@ html[data-hud]{--canvas:#081524;--panel:#102135;--raised:#152a40;--fg:var(--whit
   .head-inner nav a{padding-inline:4px}
   .shell{padding-top:16px}
 }
+
+.supply-lookup:not([hidden]) { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:10px 0; }
+.supply-lookup input { flex:1 1 210px; min-width:0; max-width:100%; min-height:46px; font-size:16px; }
+.case .supply-lookup .button { margin:0; }
+.supply-lookup p:empty { display:none; }

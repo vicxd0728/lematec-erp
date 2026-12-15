@@ -114,6 +114,49 @@ const {spawn}=require('node:child_process'),path=require('node:path'),os=require
   await card.getByRole('button',{name:'確認關聯 QA-JOB'}).waitFor();await panel.getByText(/目前需求 15、缺 15/).waitFor();
   if(await panel.getByText(/目前需求 20、缺 20/).count()!==0||job.events.length!==3||writes!==4)throw Error('unlink affected other order or duplicated event');
   if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth))throw Error('horizontal overflow');
+  if([1440,390,1024].includes(width)){
+    const makeJobs=length=>Array.from({length},(_,i)=>({...job,id:job.id.slice(0,-2)+String(i+1).padStart(2,'0'),work_number:'QA-WORK-'+(i+1),inbound_receipt_id:'QA-IN-'+(i+1)}));
+    let jobs=makeJobs(21);
+    const calls=[];let inflight=0,peak=0;
+    await page.route('**/api/supply/jobs',r=>r.fulfill({json:{ok:true,rows:jobs}}));
+    await page.route('**/api/supply/receipt-status?**',async r=>{
+      const id=new URL(r.request().url()).searchParams.get('job_id');
+      calls.push(id);peak=Math.max(peak,++inflight);
+      await new Promise(resolve=>setTimeout(resolve,25));inflight--;
+      if(jobs.length===21&&id===jobs[20].id&&calls.filter(item=>item===id).length===1)return r.fulfill({status:503,json:{ok:false}});
+      return r.fulfill({json:{ok:true,state:'stocked',label:'正式入庫已確認',quantity:50,inbound_number:'QA-IN'}});
+    });
+    await page.reload();
+    await page.locator('#supply-receipts').getByText(/已查 20 .*失敗 1/).waitFor();
+    if(new Set(calls).size!==21||peak>4)throw Error('receipt lookup coverage or concurrency');
+    await tap(page.getByRole('button',{name:'重新核對 QA-WORK-21',exact:true}));
+    await page.locator('#supply-receipts').getByText(/已查 21 .*失敗 0/).waitFor();
+    await tap(tile('shortage'));
+    const first=page.locator('#formal-readiness-items article').first();
+    await tap(first.getByRole('button',{name:'展開全部 21 筆'}));
+    const job21=first.getByRole('button',{name:/關聯 QA-WORK-21$/});
+    await job21.waitFor();
+    const query=first.locator('.supply-lookup input');await query.fill('work-21');
+    await job21.waitFor();
+    if(await first.getByRole('button',{name:/關聯 QA-WORK-/}).count()!==1)throw Error('work number search failed');
+    await query.fill('NO-MATCH');await first.getByText('符合 0 筆').waitFor();
+    await tap(first.getByRole('button',{name:'清除搜尋'}));
+    await job21.waitFor();
+    if(writes!==4||calls.length!==22||await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth))throw Error('unexpected request or overflow');
+    await shot('all-receipts');
+    if(width===1024){
+      for(const size of [0,20,50]){
+        jobs=makeJobs(size).reverse();
+        const before=calls.length;
+        await page.locator('#refresh').click();
+        if(size)await page.locator('#supply-receipts').getByText(new RegExp('已查 '+size+' .*失敗 0')).waitFor();
+        else await page.locator('#supply-count').getByText(/已關聯工作單 0 筆/).waitFor();
+        if(new Set(calls.slice(before)).size!==size||peak>4)throw Error('receipt boundary regression '+size);
+      }
+      console.log(width,'PASS 0, 20 and 50 receipts, reversed');
+    }
+    console.log(width,'PASS 21 receipts, single retry, search and expand');
+  }
   console.log(JSON.stringify({width,orders:2,oneJob:true,currentDemandUpdates:true,unlinkRetry:true,reasonRequired:true,otherOrderPreserved:true,writes,stockWrites:0}));await page.close();
  }}finally{await browser.close();server.kill();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

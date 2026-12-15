@@ -1576,6 +1576,10 @@ html .staff-outings .staff-outing-presets [aria-pressed=true]{color:var(--cyan2)
 .ops-card.active{border-color:color-mix(in srgb,var(--ops-color) 38%,transparent);box-shadow:inset 0 1px 0 rgba(255,255,255,.05),0 0 34px color-mix(in srgb,var(--ops-color) 12%,transparent);}
 .ops-card.active::after{content:none;}
 .ops-meta{min-width:0;position:relative;z-index:1;}
+.ops-qc-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.ops-qc-actions button.btn{min-height:46px;min-width:68px;padding:6px 10px;touch-action:manipulation}
+.ops-grid .ops-qc{min-height:min-content;cursor:default}
+.ops-grid:has(.ops-qc){grid-template-rows:none;grid-auto-rows:minmax(min-content,auto)}
 .ops-label{display:flex;align-items:center;gap:8px;min-width:0;color:var(--text);font-size:1.05rem;font-weight:900;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .ops-icon{display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;border-radius:10px;background:rgba(255,255,255,.06);font-size:1rem;flex-shrink:0;}
 .ops-sub{font-size:.8rem;color:var(--text3);font-weight:800;margin-top:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
@@ -10411,11 +10415,14 @@ function compactOrderCard(o, extra=''){
   </div>`;
 }
 
+function opsPendingPick(o){
+  return o.status==='待領料'&&!isShopeeProductionOrder(o);
+}
 function renderOpsBoard(){
   const today=todayStr();
   const readyShip=orders.filter(o=>o.status==='待出貨');
   const todayShip=orders.filter(o=>o.shipDate===today);
-  const pendingPick=orders.filter(o=>o.status==='待領料'&&!isShopeeProductionOrder(o));
+  const pendingPick=orders.filter(opsPendingPick);
   const production=orders.filter(o=>o.status==='生產中');
   const qcList=orders.filter(o=>o.status==='待檢驗'||o.status==='品檢異常');
   const inboundQC=inbounds.filter(i=>i.qcStatus==='待品檢');
@@ -10431,7 +10438,7 @@ function renderOpsBoard(){
     {label:'我的待辦',icon:'📝',count:myTodo.length,color:myTodo.length?'var(--red2)':'var(--green2)',sub:`指定給 ${loginRoleLabel()} 尚未確認`,tab:'notes',ready:notesReady},
     {label:'今日出貨',icon:'🚚',count:todayShip.length,color:'var(--green2)',sub:'已填實際出貨日',info:true},
     {label:'待出貨',icon:'📦',count:readyShip.length,color:readyShip.length?'var(--amber)':'var(--green2)',sub:'業務需填出貨日',tab:'orders',filter:'status:待出貨'},
-    {label:'待領料',icon:'🗂️',count:pendingPick.length,color:pendingPick.length?'var(--yellow)':'var(--green2)',sub:'訂單待轉領料',tab:'orders',filter:'status:待領料'},
+    {label:'待領料',icon:'🗂️',count:pendingPick.length,color:pendingPick.length?'var(--yellow)':'var(--green2)',sub:'訂單待轉領料',tab:'orders',filter:'status:ops-pick'},
     {label:'生產中',icon:'⚙️',count:production.length,color:'var(--blue2)',sub:'現場製作中',tab:'orders',filter:'status:生產中',info:true},
     {label:'品管待檢及複檢',icon:'✅',count:qcList.length+inboundQC.length,color:(qcList.length+inboundQC.length)?'var(--purple)':'var(--green2)',sub:`訂單 ${qcList.length} / 入料 ${inboundQC.length}`,tab:'qc',filter:qcList.length&&!inboundQC.length?'order':'inbound',ready:!!(core&&window._inboundsLoaded)},
     {label:'庫存警示',icon:'⚠️',count:low.length,color:low.length?'var(--red2)':'var(--green2)',sub:'低於或等於安全值，或數量不明',tab:'inventory',filter:'attention'},
@@ -10439,6 +10446,10 @@ function renderOpsBoard(){
     {label:'C端出貨中',icon:'🛒',count:cShip.length,color:cShip.length?'var(--cyan2)':'var(--green2)',sub:'C端尚未完成',tab:'corders',filter:'shipping',ready:!!window._cordersLoaded},
     {label:'請假待審',icon:'🗓️',count:pendingLeave.length,color:pendingLeave.length?'var(--amber)':'var(--green2)',sub:'人員審核',tab:'leave',ready:!!window._leavesLoaded}
   ];
+  // A single original order can require several actions. Exclude inbound, C-end and informational tiles.
+  const actionableOrders=[...readyShip,...pendingPick,...overdue,...(window._inboundsLoaded?qcList:[])];
+  const ids=new Set(actionableOrders.map(o=>canonicalPageId(o.id)));
+  const orderTotal=!core||ids.has('')?'—':ids.size;
   const complete=cards.every(c=>c.ready??core);
   const totalAction=cards.reduce((sum,c)=>sum+(!c.info&&(c.ready??core)?c.count:0),0);
   const statusColor=!complete?'var(--amber)':totalAction===0?'var(--green2)':totalAction<=8?'var(--amber)':'var(--red2)';
@@ -10468,7 +10479,9 @@ function renderOpsBoard(){
       <div class="ops-total">
         <div class="ops-total-num" style="color:${statusColor}">${statusOf(complete||totalAction>0,totalAction)}</div>
         <div>
-          <div class="ops-total-label">${complete?'待處理事項':'已載入待辦（部分）'}</div>
+          <div class="ops-total-label">${complete?'待辦項次':'待辦項次（部分）'}</div>
+          <div class="ops-total-label">涉及 ERP 原單 ${orderTotal} 張${core&&!window._inboundsLoaded?'（部分）':''}</div>
+          <div class="ops-time">原單依 ID 去重，不含 C 端</div>
           <div class="ops-time">${new Date().toLocaleString('zh-TW',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})}</div>
         </div>
       </div>
@@ -10477,6 +10490,16 @@ function renderOpsBoard(){
       ${cards.map(c=>{
         const ready=c.ready??core;
         const link=c.tab&&ROLES[ROLE]?.tabs.includes(c.tab);
+        if(c.tab==='qc'&&link&&ready&&qcList.length&&inboundQC.length){
+          return `<div class="ops-card active ops-qc" style="--ops-color:${c.color}">
+            <div class="ops-meta"><div class="ops-label"><span class="ops-icon">${c.icon}</span>${c.label}</div>
+              <div class="ops-qc-actions">
+                <button class="btn btn-ghost" onclick="dashboardGo('qc','order')">訂單 ${qcList.length}</button>
+                <button class="btn btn-ghost" onclick="dashboardGo('qc','inbound')">入料 ${inboundQC.length}</button>
+              </div>
+            </div><div class="ops-count">${c.count}</div>
+          </div>`;
+        }
         return `<div class="ops-card ${ready&&c.count?'active':''}" ${link?`role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}" onclick="dashboardGo('${c.tab}','${c.filter||''}')" style="--ops-color:${ready?c.color:'var(--text3)'};cursor:pointer"`:`style="--ops-color:${ready?c.color:'var(--text3)'}"`}>
         <div class="ops-meta">
           <div class="ops-label"><span class="ops-icon">${c.icon}</span><span>${c.label}</span></div>
@@ -19416,6 +19439,7 @@ function _renderOrdersList(tabs, soonOrders=[]){
   const shortage=pendingOrderMaterialChecks(statusScope);
   if(_ordStatus==='production-active') data=data.filter(o=>o.status==='待排程'||o.status==='生產中');
   else if(_ordStatus==='shortage') data=data.filter(o=>shortage.checks.get(o.id)?.shortages?.length);
+  else if(_ordStatus==='ops-pick') data=data.filter(opsPendingPick);
   else if(_ordStatus==='needs-picking') data=data.filter(orderNeedsPicking);
   else if(_ordStatus!=='all') data=data.filter(o=>(o.status||'')===_ordStatus);
   const ORDER_STATUS_OPTIONS=['待領料','待排程','生產中','待檢驗','待出貨','已完成','取消'];
@@ -19461,6 +19485,7 @@ function _renderOrdersList(tabs, soonOrders=[]){
       <select class="inp" id="ordStatusFilter" onchange="updateOrderFilter('status',this.value)">
         <option value="all" ${_ordStatus==='all'?'selected':''}>全部狀態</option>
         <option value="production-active" ${_ordStatus==='production-active'?'selected':''}>待排程／生產中</option>
+        ${_ordStatus==='ops-pick'?'<option value="ops-pick" selected>待領料（不含蝦皮）</option>':''}
         <option value="needs-picking" ${_ordStatus==='needs-picking'?'selected':''}>待領料（含舊單）</option>
         <option value="shortage" ${_ordStatus==='shortage'?'selected':''}>缺料訂單</option>
         ${orderStatusOptions.map(s=>`<option value="${escapeHtml(s)}" ${_ordStatus===s?'selected':''}>${escapeHtml(s)}</option>`).join('')}
