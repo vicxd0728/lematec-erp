@@ -42,3 +42,19 @@ aside{padding:21px;overflow-wrap:anywhere;scroll-margin-top:12px}aside:focus{out
 @media(max-width:1050px){.layout{grid-template-columns:minmax(0,1.1fr) minmax(310px,1fr);gap:12px}.row{grid-template-columns:1fr 1fr;gap:6px}.row span:last-child{grid-column:1/-1;display:flex;align-items:center;gap:10px;flex-wrap:wrap}.row progress{max-width:70px}#stats,#lines{gap:8px}#stats button{padding:12px}.tools{font-size:14px}.controls{gap:6px}}
 @media(max-width:760px){.layout{display:block}#stats{grid-template-columns:1fr 1fr}.bar{gap:6px;justify-content:space-between}.tools{width:100%;justify-content:space-between;gap:6px}.tools>*{padding-inline:7px}.tools span{padding:0;font-size:13px}nav{gap:4px;justify-content:space-between}nav button{font-size:14px;padding:12px 1px}.title{margin:16px 0 12px}h1{font-size:21px}#stats strong{font-size:23px}#stats button{font-size:14px}#stats small{font-size:12px}#rows{max-height:48vh}.back{display:block;margin-top:15px}aside{margin-top:12px;padding:16px}.row{padding:13px 14px}.controls{padding:12px}.controls input{font-size:16px}.controls button{padding:9px}#shortcuts a{font-size:14px;padding:9px}#lines{grid-template-columns:1fr 1fr}#lines button{padding:10px}}
 @media(prefers-reduced-motion:no-preference){button,a{transition:background .12s,border-color .12s}}
+.actions button[data-plan]{flex:1 1 auto}
+#planning{width:min(480px,96vw);max-height:92dvh;border:none;border-radius:16px;box-shadow:0 24px 80px #081e3340;padding:0;color:var(--ink);overscroll-behavior:contain}
+#planning::backdrop{background:rgba(6,28,41,.56)}
+#planning .plan-head{position:sticky;top:0;padding:12px 18px;justify-content:space-between;background:var(--ink);color:white;z-index:1}
+#plan-close{background:#214653;border-color:#608291}
+#plan-content{padding:16px 18px;display:grid;gap:14px;grid-template-columns:minmax(0,1fr)}
+#plan-content:empty,#plan-result:empty{display:none}
+#planning h3{margin:0;font-size:1.24rem;overflow-wrap:anywhere}
+#planning form,#planning label{display:grid;gap:8px;min-width:0;grid-template-columns:minmax(0,1fr)}
+#planning input:not([type=checkbox]){width:100%;font-size:17px}
+#planning input[type=checkbox]{min-height:22px;width:22px}
+#planning summary{padding-block:10px;cursor:pointer;color:var(--sea);font-weight:650}
+#planning form,#planning .plan-times{border-top:1px solid var(--rule);padding-top:12px}
+#plan-result{position:sticky;bottom:0;background:white;padding:14px 18px;border-top:1px solid var(--rule);font-weight:650}
+#planning .plan-job{padding:12px;background:#eaf6f4;border-radius:10px}
+#planning button:disabled{opacity:.55;cursor:wait}

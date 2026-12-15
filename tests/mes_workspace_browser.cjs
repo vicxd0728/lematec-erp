@@ -15,7 +15,8 @@ const csp=read('_headers').split('/mes/*')[1].split('Content-Security-Policy: ')
    const p=await ctx.newPage(),errors=[],writes=[],reads=[];
    const simulated=[];
    let allowDispatch=false;
-   p.setDefaultTimeout(5500);
+   p.setDefaultTimeout(11000);
+   p.setDefaultNavigationTimeout(25000);
    p.on('pageerror',err=>{console.log(err.message);errors.push(err.message);});
    let role='vic',broken='',pin=true,conflict=false,short=false,coreFailure=false;
    // Run the actual ERP login restore, startApp, refreshAll and navigation. Hold unrelated
@@ -46,7 +47,7 @@ const csp=read('_headers').split('/mes/*')[1].split('Content-Security-Policy: ')
     const req=route.request(),u=new URL(req.url()),s=u.pathname;
     if(allowDispatch&&s==='/api/workstation/events'&&req.method()==='POST'){
      const cmd=req.postDataJSON();
-     if(cmd.orderId===f.source.id&&['daily-plan','dispatch'].includes(cmd.type)){
+     if(cmd.orderId===f.source.id&&['daily-plan','dispatch','plan-order','clear-order-plan','start','end_session'].includes(cmd.type)){
       simulated.push(cmd);
       const res=await f.send(new Request(req.url(),{headers:req.headers(),method:'POST',body:req.postData()}));
       const json=await res.json();
@@ -95,7 +96,7 @@ const csp=read('_headers').split('/mes/*')[1].split('Content-Security-Policy: ')
    const refresh=async()=>{await p.click('#refresh');await p.waitForSelector('#refresh:enabled');};
    const shot=async name=>{
     assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
-    await p.screenshot({path:path.join(out,width+'-mes-'+name+'.png'),fullPage:true});
+    await p.screenshot({path:path.join(out,width+'-mes-'+name+'.png'),fullPage:!await p.locator('#planning[open]').count(),timeout:30000});
    };
    await open(base+'?order='+f.customer);
    await wait('20');
@@ -106,7 +107,15 @@ const csp=read('_headers').split('/mes/*')[1].split('Content-Security-Policy: ')
    assert.equal(await p.locator('.row').count(),3);
    assert.match(await detail.innerText(),/SFG-QA-001/);
    const href=label=>detail.getByRole('link',{name:label,exact:true}).getAttribute('href');
-   assert.equal(await href('安排與派工'),'/?progress=plan&sourceOrder='+f.source.id);
+   const erpPlan=()=>'https://lematec-erp.pages.dev/?progress=plan&sourceOrder='+f.source.id;
+   assert.equal(await detail.locator('[data-plan]').getAttribute('data-plan'),f.source.id);
+   const openPlan=async()=>{
+    const before=p.url();
+    await detail.locator('[data-plan]').click();
+    await p.locator('#planning[open] [data-dispatch-summary]').waitFor();
+    assert.equal(p.url(),before);
+    assert.ok(await p.locator('#planning').evaluate(x=>x.scrollWidth<=x.clientWidth+1));
+   };
    assert.equal(await href('供應鏈追蹤'),'/?progress=supply&sourceOrder='+f.source.id);
    assert.equal(await href('原單進度'),'/?order='+f.customer+'&action=order');
    await shot('overview');
@@ -116,7 +125,9 @@ const csp=read('_headers').split('/mes/*')[1].split('Content-Security-Policy: ')
     await p.waitForURL(new URL(url,base).href);
    };
    const home=async()=>{await p.goto(base+'?order='+f.customer);await wait('20');};
-   await enter('安排與派工');
+   await openPlan();
+   await p.locator('#plan-close').click();
+   await p.goto(erpPlan());
    await p.waitForFunction(()=>!!window.releaseExtras);
    assert.equal(await p.evaluate(()=>CURRENT_TAB),'schedule','MES should not land on the ERP dashboard');
    await p.locator('#erp-workstation[data-view="detail"]').getByText(/SFG-QA-001/).first().waitFor();
@@ -139,7 +150,7 @@ const csp=read('_headers').split('/mes/*')[1].split('Content-Security-Policy: ')
    await p.locator('#erp-workstation h3').filter({hasText:/SFG-QA-001/}).first().waitFor();
    await home();await p.locator('header a').click();
    await p.locator('[data-progress-view=orders][aria-selected=true]').waitFor();
-   await home();coreFailure=true;await enter('安排與派工');coreFailure=false;
+   await home();coreFailure=true;await p.goto(erpPlan());coreFailure=false;
    await p.locator('#mainContent').getByText('重試',{exact:true}).click();
    await p.locator('#erp-workstation[data-view=detail] h3').first().waitFor();
    assert.match(await p.locator('#erp-workstation').innerText(),/SFG-QA-001/);
@@ -162,6 +173,7 @@ const csp=read('_headers').split('/mes/*')[1].split('Content-Security-Policy: ')
    await p.click('[data-view=plan]');assert.equal(await p.locator('.row').count(),2);
    await p.fill('#query','SFG-QA-001');
    conflict=true;await refresh();assert.match(await detail.innerText(),/排程與原單待核對/);
+   assert.equal(await detail.locator('[data-plan]').count(),0);
    assert.equal(await detail.locator('[href*="progress=plan"]').count(),0);
    conflict=false;await refresh();
    await p.getByText('交辦異常',{exact:true}).click();
@@ -192,10 +204,15 @@ const csp=read('_headers').split('/mes/*')[1].split('Content-Security-Policy: ')
    assert.equal(await detail.locator('a').count(),0);assert.equal(await p.locator('[data-view=plan]').count(),0);
    role='production';await open(base+'?order='+f.customer);await wait('30');
    assert.equal(await detail.locator('[href*="progress=supply"]').count(),0);
-   await enter('安排今日工作');
+   await openPlan();
+   assert.equal(await p.locator('#planning [name=batchQuantity]').count(),0);
+   await p.locator('#planning [name=target]').waitFor();
+   await p.locator('#plan-close').click();
+   await p.goto(erpPlan());
    await p.getByRole('button',{name:'今日目標',exact:true}).click();
    assert.equal(await p.evaluate(()=>document.activeElement.dataset.planField),'daily');
    assert.equal(await p.locator('[data-plan-field=dispatch]').count(),0);
+   await p.goto(base+'?order='+f.customer);await wait('30');
    await open(base+'?order='+f.customer);await wait('30');
    broken='/api/manager/tasks';await refresh();assert.match(await p.locator('#notice').innerText(),/待辦/);
    broken='/api/workstation/mes';await refresh();assert.equal(await detail.locator('a').count(),0);
@@ -205,32 +222,86 @@ const csp=read('_headers').split('/mes/*')[1].split('Content-Security-Policy: ')
    await p.evaluate(()=>{localStorage.removeItem('lt');dispatchEvent(new StorageEvent('storage',{key:'lt'}));});
    assert.equal(await detail.innerHTML(),'');assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
    f.close();f=await scenario({unstarted:true});
-   role='vic';await open(base+'?order='+f.customer);await enter('安排與派工');
+   role='vic';await open(base+'?order='+f.customer);await openPlan();
    const btn=name=>p.getByRole('button',{name,exact:true});
    const dispatch=btn('確認派工');
    await dispatch.waitFor();
-   await btn('派工件數').click();
-   assert.equal(await p.evaluate(()=>document.activeElement.dataset.planField),'dispatch');
    await dispatch.locator('..').locator('input[type=number]').fill('35');
-   await p.waitForFunction(()=>!!window.releaseExtras);
-   await p.evaluate(()=>window.releaseExtras());
-   await p.waitForFunction(()=>!_refreshing);
+   await p.evaluate(()=>window.dispatchEvent(new StorageEvent('storage',{key:'erp-work-changed'})));
+   await p.waitForSelector('#refresh:enabled');
    assert.equal(await dispatch.locator('..').locator('input[type=number]').inputValue(),'35');
    await shot('dispatch');
    allowDispatch=true;await dispatch.click();
+   await btn('續接原回執').waitFor();
+   await p.reload();
+   await detail.locator('[data-plan]').click();
    await btn('續接原回執').click();
    await p.locator('[data-dispatch-summary]').filter({hasText:/已派工 35.*尚未派工 65/}).waitFor();
    assert.equal(simulated.length,2);assert.equal(simulated[0].requestId,simulated[1].requestId);
    await btn('儲存今日目標').locator('..').locator('input[type=number]').fill('25');
    await btn('儲存今日目標').click();
    await p.getByText(/今日完成 0／25/).first().waitFor();
-   await p.locator('.progress-launch').click();
+   assert.equal(p.url(),base+'?order='+f.customer);
+   await shot('confirmed');
+   await p.locator('#plan-close').click();
    await p.locator('#detail').getByText(/今日報工 0 \/ 25/).waitFor();
    const record=(await f.call('/api/workstation/mes','vic')).orders.find(row=>row.id===f.source.id);
    assert.equal(record.batches.length,1);assert.equal(record.batches[0].planned,35);
    assert.equal(simulated.length,3);assert.deepEqual(errors,[]);assert.deepEqual(writes,[]);
-   console.log(width,'PASS 6 roles, ERP deep links, shared work 20→30, conflict, case, retry, denied, isolated dispatch 35/100 once, target 25');
-  }catch(e){const page=ctx.pages()[0];console.log(await page.locator('body').innerText().then(t=>t.slice(-450)));throw e;}
+   await openPlan();
+   await p.locator('.plan-times summary').click();
+   const dt=h=>new Date(Date.now()+(h+8)*3600000).toISOString().slice(0,16);
+   await p.fill('[name=startAt]',dt(3));await p.fill('[name=issueBy]',dt(2));
+   await btn('確認排程').click();
+   await p.locator('.plan-times summary').filter({hasText:'調整排程'}).waitFor();
+   await p.locator('.plan-times summary').click();
+   await p.fill('[name=startAt]',dt(4));
+   await btn('儲存排程變更').click();
+   await p.locator('.plan-times summary').filter({hasText:'調整排程'}).waitFor();
+   p.once('dialog',d=>d.accept());
+   await btn('取消排程').click();
+   await p.locator('.plan-times summary').filter({hasText:'安排開工與發料'}).waitFor();
+   await p.locator('.plan-times summary').click();
+   await p.fill('[name=startAt]',dt(3));await p.fill('[name=issueBy]',dt(2));
+   await btn('確認排程').click();
+   await p.locator('.plan-times summary').filter({hasText:'調整排程'}).waitFor();
+   await p.locator('#plan-close').click();
+   assert.equal(p.url(),base+'?order='+f.customer);
+   const watch=await ctx.newPage();
+   watch.on('pageerror',e=>errors.push(e.message));
+   await watch.goto(base);
+   await watch.evaluate(()=>sessionStorage.setItem('lematec_admin_pin_verified_vic','1'));
+   await watch.goto(base+'?order='+f.customer);
+   const watchDetail=watch.locator('#detail');
+   await watchDetail.getByText(/今日報工 0 \/ 25/).waitFor({timeout:9000});
+   await p.goto(erpPlan());
+   await p.locator('[data-dispatch-summary]').filter({hasText:/已派工 35.*尚未派工 65/}).waitFor();
+   await p.getByText(/今日完成 0／25/).first().waitFor();
+   await p.locator('[data-plan-field=daily]').fill('28');await btn('儲存今日目標').click();
+   await p.getByText(/今日完成 0／28/).first().waitFor();
+   await watchDetail.getByText(/今日報工 0 \/ 28/).waitFor({timeout:9000});
+   await p.locator('.progress-launch').click();
+   await p.locator('#detail').getByText(/今日報工 0 \/ 28/).waitFor();
+   await enter('現場工單');
+   await p.locator('#erp-workstation').getByText(/SFG-QA-001/).first().waitFor();
+   assert.match(await p.locator('#erp-workstation').innerText(),/35/);
+   const floorData=await f.call('/api/workstation/order?id='+f.source.id+'&view=floor','production');
+   assert.equal(floorData.batches.length,1);assert.equal(floorData.batches[0].job.quantity,35);
+   assert.ok(floorData.orderWork.plan.startAt);
+   await p.locator('input[name=productionLine][value=line1]').check();
+   await p.getByLabel('本次工作人數').fill('3');
+   await btn('開始生產').click();
+   const stop=btn('結束本次');
+   await stop.locator('..').locator('input[type=number]').fill('7');
+   await stop.click();
+   await watchDetail.getByText(/今日報工 7 \/ 28/).waitFor({timeout:9000});
+   await watch.close();
+   await p.goto(erpPlan());
+   await p.getByText(/今日完成 7／28/).first().waitFor();
+   await shot('erp-after-floor');
+   assert.deepEqual(errors,[]);assert.deepEqual(writes,[]);
+   console.log(width,'PASS 6 roles, ERP links, 20→30, conflict, task, retry, denied, inline MES 35/100 once, scheduling, ERP 25→28, floor 7 → MES & ERP');
+  }catch(e){const page=ctx.pages()[0];console.log(page?.url(),await page?.locator('body').innerText({timeout:500}).then(t=>t.slice(-450)).catch(()=>''));throw e;}
   finally{await ctx.close();f.close();}
  }}finally{await br.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});

@@ -1,4 +1,4 @@
-// Read only. All actions return to the existing ERP or workstation record.
+// MES uses the same work-order commands and receipts as ERP and the floor.
 (()=>{
 'use strict';
 const $=id=>document.getElementById(id);
@@ -62,6 +62,7 @@ function stage(r){
 }
 function warn(message){$('notice').hidden=!message;$('notice').textContent=message;}
 function clearData(){
+  closePlanning();
   orders=[];jobs=[];cases=[];plans.clear();$('workspace').hidden=true;
   for(const k of ['rows','detail','stats','lines','shortcuts','tabs'])$(k).replaceChildren();
   $('stamp').textContent='';
@@ -189,7 +190,7 @@ function detail(r){
   if(r.batches.length&&!r.review)html+='<h3>批次實績</h3>'+r.batches.map(b=>'<div class="pair item"><b>'+esc(lines[b.line]||'未指定產線')+' · 第 '+fmt(b.number)+' 批</b><span>'+esc(states[b.state]||'待核對')+' '+fmt(b.done)+' / '+fmt(b.planned)+'</span></div>').join('');
   const links=[];
   const waiting=missing(r)||pendingIssue(r);
-  if(ok&&planner&&!planError&&p)links.push(link('/?progress=plan&sourceOrder='+w,waiting?'查看排程':role==='production'?'安排今日工作':'安排與派工',!waiting&&!uncertain(r)));
+  if(ok&&planner&&!planError&&p)links.push('<button type="button" data-plan="'+esc(w)+'" class="'+(!waiting&&!uncertain(r)?'primary':'')+'">'+(waiting?'查看排程':role==='production'?'安排今日工作':'安排與派工')+'</button>');
   if(ok&&['待排程','生產中'].includes(r.workStatus)&&planner)links.push(link('/workstation/?order='+w,'現場工單'));
   if(ok&&['待領料','待排程'].includes(r.workStatus)&&['warehouse','purchase','vic','manager'].includes(role)&&p?.issueState!=='issued'&&!['review','unknown','issued_pending_sync'].includes(r.material))links.push(link('/?order='+w+'&action=pick','領料核對',role==='warehouse'));
   if(w&&!conflict(r)&&['warehouse','purchase','vic','manager'].includes(role))links.push(link('/?progress=supply&sourceOrder='+w,'供應鏈追蹤',role==='purchase'||missing(r)&&lead));
@@ -202,6 +203,185 @@ function detail(r){
   }
   return html;
 }
+// The selected row can be a customer order. Only its verified production UUID may receive work.
+const dialog=$('planning'),panel=$('plan-content'),result=$('plan-result');
+const pendingKey='mes-planning-v1:'+role;
+let planningId='',generation=0,saving=false;
+const planTypes={'daily-plan':'今日目標',dispatch:'派工','plan-order':'開工排程','clear-order-plan':'取消排程'};
+const targetFor=type=>['plan-order','clear-order-plan'].includes(type)?'view=floor':'planning=1';
+function closePlanning(){
+  generation++;planningId='';saving=false;snapshot=null;
+  dialog.close();panel.replaceChildren();result.replaceChildren();
+}
+$('plan-close').onclick=()=>{if(!saving)closePlanning();};
+dialog.oncancel=e=>{e.preventDefault();if(!saving)closePlanning();};
+function feedback(text,problem=false){
+  result.className=problem?'risk':'ok';result.textContent=text;
+}
+function retryRead(text){
+  panel.innerHTML='<button type="button" data-recheck>重新核對工單</button>';
+  feedback(text,true);
+}
+function pendingPlan(){
+  const raw=sessionStorage.getItem(pendingKey);
+  if(!raw)return null;
+  const cmd=JSON.parse(raw);
+  if(!uuid.test(cmd.orderId)||!uuid.test(cmd.requestId)||cmd.workUnitId!==cmd.requestId||
+    !Object.hasOwn(planTypes,cmd.type)||cmd.type==='dispatch'&&!lead)throw Error('pending');
+  return cmd;
+}
+function showPending(cmd){
+  const job=jobs.find(r=>r.workId===cmd.orderId);
+  const qty=cmd.batchQuantity??cmd.target;
+  panel.innerHTML='<h3>'+esc(job?.workNo||job?.number||cmd.orderId)+'</h3><p>'+planTypes[cmd.type]+
+    (qty?' · '+fmt(qty)+' 件':'')+'</p><button class="primary" data-resume>續接原回執</button>';
+  feedback('尚未確認結果。請以原操作編號續接，避免重複登記。',true);
+}
+async function planSnapshot(id){
+  const [data,floor]=await Promise.all(['planning=1','view=floor'].map(mode=>read('workstation/order?id='+id+'&'+mode)));
+  const s=data.source,t=floor.source;
+  if(!s||!t||s.id!==id||t.id!==id||!s.productId||s.productId!==t.productId||s.erpStatus!==t.erpStatus||
+    s.planned!==t.planned||s.pickingId!==t.pickingId||data.linkedAssembly||t.linkedAssembly?.length||
+    !Array.isArray(data.batches)||!Array.isArray(floor.batches)||!data.daily||
+    data.batches.some(b=>!b.sourceMatches)||data.batches.length!==floor.batches.length)throw Error('mismatch');
+  data.orderWork=floor.orderWork;
+  return data;
+}
+function planSignature(data){
+  const {source:s,daily:d,batches,orderWork}=data;
+  return JSON.stringify([s.id,s.productId,s.planned,s.erpStatus,s.pickingId,s.writable,d.day,d.plan?.version,d.quantity,
+    orderWork?.version,batches.map(b=>[b.job.workUnitId,b.job.quantity,b.version,b.quantity])]);
+}
+let snapshot;
+async function openPlanning(id,notice=''){
+  if(!planner||!check()||saving||!uuid.test(id))return;
+  const seq=++generation;
+  planningId=id;snapshot=null;
+  if(!dialog.open)dialog.showModal();
+  $('plan-close').disabled=false;
+  panel.replaceChildren();feedback(notice||'核對工單與已派數量…');
+  try{
+    const pending=pendingPlan();
+    if(pending){planningId=pending.orderId;showPending(pending);return;}
+    const data=await planSnapshot(id);
+    if(seq!==generation||!check())return;
+    const r=jobs.find(row=>row.workId===id),s=data.source;
+    if(!r||planError||conflict(r)||r.review||!r.sku||s.sku!==r.sku||s.planned!==r.planned||s.erpStatus!==r.workStatus){
+      retryRead('原單或排程已變更，請重新核對後再安排。');return;
+    }
+    snapshot=data;
+    renderPlanner(data,r);feedback(notice);
+  }catch{
+    if(seq===generation&&check())retryRead((notice?notice+'。':'')+'目前無法核對原單、批次或回執，請重新讀取。');
+  }
+}
+function renderPlanner(data,r){
+  const {source:s,batches,daily:d,orderWork:work}=data;
+  const allocated=batches.reduce((n,b)=>n+b.job.quantity,0);
+  const done=batches.length?batches.reduce((n,b)=>n+b.quantity,0):data.openingQuantity??0;
+  const remaining=s.planned-allocated,cap=d.quantity+Math.max(0,s.planned-done);
+  let html='<div class="plan-job"><small>'+esc(s.number)+' · '+esc(s.erpStatus)+'</small><h3>'+esc(s.sku)+'</h3>'+
+    '<p data-dispatch-summary>已派工 '+fmt(allocated)+'／'+fmt(s.planned)+' 件 · 尚未派工 '+fmt(remaining)+' 件</p>'+
+    '<p>已報工 '+fmt(done)+' 件 · 今日完成 '+fmt(d.quantity)+'／'+fmt(d.target)+' 件</p></div>';
+  if(!['待排程','生產中'].includes(s.erpStatus)||missing(r)||!Number.isSafeInteger(remaining)||remaining<0){
+    panel.innerHTML=html+'<p class="warning">請先核對領料及原單數量，完成後再安排。</p>';return;
+  }
+  const ready=s.writable&&!['review','unknown','issued_pending_sync'].includes(r.material);
+  const when=(name,title,value='',required=true)=>'<label>'+title+'<input type="datetime-local" name="'+name+'" value="'+
+    (value?new Date(Date.parse(value)+28800000).toISOString().slice(0,16):'')+'" '+(required?'required':'')+'></label>';
+  if(ready&&lead&&remaining>0&&(batches.length||!d.target)){
+    html+='<form data-action="dispatch"><label>本批派工件數<input name="batchQuantity" type="number" min="1" max="'+remaining+
+      '" value="'+remaining+'" inputmode="numeric" required></label><details><summary>指定組裝時段（選填，台灣時間）</summary>'+
+      when('windowFrom','開始','',false)+when('windowTo','結束','',false)+'</details><button class="primary">確認派工</button></form>';
+  }else if(ready&&lead&&!batches.length&&d.target){
+    html+='<p>已安排今日工作，現場首次開工時建立批次。</p>';
+  }else if(!ready)html+='<p class="warning">'+esc(s.block||'發料待核對，暫停派工。')+'</p>';
+  if(cap>0&&(ready||s.customerProduction&&s.formalIssue)){
+    html+='<form data-action="daily-plan"><label>今日目標件數<input name="target" type="number" inputmode="numeric" min="'+Math.max(1,d.quantity)+'" max="'+cap+'" required value="'+(d.target??cap)+'"></label>'+
+      (s.customerProduction?'<label><input type="checkbox" name="materialsReady" required> 確認原單獨立生產，物料已備妥</label>':'')+
+      '<small>今日目標只用來追蹤進度，不累加派工件數。</small><button>儲存今日目標</button></form>';
+  }
+  const current=work?.plan;
+  if(ready||s.planning?.items?.length&&s.planning.items.every(x=>x.stock>=x.need)){
+    html+='<details class="plan-times" '+(!ready?'open':'')+'><summary>'+(current?'調整排程 · '+dateTime(current.startAt):'安排開工與發料')+'</summary>'+
+      '<form data-action="plan-order">'+when('startAt','預定開工（台灣）',current?.startAt)+when('issueBy','最晚發料（台灣）',current?.issueBy)+
+      '<button>'+(current?'儲存排程變更':'確認排程')+'</button></form></details>';
+  }
+  if(current)html+='<button type="button" data-cancel>取消排程</button>';
+  panel.innerHTML=html;
+}
+async function sendPlan(command,resume=false){
+  if(!check()||!planner||saving||!dialog.open||command.orderId!==planningId||
+    !Object.hasOwn(planTypes,command.type)||command.type==='dispatch'&&!lead)return;
+  const seq=generation;
+  saving=true;$('plan-close').disabled=true;
+  panel.querySelectorAll('button,input').forEach(node=>node.disabled=true);
+  feedback('正在核對原單…');
+  let stored=resume;
+  try{
+    if(!resume){
+      const data=await planSnapshot(planningId);
+      if(seq!==generation||!check())return;
+      if(!snapshot||planSignature(snapshot)!==planSignature(data)||pendingPlan()||sessionStorage.getItem('erp-workstation-pending-v1')){
+        retryRead('工單已變動或有未完成的操作。請核對原回執和最新數量再送出。');return;
+      }
+      sessionStorage.setItem(pendingKey,JSON.stringify(command));stored=true;
+    }
+    feedback('等待儲存回執…');
+    const res=await fetch('https://green-wave-c22f.vic-e93.workers.dev/api/workstation/events?'+targetFor(command.type),{
+      method:'POST',headers:{Authorization:'Bearer '+user.token,'X-ERP-Role':role,'Content-Type':'application/json'},
+      body:JSON.stringify(command),signal:AbortSignal.timeout(18000),cache:'no-store'});
+    const answer=await res.json();
+    if(seq!==generation||!check())return;
+    if(!res.ok&&[400,401,403,404,409,413,415].includes(res.status)){
+      if(!resume)sessionStorage.removeItem(pendingKey);
+      retryRead((answer.error||'工單未接受操作')+(resume?'。保留原編號，請主管核對回執。':'。請核對後再操作。'));return;
+    }
+    if(!res.ok||answer.event?.requestId!==command.requestId)throw Error('unknown');
+    sessionStorage.removeItem(pendingKey);stored=false;
+    try{localStorage.setItem('erp-work-changed',command.requestId);}catch{}
+    const notice=planTypes[command.type]+'已確認'+(answer.duplicate?'，已取回原回執':'');
+    panel.replaceChildren();feedback(notice+'，讀取最新資料…');
+    await load();
+    if(seq!==generation||!check()){
+      if(!locked&&$('workspace').hidden)warn(notice+'。工單清單暫時無法更新，請重新讀取，不要重送。');
+      return;
+    }
+    saving=false;await openPlanning(planningId,notice);
+  }catch{
+    if(seq===generation&&check()){
+      if(stored)showPending(command);
+      else retryRead('目前無法核對原單或保存操作編號，請檢查連線及瀏覽器儲存設定。');
+    }
+  }finally{if(seq===generation){saving=false;$('plan-close').disabled=false;}}
+}
+panel.addEventListener('click',async e=>{
+  if(!check()||saving)return;
+  if(e.target.closest('[data-recheck]')){
+    const seq=generation;await load();if(seq===generation)openPlanning(planningId);
+  }else if(e.target.closest('[data-resume]')){
+    try{
+      const cmd=pendingPlan();
+      if(cmd&&cmd.orderId===planningId)sendPlan(cmd,true);
+      else retryRead('原操作編號已變動，請核對工單。');
+    }catch{retryRead('無法核對原回執，請交由主管確認。');}
+  }else if(e.target.closest('[data-cancel]')&&confirm('取消此單的開工排程與優先發料待辦？'))submitPlan('clear-order-plan',{});
+});
+function submitPlan(type,extra){
+  if(!snapshot||saving)return;
+  const requestId=crypto.randomUUID();
+  sendPlan({type,requestId,workUnitId:requestId,orderId:planningId,expectedVersion:targetFor(type)==='view=floor'?snapshot.orderWork?.version??0:0,
+    occurredAt:new Date().toISOString(),quantityDelta:0,...extra});
+}
+panel.addEventListener('submit',e=>{
+  e.preventDefault();
+  if(!snapshot||saving||!check())return;
+  const form=e.target,type=form.dataset.action,f=new FormData(form);
+  const at=name=>f.get(name)?f.get(name)+'+08:00':'';
+  if(type==='dispatch')submitPlan(type,{batchQuantity:Number(f.get('batchQuantity')),windowFrom:at('windowFrom'),windowTo:at('windowTo')});
+  if(type==='daily-plan')submitPlan(type,{target:Number(f.get('target')),day:snapshot.daily.day,planVersion:snapshot.daily.plan?.version??0,...(f.has('materialsReady')?{materialsReady:true}:{})});
+  if(type==='plan-order')submitPlan(type,{startAt:at('startAt'),issueBy:at('issueBy')});
+});
 function reset(){
   selected='';filter='';$('query').value='';$('rows').scrollTop=0;
 }
@@ -209,6 +389,7 @@ $('workspace').addEventListener('click',event=>{
   if(!check()){event.preventDefault();return;}
   const b=event.target.closest('button');if(!b)return;
   const d=b.dataset;
+  if(d.plan){openPlanning(d.plan);return;}
   if(d.view){reset();view=d.view;}
   else if(d.filter){filter=filter===d.filter?'':d.filter;selected='';$('rows').scrollTop=0;}
   else if(d.select)selected=d.select;
