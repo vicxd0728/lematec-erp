@@ -190,3 +190,6 @@ body.detail .brief{font-size:1.54rem}body.detail .totals b{font-size:2.65rem}
  .planTop .edge{gap:.35rem}.planTop select{padding-inline:.22rem;margin-left:0}.planTop label{gap:.12rem}
  #planner input[type=checkbox]{margin-inline:.1rem}.playState #resumeDaily{font-size:.89rem}
 }
+
+.row .meter .daily{display:block;color:var(--sub);font-size:.88em;line-height:1.15}
+.row .meter>span{min-width:0;font-variant-numeric:tabular-nums}

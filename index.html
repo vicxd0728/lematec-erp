@@ -1978,8 +1978,10 @@ html[data-theme="warm"] #themePanel{
   .note-metrics div{padding:8px 6px;text-align:center}
   .note-metrics b{font-size:1.05rem}
   .note-metrics span{font-size:.66rem;line-height:1.25}
-  .note-toolbar{position:sticky;top:0;z-index:15;background:var(--bg2);border:1px solid var(--border);border-radius:14px;padding:9px;backdrop-filter:blur(14px)}
+  .note-toolbar{grid-template-columns:repeat(2,minmax(0,1fr));background:var(--bg2);border:1px solid var(--border);border-radius:14px;padding:9px;backdrop-filter:blur(14px)}
   .note-toolbar .btn{width:100%}
+  .note-toolbar>.note-search-wrap,.note-toolbar>.btn{grid-column:1/-1}
+  .note-toolbar select{min-width:0;min-height:44px}
   .note-mobile-inbox{display:block}
   .note-layout,.note-desktop-section{display:none}
   .note-layout.note-mobile-calendar{display:grid}
@@ -17002,7 +17004,17 @@ function updateNoteFilter(key,value){
   f[key]=value;
   renderTab('notes');
 }
+// Each visible group discloses more rows from the same filtered snapshot.
+const noteListPages=new Map();
+let noteListSerial=0;
+function showMoreNotes(button){
+  const page=noteListPages.get(button.dataset.noteMore);
+  if(!page||page.role!==ROLE||page.token!==TOKEN||CURRENT_TAB!=='notes')return;
+  noteListPages.delete(button.dataset.noteMore);
+  button.outerHTML=renderNoteList(page.rows,page.showDate,page.offset);
+}
 function renderNotes(){
+  noteListPages.clear();
   if(!_notesLoaded){
     loadNotes().then(()=>{if(CURRENT_TAB==='notes')renderTab('notes');});
     return '<div class="loading-row"><div class="spin"></div>載入記事行事曆...</div>';
@@ -17026,8 +17038,8 @@ function renderNotes(){
     ].join(' ').toLowerCase();
     return (!q||text.includes(q))&&(type==='all'||n.type===type)&&(status==='all'||n.status===status);
   }).sort((a,b)=>notePriorityRank(a)-notePriorityRank(b)||`${a.remindDate||a.date||'9999'} ${a.time||''}`.localeCompare(`${b.remindDate||b.date||'9999'} ${b.time||''}`));
-  const myTodo=visibleNotes.filter(noteNeedsMyAction).sort((a,b)=>notePriorityRank(a)-notePriorityRank(b)||`${a.remindDate||a.date||'9999'} ${a.time||''}`.localeCompare(`${b.remindDate||b.date||'9999'} ${b.time||''}`));
-  const reminderDue=visibleNotes.filter(noteReminderDue).length;
+  const myTodo=data.filter(noteNeedsMyAction);
+  const reminderDue=data.filter(noteReminderDue).length;
   const upcoming=visibleNotes.filter(n=>n.date>=today&&!noteIsDone(n)).length;
   const pendingAck=myTodo.length;
   const completed=visibleNotes.filter(n=>n.status==='完成').length;
@@ -17049,10 +17061,10 @@ function renderNotes(){
     </div>`);
   }
   const selectedList=data.filter(n=>n.date===window._NOTE_SELECTED);
-  const pendingList=myTodo.slice(0,12);
-  const dueList=data.filter(n=>noteReminderDue(n)&&!noteNeedsMyAction(n)).slice(0,12);
-  const openList=data.filter(n=>!noteNeedsRoleAck(n)&&!noteIsDone(n)).slice(0,12);
-  const doneList=data.filter(n=>n.status==='完成').slice(0,10);
+  const pendingList=myTodo;
+  const dueList=data.filter(noteReminderDue);
+  const openList=data.filter(n=>!noteIsDone(n));
+  const doneList=data.filter(n=>n.status==='完成');
   const dbShort=_notesDbId?String(_notesDbId).replace(/-/g,'').slice(-8):'未連線';
   return `<div class="note-board">
     <div class="notion-bar">📌 記事來源：<b style="color:${_notesReadSource==='Supabase'?'var(--green2)':'var(--amber)'}">${escapeHtml(_notesReadSource)}</b>　${_notesDbId?`<a href="${notionPageUrl(_notesDbId)}" target="_blank">開啟 Notion 鏡像</a>`:'Notion 鏡像'} <span style="color:var(--text3)">${_notesReadError?`｜Supabase 暫時無法讀取，已自動切換 Notion：${escapeHtml(_notesReadError)}`:''}${_notesDbRecovered?`｜已救回 ${_notesDbRecovered} 筆手機/舊庫記事`:''}${readNotesShadowRetryQueue().length?`｜待補同步 ${readNotesShadowRetryQueue().length} 筆`:'｜同步正常'}｜點開記事時會向 Notion 取得最新對話與附件。</span></div>
@@ -17078,9 +17090,9 @@ function renderNotes(){
       </div>
       <select class="inp" id="noteTypeFilter" onchange="updateNoteFilter('type',this.value)"><option value="all">全部類型</option>${NOTE_TYPES.map(x=>`<option value="${x}" ${type===x?'selected':''}>${x}</option>`).join('')}</select>
       <select class="inp" id="noteStatusFilter" onchange="updateNoteFilter('status',this.value)"><option value="all">全部狀態</option>${NOTE_STATUS.map(x=>`<option value="${x}" ${status===x?'selected':''}>${x}</option>`).join('')}</select>
-      ${limitedDataHint('notes','記事')}
       ${canAdd?`<button class="btn btn-blue" onclick="openModal('newNote')">＋ 新增記事</button>`:''}
     </div>
+    ${limitedDataHint('notes','記事')}
     ${renderNoteMobileInbox({data,myTodo,dueList,openList,selectedList,canAdd})}
     <div class="note-layout ${window._NOTE_MOBILE_VIEW==='calendar'?'note-mobile-calendar':''}">
       <div class="note-calendar">
@@ -17120,11 +17132,11 @@ function renderNoteMobileInbox({data=[],myTodo=[],dueList=[],openList=[],selecte
   const today=noteIsoDate();
   const todayList=data.filter(n=>n.date===today&&!noteIsDone(n));
   const views={
-    todo:{label:'待辦',title:'我的待辦',hint:`指定給 ${loginRoleLabel()}、尚未確認或需要回覆。`,list:myTodo.slice(0,30)},
-    due:{label:'到期',title:'提醒到期',hint:'已到提醒日但尚未完成的事項。',list:dueList.slice(0,30)},
-    today:{label:'今天',title:'今日記事',hint:'今天相關的行程、來訪與跟進。',list:todayList.slice(0,30)},
-    all:{label:'全部',title:'全部未完成',hint:'目前篩選條件下尚未完成的記事。',list:openList.length?openList.slice(0,30):data.filter(n=>!noteIsDone(n)).slice(0,30)},
-    calendar:{label:'月曆',title:'月曆檢視',hint:'月曆會顯示在下方，可依日期查看行程與提醒。',list:selectedList.slice(0,30)}
+    todo:{label:'待辦',title:'我的待辦',hint:`指定給 ${loginRoleLabel()}、尚未確認或需要回覆。`,list:myTodo},
+    due:{label:'到期',title:'提醒到期',hint:'已到提醒日但尚未完成的事項。',list:dueList},
+    today:{label:'今天',title:'今日記事',hint:'今天相關的行程、來訪與跟進。',list:todayList},
+    all:{label:'全部',title:'全部未完成',hint:'目前篩選條件下尚未完成的記事。',list:openList},
+    calendar:{label:'月曆',title:'月曆檢視',hint:'月曆會顯示在下方，可依日期查看行程與提醒。',list:selectedList}
   };
   const active=views[view]||views.todo;
   const countFor=key=>(views[key]?.list||[]).length;
@@ -17158,7 +17170,15 @@ function noteCompactFlow(n,showDate=false){
   if(n.lastReplyBy)parts.push(`最後 ${n.lastReplyBy}`);
   return parts.slice(0,6);
 }
-function renderNoteList(list,showDate=false){
+function renderNoteList(list,showDate=false,offset=0){
+  const end=offset+12;
+  if(list.length>end){
+    const id=String(++noteListSerial);
+    noteListPages.set(id,{role:ROLE,token:TOKEN,rows:list,showDate,offset:end});
+    return renderNoteList(list.slice(offset,end),showDate)+
+      '<button type="button" class="btn btn-ghost" style="width:100%;min-height:44px" data-note-more="'+id+'" onclick="showMoreNotes(this)">顯示更多（已顯示 '+end+' / '+list.length+' 筆）</button>';
+  }
+  if(offset)list=list.slice(offset);
   if(!list.length) return '<div style="padding:22px;text-align:center;color:var(--text3)">目前沒有紀錄</div>';
   return `<div class="note-list">${list.map(n=>{
     const state=noteCardState(n);
@@ -18843,11 +18863,16 @@ function dashboardGo(tab,sub=''){
   if(!dashboardTabAvailable(tab)){showToast('此職務沒有開放這個頁面','warn');return false;}
   if(tab==='qc'&&window._qcBatchRun?.running){showToast('批量品檢仍在處理，請先等待完成再從總覽切換待辦','warn');return false;}
   // Explicit dashboard navigation reveals the counted population; ordinary tab switches keep filters.
+  if(tab==='notes'){
+    window._NOTE_MOBILE_VIEW='todo';
+    Object.assign(getNoteFilters(),{q:'',draft:'',type:'all',status:'all'});
+  }
   if(tab==='leave'){window._LEAVE_SUB='record';window._LEAVE_DATE='0';}
   if(tab==='inventory'){
     window._invState={q:'',type:'all',stockMin:'',stockMax:'',stockStatus:sub==='attention'?'attention':'all',quick:'all',selectedId:'',page:1,pageSize:window._invState?.pageSize||100};
   }
   if(tab==='orders'){
+    clearOrderOverdueFilter();
     Object.assign(getOrderFilters(),{q:'',type:'all',status:'all',date:'0',hide:false,deadline:''});
     setOrderSearchDraft('');window._ORD_SUB='list';
   }

@@ -2,7 +2,7 @@
 const {chromium}=require(process.env.PLAYWRIGHT_CORE_PATH||'playwright-core');
 const path=require('node:path'),assert=require('node:assert/strict');
 (async()=>{
-  const browser=await chromium.launch({channel:'chrome',headless:true,args:['--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows']});
+  const browser=await chromium.launch({...(process.env.QA_BROWSER_PATH?{executablePath:process.env.QA_BROWSER_PATH}:{channel:'chrome'}),headless:true,args:['--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows']});
   try{
     for(const width of [1366,390,1024,768]){
       const page=await browser.newPage({viewport:{width,height:width===1024?768:900},hasTouch:width<1300,serviceWorkers:'block'});
@@ -63,6 +63,39 @@ const path=require('node:path'),assert=require('node:assert/strict');
       }
       await page.evaluate(()=>{inbounds=[];showTab('ops')});
       await click(qc);await main.getByText('QA-QC',{exact:false}).first().waitFor();
+      await page.evaluate(()=>{
+        orderOverdueView={only:true,day:'2026-12-14'};
+        dashboardGo('orders','production-active');
+      });
+      assert.deepEqual(await page.evaluate(()=>[orderOverdueView.only,orderOverdueView.day]),[false,'']);
+      await page.evaluate(()=>{
+        notes=Array.from({length:35},(_,i)=>({id:'qa-'+i,title:'QA-TODO-'+String(i).padStart(2,'0'),
+          date:noteIsoDate(),remindDate:noteIsoDate(),pendingRoles:loginRoleLabel(),status:'待處理'}));
+        markDataLoadMode('notes','recent',notes.length);
+        window._NOTE_MOBILE_VIEW='calendar';
+        Object.assign(getNoteFilters(),{q:'stale',draft:'stale'});
+        showTab('ops');
+      });
+      const todo=page.locator('.ops-card').filter({hasText:'我的待辦'});
+      assert.equal(await todo.locator('.ops-count').innerText(),'35');
+      await click(todo);
+      const panel=page.locator('.note-desktop-section:visible,.note-mobile-inbox:visible').filter({hasText:'我的待辦'}).first();
+      assert.match(await panel.locator('.panel-title').innerText(),/我的待辦\s*35/);
+      for(const expected of [12,24]){
+        assert.equal(await panel.locator('.note-item').count(),expected);
+        await click(panel.locator('[data-note-more]'));
+      }
+      assert.equal(await panel.locator('.note-item').count(),35);
+      assert.equal(await panel.locator('[data-note-more]').count(),0);
+      const lastNote=panel.getByText('QA-TODO-34',{exact:true});
+      await lastNote.scrollIntoViewIfNeeded();
+      assert.ok(await lastNote.evaluate(el=>{
+        const rect=el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(rect.left+5,rect.top+rect.height/2));
+      }));
+      if(width===390)assert.notEqual(await main.locator('.note-toolbar').evaluate(el=>getComputedStyle(el).position),'sticky');
+      if(process.env.QA_SHOTS)await page.screenshot({path:path.join(process.env.QA_SHOTS,width+'-notes.png')});
+      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
       assert.deepEqual(errors,[]);
       console.log(width,'PASS scope, distinct original orders, QC drill-down and single queue');
       await page.close();

@@ -14,7 +14,7 @@ function makeContext(role, tabs, loaded = []) {
   const window = {};
   for (const key of loaded) window[`_${key}Loaded`] = true;
   window.corders = [];
-  return vm.createContext({
+  const ctx=vm.createContext({
     ROLE: role,
     ROLES: { [role]: { tabs } },
     window,
@@ -23,7 +23,10 @@ function makeContext(role, tabs, loaded = []) {
     todayStr: () => '2026-09-26',
     isShopeeProductionOrder: order => order.orderType === 'shopee',
     pickingVisualStage: pick => pick.stage || 'other',
+    orderOverdueView:{only:true,day:'2026-09-25'},
   });
+  vm.runInContext(html.slice(html.indexOf('function clearOrderOverdueFilter('),html.indexOf('function orderOverdueLink(')),ctx);
+  return ctx;
 }
 
 test('dashboard shows a real zero only after its data is loaded', () => {
@@ -208,5 +211,6 @@ test('production count opens exactly the two stages it counts, clearing stale fi
   vm.runInContext(html.slice(html.indexOf('function orderNeedsPicking('),html.indexOf('function floorWorkOrderLink(')),ctx);vm.runInContext(html.slice(start, end), ctx);
   assert.equal(ctx.dashboardGo('orders', 'production-active'), true);
   assert.equal(ctx.currentTab, 'orders');
+  assert.deepEqual(ctx.orderOverdueView,{only:false,day:''});
   assert.deepEqual({ ...ctx.window._ORDER_FILTERS }, { q: '', type: 'all', status: 'production-active', date: '0', hide: false, deadline: '' });
 });

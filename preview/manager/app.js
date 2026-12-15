@@ -513,7 +513,7 @@ function render(){
     ['running','生產中',current.orders.filter(item=>item.erpStatus==='生產中').length],
     ['overdue','已逾交期',current.orders.filter(item=>isOverdue(item)).length],
     ['attention','待確認工單',current.orders.filter(item=>item.safety).length],
-    ['cases','未結異常',openCases().length],
+    ...(isToday?[['cases','未結異常',openCases().length]]:[]),
   ];
   if(formalReadinessAllowed)entries.splice(3,0,['shortage','目前缺料',shortageRows?.length??'待核']);
   get('metrics').replaceChildren(...entries.map(([value,label,count])=>{
@@ -655,19 +655,29 @@ function orderRow(order){
   add(top,'span',order.erpStatus,'tag '+(order.safety?'attention':order.erpStatus==='生產中'?'running':''));
   const shortage=order.id&&shortageRows?.find(row=>orderKey(row.id)===orderKey(order.id));
   if(shortage)add(article,'p','缺料 · '+shortage.lines.map(item=>item.code+' 缺 '+item.missing).join('、'),'case-overdue');
+  const isToday=current.day===current.dates[0];
   const amounts=add(article,'p','','metrics-line');
-  add(amounts,'strong',order.done==null?'今日回報：尚無紀錄':'今日回報：'+order.done+' 件');
+  if(isToday)add(amounts,'strong',order.done==null?'今日回報：尚無紀錄':'今日回報：'+order.done+' 件');
   add(amounts,'span',order.planned==null?'訂單需求：待核對':'訂單需求：'+order.planned+' 件','detail');
   add(amounts,'span',order.cumulative==null?'累計報工：尚無紀錄':'累計報工：'+order.cumulative+' 件','detail');
-  add(article,'p',order.startAt?'預計開工 '+timestamp(order.startAt):order.daily==null?'今日目標未設定':'今日目標 '+order.daily+' 件','detail');
-  if(order.done!=null&&order.daily>0){
+  if(!isToday){
+    add(amounts,'strong',order.startAt?'明日預計開工 '+timestamp(order.startAt):'明日開工時間待確認');
+  }else{
+    add(article,'p',order.daily==null?'今日目標未設定':'今日目標 '+order.daily+' 件','detail');
+    if(order.startAt)add(article,'p','預計開工 '+timestamp(order.startAt),'detail');
+  }
+  if(isToday&&order.done!=null&&order.daily>0){
     const bar=add(article,'progress','','bar');
     bar.max=order.daily;bar.value=Math.min(order.done,order.daily);
     bar.setAttribute('aria-label','今日已回報完成件數');
   }
   add(article,'p',(order.safety?order.safety.request+' · ':'')+'交期 '+(order.due||'未填')+(isOverdue(order)?' · 已逾期':''),'detail');
   for(const batch of order.batches||[]){
-    if(batch.crew)add(article,'p','批次 '+batch.batch+' · 現場 '+batch.crew+' 人作業','detail');
+    if(batch.crew){
+      const status={paused:'已暫停',review:'工時待核對',done:'待送檢',running:'作業中'}[batch.status];
+      const label=status&&batch.status!=='running'?status+' · 紀錄 '+batch.crew+' 人':'現場 '+batch.crew+' 人作業';
+      add(article,'p','批次 '+batch.batch+' · '+label,'detail');
+    }
     if(batch.handoffId)add(article,'p','批次 '+batch.batch+' · '+(batch.handoffQuantity==null?'送檢數量待核對':'已送檢 '+batch.handoffQuantity+' 件'),'detail');
   }
   const actions=add(article,'div','','row-actions');
@@ -683,6 +693,14 @@ function orderRow(order){
 
 function renderCases(){
   const host=get('cases');
+  if(current.day!==current.dates[0]){
+    get('case-count').textContent='明日預告僅列排程，未結異常請回今日查看。';
+    host.replaceChildren(button('回今日查看異常',async()=>{
+      await load(current.dates[0]);
+      if(current.day===current.dates[0])jumpTo(get('cases-title'));
+    }));
+    return;
+  }
   const open=sortedCases(openCases());
   const overdue=open.filter(caseOverdue).length;
   get('case-count').textContent=open.length+' 筆未結案'+(overdue?' · '+overdue+' 筆已逾處理期限':'');
@@ -815,14 +833,14 @@ async function showOrder(orderId,caseId){
       const state=order.shiftReports?.[slot];
       return ['confirmed','reported'].includes(state?.state)?'已回報':state?.state==='overdue'?'逾期未報':state?.state==='pending'?'待回報':'尚無本時段紀錄';
     };
-    const hours=order.activeMs===null?'待回報':(order.activeMs/60000).toLocaleString('zh-TW',{maximumFractionDigits:1})+' 分鐘';
+    const hours=!Number.isFinite(order.activeMs)?'尚無紀錄':(order.activeMs/60000).toLocaleString('zh-TW',{maximumFractionDigits:1})+' 分鐘';
     for(const [key,value] of Object.entries({
       原工單:order.number,料號:order.sku||'待核對原單物料關聯',原單狀態:order.erpStatus,交期:order.due,負責部門:order.owner,
       原單需求:order.planned==null?'待核對':order.planned+' 件',
       正式領料:order.pickingNumber||'請核對原單的領料紀錄',
-      當日計畫:order.daily==null?'未設定':order.daily+' 件',當日報工:order.done===null?'待回報':order.done+' 件',
-      累計報工:order.cumulative===null?'待回報':order.cumulative+' 件',有效工時:hours,
-      上午回報:shiftStatus('am'),下午回報:shiftStatus('pm'),原單ID:order.id,
+      今日目標:order.daily==null?'未設定':order.daily+' 件',今日報工:order.done==null?'尚無紀錄':order.done+' 件',
+      累計報工:order.cumulative==null?'尚無紀錄':order.cumulative+' 件',累計有效工時:hours,
+      今日上午回報:shiftStatus('am'),今日下午回報:shiftStatus('pm'),原單ID:order.id,
     })){
       const cell=add(dl,'div');add(cell,'dt',key);add(cell,'dd',value);
     }

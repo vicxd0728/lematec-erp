@@ -333,3 +333,22 @@ test('formal manager records follow one original order across team reply, closur
   assert.deepEqual((await call('/today')).handover,saved);
   assert.deepEqual(database.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'pilot_%'").all(),[]);
 });
+
+test('manager list and detail agree on explicit zero reports without exposing shifts on list',()=>{
+  const context=vm.createContext({Response,Request,Headers,URL,AbortSignal,TextEncoder,crypto:webcrypto,console});
+  vm.runInContext(source,context);
+  const order={id,kind:'assembly',erpStatus:'生產中',planned:100};
+  const baseline={daily:{quantity:0,activeMs:0,target:25},progress:{quantity:40}};
+  assert.equal(context.managerOrder(order,baseline).done,null);
+  for(const confirmed of [0,1]){
+    const slots={am:{confirmed,due:1},pm:{confirmed:0,due:1}};
+    const row=context.managerOrder(order,{...baseline,slotCounts:slots});
+    const detail=context.managerOrder(order,{...baseline,shiftReports:slots});
+    assert.equal(row.done,confirmed?0:null);
+    assert.equal(row.done,detail.done);
+    assert.equal(row.cumulative,40);
+    assert.equal(row.daily,25);
+    assert.equal(row.shiftReports,undefined);
+    assert.equal(detail.shiftReports,slots);
+  }
+});

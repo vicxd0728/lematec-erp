@@ -291,12 +291,12 @@
     const head=`<div class="linehead"><h2>產線${num}</h2><b>${b?esc(label(b)):'無進行中批次'}</b>
       <small>${list.length>1?(i+1)+' / '+list.length+'　':''}${b?'批次 '+fmt(b.batch):'LINE 0'+line.at(-1)}</small></div>`;
     if(!b)return `<article data-state="idle">${head}<div class="empty"><div><h3>等待現場開工</h3><p>現場選擇產線並開始計時後，這裡會自動更新。</p></div><span class="digit">0${line.at(-1)}</span></div></article>`;
-    const percent=b.planned>0?Math.floor(100*b.quantity/b.planned):null;
-    const extra=b.startedAt?fmt(b.crew)+' 人　已作業 '+duration(b.startedAt):'剩餘 '+fmt(b.planned-b.quantity)+' 件';
+    const percent=Number.isFinite(b.quantity)&&b.planned>0?Math.floor(100*b.quantity/b.planned):null;
+    const extra=b.startedAt?fmt(b.crew)+' 人　已作業 '+duration(b.startedAt):percent==null?'件數待核對':'剩餘 '+fmt(b.planned-b.quantity)+' 件';
     return `<article data-state="${esc(b.state)}">${head}
        <h3 class="${b.sku.length>24?'long':''}">${esc(b.sku||'料號待核對')}</h3>
        <div class="metadata"><span>${esc(b.number||'原單未編號')}</span><span>${extra}</span></div>
-       <div class="amount"><span><small>本批完成　</small>${fmt(b.quantity)} / ${fmt(b.planned)} <small>件</small></span><strong>${fmt(percent)}%</strong></div>
+       <div class="amount"><span><small>本批完成　</small>${fmt(b.quantity)} / ${fmt(b.planned)} <small>件</small></span><strong>${percent==null?'—':fmt(percent)+'%'}</strong></div>
        ${meter(b.quantity,b.planned)}</article>`;
   }
   function row(o,day){
@@ -309,9 +309,12 @@
       recent.length?label(recent[0]):o.erpStatus==='生產中'?'未見計時':o.erpStatus;
     const color=/待核對|未見|待料/.test(state)?'warn':active.length||o.state==='running'?'good':'blue';
     const code=(s,cls)=>`<span class="${cls} ${String(s).length>20?'small':''}">${esc(s)}</span>`;
+    const daily=!o.state&&!o.review&&!o.shared&&o.today?.target>0&&Number.isFinite(o.today.quantity);
+    const amount=o.quantity==null?'<span class="dim">'+(o.review?'數量待核對':'無報工數 · 需求 '+fmt(o.planned))+'</span>':
+      (o.state?'本批 ':'累計 ')+fmt(o.quantity)+' / '+fmt(o.planned);
     return `<div class="row">
        <span class="${color}">${esc(state)}</span>${code(o.sku||'料號待核對','sku')}${code(o.number||'原單未編號','order')}
-       <span class="meter">${meter(o.quantity,o.planned)}${o.quantity==null?'<span class="dim">'+(o.review?'數量待核對':'無報工數 · 需求 '+fmt(o.planned))+'</span>':fmt(o.quantity)+' / '+fmt(o.planned)}</span>
+       <span class="meter">${meter(o.quantity,o.planned)}<span>${amount}${daily?'<small class="daily">今日 '+fmt(o.today.quantity)+' / '+fmt(o.today.target)+'</small>':''}</span></span>
        <span class="date ${past?'risk':due===day?'warn':''}">${due?(past?'已逾期 ':due===day?'今日 ':'交期 ')+esc(due.slice(5).replace('-','/')):'未填交期'}</span></div>`;
   }
   const offsets={};
@@ -438,7 +441,7 @@
         <strong class="${b.state==='running'?'good':'warn'}">${esc(label(b))}</strong></div>
         ${meter(b.quantity,b.planned)}
         <div class="edge"><span>${esc(b.number)}　·　批次 ${fmt(b.batch)}${b.crew?'　·　'+fmt(b.crew)+' 人':''}</span>
-        <b>${fmt(b.quantity)} / ${fmt(b.planned)} 件　${b.planned?fmt(Math.floor(b.quantity*100/b.planned))+'%':'—'}</b></div></div>`;
+        <b>${fmt(b.quantity)} / ${fmt(b.planned)} 件　${b.planned&&Number.isFinite(b.quantity)?fmt(Math.floor(b.quantity*100/b.planned))+'%':'—'}</b></div></div>`;
     };
     const tile=(k,n,text)=>`<button data-view="${k}"><span class="edge">${titles[k]} ↗<b>${fmt(n)}</b></span><small>${esc(text)}</small></button>`;
     const rows=[];
@@ -448,7 +451,13 @@
     if(urgent)note('採購逾期 '+urgent+' 筆','廠長與採購確認最新回廠時間。','warn');
     const late=o?.shipping?.filter(r=>r.ready&&r.due&&r.due<day)||[];
     if(late.length)note('待出貨逾期 '+late.length+' 筆','業務核對 '+late[0].number+' 出貨安排。','warn');
-    const waiting=production?.orders.filter(r=>r.erpStatus==='生產中'&&!r.batches.length&&!r.shared).length;
+    const unchecked=production?.orders.filter(r=>r.erpStatus==='生產中'&&r.review).length;
+    const unassigned=all.filter(b=>b.state==='running'&&!['line1','line2'].includes(b.line)).length;
+    const review=all.filter(b=>b.state==='review').length;
+    if(unchecked)note('原單關聯待核對 '+unchecked+' 筆','生管核對原單料號與需求量。','warn');
+    if(review)note('工時待核對 '+review+' 批','請核對結束時間與完成件數。','warn');
+    if(unassigned)note('產線待核對 '+unassigned+' 批','已開工但未指定產線，請查看生產總覽。','warn');
+    const waiting=production?.orders.filter(r=>r.erpStatus==='生產中'&&!r.batches.length&&!r.shared&&!r.review).length;
     if(waiting)note('生產中未見計時 '+waiting+' 筆','生管核對批次與產線。');
     if(o?.checks.length||d.incoming?.length)note('品管待辦','訂單 '+fmt(o?.checks.length)+' 筆　·　入料 '+fmt(d.incoming?.length)+' 筆');
     const ready=production?.orders.filter(r=>r.erpStatus==='待排程').length;

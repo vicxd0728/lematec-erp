@@ -1077,14 +1077,15 @@ const managerWorkDay=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Taipei'});
 const managerOrderOwners={assembly:'組立',domestic:'生管',overseas:'生管',other:'廠長'};
 const managerOrderLabels={assembly:'組立單',domestic:'國內訂單',overseas:'國外訂單',other:'ERP 訂單'};
 
-function managerOrder(order,{daily,progress,readiness,shiftReports,pickingNumber,orderWork,batches}={}){
+function managerOrder(order,{daily,progress,readiness,shiftReports,slotCounts=shiftReports,pickingNumber,orderWork,batches}={}){
+  const reported=Object.values(slotCounts||{}).some(shift=>shift?.confirmed>0);
   const safety=readiness?.state==='shortage'?{key:'missing',label:'缺料待補',request:readiness.lines.map(line=>line.code+' 缺 '+line.missing).join('、'),
     source:'正式庫存與 BOM',materials:readiness.lines}:readiness&&['review','issued_pending_sync'].includes(readiness.state)?
     {key:'review',label:'領料待核對',request:readiness.reason,source:'正式領料'}:
     ['待檢驗','待品檢'].includes(order.erpStatus)?{key:'qc',label:order.erpStatus,request:'請核對原單的檢驗進度',source:'正式工單'}:null;
   return {id:order.id,number:order.number,sku:order.sku,kind:order.kind,erpStatus:order.erpStatus,due:order.due,planned:order.planned,
     owner:managerOrderOwners[order.kind],label:managerOrderLabels[order.kind],daily:daily?.target??null,
-    done:daily&&(daily.quantity!==0||daily.activeMs>0||Object.values(shiftReports||{}).some(shift=>shift.confirmed>0))?daily.quantity:null,cumulative:progress?.quantity??orderWork?.progress?.quantity??null,
+    done:daily&&(daily.quantity!==0||daily.activeMs>0||reported)?daily.quantity:null,cumulative:progress?.quantity??orderWork?.progress?.quantity??null,
     activeMs:progress?.activeMs??null,shiftReports,pickingNumber,safety,...(batches?{batches}:{})};
 }
 
@@ -1167,7 +1168,7 @@ async function erpManagerWorkspace(request,env,cors,url){
       const day=floor.period.day;
       const tomorrow=new Date(Date.parse(day+'T00:00:00Z')+86400000).toISOString().slice(0,10);
       const readiness=new Map((checks||[]).map(row=>[row.id,row]));
-      const rows=orders.map(order=>managerOrder(order,{daily:floor.daily[order.id],progress:floor.totals[order.id],
+      const rows=orders.map(order=>managerOrder(order,{daily:floor.daily[order.id],progress:floor.totals[order.id],slotCounts:floor.reporting?.[order.id]?.slots,
         orderWork:floor.orderWork[order.id],readiness:readiness.get(order.id),batches:floor.managerBatches?.[order.id]}));
       const tomorrowOrders=rows.flatMap(row=>{
         const startAt=floor.orderWork[row.id]?.plan?.startAt;

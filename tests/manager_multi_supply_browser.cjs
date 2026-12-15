@@ -39,7 +39,10 @@ const {spawn}=require('node:child_process'),path=require('node:path'),os=require
     return r.fulfill({json:{ok:true,row:job}});
    }
    if(u.pathname==='/api/orders/readiness')return r.fulfill({json:{source:'notion+supabase',readAt:new Date().toISOString(),rows:orders.map((o,i)=>({id:o.id,number:o.number,erpStatus:'待領料',state:'shortage',due:'2026-12-20',lines:[{code:'QA-PART',needed:needs[i],stock:0,missing:needs[i]}]}))}});
-   const response=await fetch(origin+u.pathname+u.search,{headers:{'X-ERP-Pilot-Role':'vic'}});const body=await response.json();if(u.pathname.endsWith('/today')){body.source='erp';body.synthetic=false;body.orders[0].number=null;delete body.orders[0].done;body.orders[0].daily=10;body.orders[0].batches=[{batch:1,crew:3},{batch:2,handoffId:'qa-receipt',handoffQuantity:5},{batch:3,handoffId:'qa-incomplete'}];}return r.fulfill({status:response.status,json:body});
+   const response=await fetch(origin+u.pathname+u.search,{headers:{'X-ERP-Pilot-Role':'vic'}});const body=await response.json();if(u.pathname.endsWith('/today')){body.source='erp';body.synthetic=false;if(u.searchParams.has('date')){
+       body.orders=[{...orders[0],startAt:body.dates[1]+'T08:00:00+08:00',cumulative:40,planned:100}];
+     }
+     body.orders[0].number=null;delete body.orders[0].done;body.orders[0].daily=10;body.orders[0].batches=[{batch:4,status:'paused',crew:2},{batch:1,crew:3},{batch:2,handoffId:'qa-receipt',handoffQuantity:5},{batch:3,handoffId:'qa-incomplete'}];}return r.fulfill({status:response.status,json:body});
   });
   await page.goto(url);await page.getByText('待領料 2 筆',{exact:false}).waitFor();
   const toggle=page.locator('#hud-mode');
@@ -47,6 +50,14 @@ const {spawn}=require('node:child_process'),path=require('node:path'),os=require
   if(await toggle.getAttribute('aria-pressed')!=='true')throw Error('theme not enabled');
   const tile=value=>page.locator('[data-filter="'+value+'"]');
   await tile('shortage').getByText('2',{exact:true}).waitFor();await shot('overview');
+  await page.locator('#orders').getByText('批次 4 · 已暫停 · 紀錄 2 人').waitFor();
+  await tap(page.locator('#tomorrow'));
+  await page.locator('#orders').getByText(/明日預計開工/).waitFor();
+  if(/今日回報|今日目標/.test(await page.locator('#orders').innerText())||await tile('cases').count()||
+    !/累計報工：40 件/.test(await page.locator('#orders').innerText()))throw Error('incorrect tomorrow counters');
+  await shot('tomorrow');
+  await tap(page.getByText('回今日查看異常'));
+  await tile('cases').waitFor();
   await page.locator('#order-search').fill('QA-NO-MATCH');
   await page.locator('#order-status-filter').selectOption('待領料');
   await tap(tile('running'));

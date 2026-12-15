@@ -5,7 +5,7 @@ process.env.QA_BUILD ||= '.';
 process.env.QA_SHOTS ||= fs.mkdtempSync(path.join(require('os').tmpdir(),'workstation-sync-'));
 fs.mkdirSync(process.env.QA_SHOTS,{recursive:true});
 (async()=>{
- const br=await chromium.launch({channel:'chrome',headless:true});
+ const br=await chromium.launch({...(process.env.QA_BROWSER_PATH?{executablePath:process.env.QA_BROWSER_PATH}:{channel:'chrome'}),headless:true});
  try{for(const width of [390,1366,1024,1180]){
  const f=await fixture();f.state.issued=true;
  const original=global.fetch,source=f.source,patches=[];
@@ -52,7 +52,16 @@ fs.mkdirSync(process.env.QA_SHOTS,{recursive:true});
   if(u.host==='erp.invalid'&&(s==='/workstation/'||/^\/erp-[a-z-]+\.js$/.test(s)))return route.fulfill({path:path.join(process.env.QA_BUILD,s==='/workstation/'?'erp-workstation-floor.html':s.slice(1))});
   if(s.startsWith('/api/workstation/')||s==='/api/orders/readiness'){
    const res=await f.send(new Request(r.url(),{method:r.method(),headers:r.headers(),body:r.postData()??undefined}));
-   const body=await res.text();
+   let body=await res.text();
+   if(res.ok&&s.endsWith('/orders')&&u.searchParams.get('view')==='floor'){
+     const data=JSON.parse(body),sibling=data.orders.find(o=>o.id===siblingId);
+     if(sibling){
+       sibling.progress={quantity:40};
+       sibling.planned=100;
+       sibling.reporting={qc:2,slots:{am:{due:3,confirmed:1},pm:{due:3,confirmed:1}}};
+       body=JSON.stringify(data);
+     }
+   }
    if(!res.ok)console.log('not ok',s,res.status,body.slice(0,120));
    if(s.endsWith('/events')){
      last=JSON.parse(body);
@@ -93,6 +102,10 @@ fs.mkdirSync(process.env.QA_SHOTS,{recursive:true});
  await p.goto('https://erp.invalid/workstation/');
  await p.locator('.ws-row').first().waitFor();
  assert.equal(await p.locator('.ws-row').count(),2);
+ const siblingRow=p.locator('.ws-row').filter({hasText:'QA-OTHER'});
+ assert.match(await siblingRow.innerText(),/抽檢異常 2 筆待處置/);
+ assert.match(await siblingRow.innerText(),/(上午|下午)已回報 1／3 批 · 未報 2 批/);
+ assert.equal(await siblingRow.locator('progress').evaluate(el=>el.position),0.4);
  const toggle=p.locator('#hud-mode');
  assert.equal(await toggle.getAttribute('aria-pressed'),'false');
  await toggle.click();assert.equal(await toggle.getAttribute('aria-pressed'),'true');

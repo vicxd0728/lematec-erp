@@ -640,13 +640,13 @@
           '沒有符合條件的訂單。請調整搜尋或篩選。','empty'));
       for(const order of floor?result:result.slice(0,embeddedLimit)){
         if(floor){
-          list.append(renderFloorRow(order,reporting(order)));
+          list.append(renderFloorRow(order,reporting(order),selectedPeriod?.value));
           continue;
         }
         const card=element('section','','info-box');
         const progress=order.progress;
         const assembly=!order.kind||order.kind==='assembly',hasWork=assembly||!!progress||!!order.daily?.target;
-        const stage=progress?.handedOff>0&&progress.handedOff===order.planned?'已交接':progress?.started?'已開工':'尚未開工';
+        const stage=progress?.handedOff>0&&progress.handedOff===order.planned?'已交接':progress?.started?'已開工':progress?.quantity>0?'已有報工':'尚未開工';
         const today=embeddedQueue==='today'&&order.daily;
         const open=control(today?'開啟工作':assembly?'開啟組立單':'查看生產',()=>{if(!pending){activeBatch=null;embeddedHistory=false;load(order.id);}},hasWork);
         const report=reporting(order);
@@ -684,8 +684,8 @@
           card.append(element('p',issueLabel,'erp-floor-card-meta'));
         }
         card.append(element('p',(hasWork&&!order.linkedAssembly?stage+' · ':'')+'交期 '+(order.due||'未填'),'erp-floor-card-meta'));
-        if(report.due)card.append(element('p','本時段已回報 '+report.confirmed+'／'+report.due+' 批','erp-floor-card-meta'));
-        if(order.reporting?.qc)card.append(element('p','抽檢異常 '+order.reporting.qc+' 件待處置','info-warn'));
+        if(report.due)card.append(element('p',shiftProgressText(report,selectedPeriod?.value),'erp-floor-card-meta'));
+        if(order.reporting?.qc)card.append(element('p','抽檢異常 '+order.reporting.qc+' 筆待處置','info-warn'));
         card.append(open);list.append(card);
       }
       if(!floor&&result.length>embeddedLimit){
@@ -704,7 +704,11 @@
     label.dataset.tone=tone;
     return label;
   }
-  function renderFloorRow(order,reporting){
+  function shiftProgressText(report,slot){
+    const remaining=report.due-report.confirmed;
+    return (shiftLabels[slot]||'本時段')+'已回報 '+report.confirmed+'／'+report.due+' 批'+(remaining>0?' · 未報 '+remaining+' 批':'');
+  }
+  function renderFloorRow(order,reporting,slot){
     const row=element('article','','ws-row');
     const assembly=!order.kind||order.kind==='assembly';
     const progress=order.progress||(!assembly?order.orderWork?.progress:null);
@@ -721,7 +725,7 @@
     if(progress?.timeReview)state.append(badge('超時待確認 '+progress.timeReview+' 批','active'));
     if(assembly){
       const label=progress?.handedOff>0&&progress.handedOff===order.planned?'已登記交接':
-        progress?.started?'已開工':'尚未開工';
+        progress?.started?'已開工':progress?.quantity>0?'已有報工':'尚未開工';
       state.append(element('p','現場 '+label,'ws-muted'));
     }
     if(plan)state.append(element('p',order.issueState==='issued'?'已排程 · 已確認發料':
@@ -729,16 +733,16 @@
     else if(order.erpStatus==='待排程')state.append(element('p',order.issueState==='issued'?'已領料':'尚未安排 · 原單可查料況','ws-muted'));
     const counts=element('div');
     const known=Number.isFinite(progress?.quantity)||!progress;
-    counts.append(element('p',assembly||progress?'已完成 '+(known?(progress?.quantity??0):'待核對')+' / '+(order.planned??'—')+' 件':
+    counts.append(element('p',assembly||progress?'累計完成 '+(known?(progress?.quantity??0):'待核對')+' / '+(order.planned??'—')+' 件':
       '訂購 '+(order.planned??'—')+' 件','ws-number'));
-    if(assembly&&known&&Number.isFinite(order.planned)&&order.planned>0){
+    if((assembly||progress)&&known&&Number.isFinite(order.planned)&&order.planned>0){
       const bar=element('progress','','ws-progress');
       bar.max=order.planned;bar.value=progress?.quantity??0;
-      bar.setAttribute('aria-label','組裝完成件數');
+      bar.setAttribute('aria-label',assembly?'組裝完成件數':'訂單累計完成件數');
       counts.append(bar);
     }
-    if(order.reporting?.qc)counts.append(element('p','抽檢異常 '+order.reporting.qc+' 件','ws-muted'));
-    else if(reporting.due)counts.append(element('p','時段回報 '+reporting.confirmed+' / '+reporting.due+' 批','ws-muted'));
+    if(reporting.due)counts.append(element('p',shiftProgressText(reporting,slot),'ws-muted'));
+    if(order.reporting?.qc)counts.append(badge('抽檢異常 '+order.reporting.qc+' 筆待處置','alert'));
     const due=element('div');
     const today=boardPeriod?.day;
     if(order.due&&today&&productionOrder(order)){

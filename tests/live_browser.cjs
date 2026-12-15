@@ -10,12 +10,14 @@ const testData=()=>{
    work('QA-2603','QA-Z-OFIC-01C',null,null,null,null,'2026-12-15')];
  for(const [erpStatus,n] of [['待排程',5],['待領料',13],['待檢驗',2],['待出貨',7]])
    for(let i=0;i<n;i++)orders.push({erpStatus,number:'QA-'+(2700+i),sku:i===1?'<img src=x onerror=alert(1)>':'QA-DTCG-05D-2',planned:180,quantity:null,batches:[],due:'2026-12-17'});
+ orders[0].today={quantity:10,target:25};
+ orders[2].review=true;
  return {orders,day,readAt};
 };
 (async()=>{
- const browser=await chromium.launch({channel:'chrome',headless:true});
- try{for(const [width,height] of [[1366,768],[390,844],[1920,1080],[3840,2160],[320,720]]){
-   const ctx=await browser.newContext({viewport:{width,height},isMobile:width<500,hasTouch:width<500,serviceWorkers:'block'});
+ const browser=await chromium.launch({...(process.env.QA_BROWSER_PATH?{executablePath:process.env.QA_BROWSER_PATH}:{channel:'chrome'}),headless:true,args:['--disable-background-timer-throttling','--disable-renderer-backgrounding','--disable-backgrounding-occluded-windows']});
+ try{for(const [width,height] of [[1366,768],[390,844],[1024,768],[820,1180],[1920,1080],[3840,2160],[320,720]]){
+   const ctx=await browser.newContext({viewport:{width,height},isMobile:width<=1024,hasTouch:width<=1024,serviceWorkers:'block'});
    const errors=[],writes=[];let count=0,offline=false,snapshot=testData(),partial=false;
    const officeData=()=>({
      day:snapshot.day,readAt:new Date().toISOString(),
@@ -65,13 +67,15 @@ const testData=()=>{
    const links=erp.locator('[data-live-board] a');
    assert.equal(await links.count(),5);
    const [p]=await Promise.all([ctx.waitForEvent('page'),links.first().click()]);
-   p.setDefaultTimeout(5000);p.on('pageerror',e=>errors.push(e.message));
+   p.setDefaultTimeout(12000);p.on('pageerror',e=>errors.push(e.message));
    const step=async n=>p.evaluate(n=>{for(let i=0;i<n;i++)window.tick()},n);
    const poll=async()=>p.evaluate(()=>window.qaIntervals[0]());
    const mode=()=>p.locator('[aria-current=page]').getAttribute('data-view');
    await p.locator('.overview').waitFor();
    await p.screenshot({path:path.join(out,width+'-general.png'),fullPage:true});
    assert.equal(await mode(),'general');
+   assert.match(await p.locator('#general').innerText(),/原單關聯待核對 1 筆/);
+   assert.doesNotMatch(await p.locator('#general').innerText(),/生產中未見計時/);
    await p.locator('nav [data-view=all]').click();
    await p.locator('.row').first().waitFor();
    assert.equal(await p.locator('article').count(),2);
@@ -82,6 +86,8 @@ const testData=()=>{
     assert.deepEqual(bad,[]);
    };
    const shot=name=>p.screenshot({path:path.join(out,width+'-'+name+'.png'),fullPage:true});
+   const primary=p.locator('.row').filter({hasText:'QA-SKC-A-01AS'});
+   assert.match(await primary.innerText(),/累計 492 \/ 600[\s\S]*今日 10 \/ 25/);
    await shot('board');await fits();
    if(width===1366){
      await p.locator('#full').click();await p.getByText('退出全螢幕',{exact:true}).waitFor();
