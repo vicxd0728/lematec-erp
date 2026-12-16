@@ -13,7 +13,8 @@
   const [name,selector]=entries[key];
   const host=document.querySelector(selector);
   if(!host||document.querySelector('#install-station'))return;
-  const address=location.origin+'/'+key+'/';
+  const moveFloor=key==='workstation'&&location.origin==='https://lematec-erp.pages.dev';
+  const address=moveFloor?'https://floor.lematec-erp.pages.dev/workstation/':location.origin+'/'+key+'/';
   const standalone=matchMedia('(display-mode: standalone)').matches||navigator.standalone;
   const apple=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
   let offer=null,busy=false,installed=false;
@@ -21,6 +22,12 @@
   button.type='button';button.id='install-station';button.textContent='安裝';
   button.title='安裝'+name+'到桌面';button.setAttribute('aria-label',button.title);
   if(key==='live')host.after(button);else host.prepend(button);
+  if(moveFloor){
+    window.addEventListener('beforeinstallprompt',e=>e.preventDefault());
+    button.textContent='獨立安裝';
+    button.onclick=()=>window.open(address,'_blank','noopener');
+    return;
+  }
   const panel=document.createElement('dialog');
   panel.id='station-install-guide';panel.setAttribute('aria-labelledby','station-install-title');
   panel.innerHTML=`<div class="si-top"><img width="50" height="50" alt=""><div><small>LEMATEC</small>

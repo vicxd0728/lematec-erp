@@ -7,6 +7,7 @@ const origin='https://lematec-erp.pages.dev',entries={workstation:'erp-workstati
  const live=process.env.CHECK_PWA_LIVE==='1';
  await ctx.route('**/*',r=>{
    const req=r.request(),u=new URL(req.url()),key=u.pathname.split('/')[1],url=u.pathname;
+   if(u.href==='https://floor.lematec-erp.pages.dev/workstation/')return r.fulfill({contentType:'text/html',body:'<!doctype html>'});
    if(u.origin!==origin||req.method()!=='GET')return r.abort();
    if(live)return r.continue();
    if(url==='/erp/')return r.fulfill({contentType:'text/html',body:require('../scripts/build_erp_launcher.cjs')(fs.readFileSync('index.html','utf8'))});
@@ -24,6 +25,17 @@ const origin='https://lematec-erp.pages.dev',entries={workstation:'erp-workstati
   await p.goto(url+'?order=QA-NO-LEAK&role=qa');
   const btn=p.locator('#install-station'),panel=p.locator('#station-install-guide');
   await btn.waitFor({state:'visible'});
+   if(key==='workstation'){
+     assert.equal(await btn.innerText(),'獨立安裝');
+     const opened=ctx.waitForEvent('page');
+     await btn.click();
+     const independent=await opened;
+     await independent.waitForLoadState('domcontentloaded').catch(()=>{});
+     assert.equal(independent.url(),'https://floor.lematec-erp.pages.dev/workstation/');
+     await independent.close();
+     console.log(key,'PASS separate install origin');
+     continue;
+   }
   assert.equal(await btn.evaluate(e=>getComputedStyle(e,'::before').content.includes('↓')),true,key+' missing install button stylesheet');
   for(const [width,height] of [[320,700],[390,844],[820,1180],[1180,820],[1366,768]]){
    await p.setViewportSize({width,height});

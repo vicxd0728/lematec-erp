@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>LEMATEC 現場報工</title>
+<meta name="theme-color" content="#0b6859">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="現場報工">
+<link rel="manifest" href="/workstation/manifest.webmanifest">
+<link rel="icon" href="/icons/apps/workstation-192.png">
+<link rel="apple-touch-icon" href="/icons/apps/workstation-192.png">
+<link rel="stylesheet" href="/pwa/install.css">
+<link rel="stylesheet" href="floor.css">
+<script src="/pwa/install.js" defer></script>
+<script src="floor.js" defer></script>
+</head>
+<body>
+<header class="header"><img src="/icons/apps/workstation-192.png" width="36" height="36" alt="">
+<strong>現場報工</strong><span class="session"></span></header>
+<section hidden id="retry" role="alert">工作站連線較久，請檢查網路。<button type="button">重新連線</button></section>
+<iframe title="現場報工與 ERP 登入" allow="camera https://lematec-erp.pages.dev; fullscreen https://lematec-erp.pages.dev" referrerpolicy="origin"></iframe>
+</body></html>
