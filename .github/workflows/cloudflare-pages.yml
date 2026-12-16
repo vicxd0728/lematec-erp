@@ -123,10 +123,14 @@ jobs:
             echo "::warning::Missing GitHub secret SUPABASE_ANON_KEY; deployed ERP will require device-local Supabase key for direct REST fallback."
           fi
           cp manifest.webmanifest _publish/manifest.webmanifest
+          for entry in workstation manager mes live; do
+            cp "pwa/$entry.webmanifest" "_publish/$entry/manifest.webmanifest"
+          done
           cp sw.js _publish/sw.js
           cp _headers _publish/_headers
           cp _redirects _publish/_redirects
           cp -R icons _publish/icons
+          QA_PUBLISH=_publish node --test tests/station_install.cjs
           if [ -d supabase/video_library ]; then
             mkdir -p _publish/supabase/video_library
             cp supabase/video_library/video_library_seed.json _publish/supabase/video_library/video_library_seed.json

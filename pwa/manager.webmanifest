@@ -1,0 +1,25 @@
+{
+  "name": "LEMATEC 廠長工作站",
+  "short_name": "廠長工作站",
+  "id": "/manager/",
+  "start_url": "/manager/",
+  "scope": "/manager/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0b1721",
+  "theme_color": "#2344a1",
+  "icons": [
+    {
+      "src": "/icons/apps/manager-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/apps/manager-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

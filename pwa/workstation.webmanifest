@@ -1,0 +1,25 @@
+{
+  "name": "LEMATEC 現場報工",
+  "short_name": "現場報工",
+  "id": "/workstation/",
+  "start_url": "/workstation/",
+  "scope": "/workstation/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0b1721",
+  "theme_color": "#0b6859",
+  "icons": [
+    {
+      "src": "/icons/apps/workstation-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/apps/workstation-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "name": "LEMATEC MES 製造",
+  "short_name": "MES 製造",
+  "id": "/mes/",
+  "start_url": "/mes/",
+  "scope": "/mes/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0b1721",
+  "theme_color": "#6441ad",
+  "icons": [
+    {
+      "src": "/icons/apps/mes-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/apps/mes-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

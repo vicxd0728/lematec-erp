@@ -190,7 +190,7 @@
     for(const el of nav.children){
       if(el.dataset.view===mode)el.setAttribute('aria-current','page');else el.removeAttribute('aria-current');
     }
-    document.title='LEMATEC LIVE｜'+titles[mode];
+    document.title='LEMATEC LIVE｜'+(titles[mode]||'智慧看板');
     document.body.classList.toggle('single',['line1','line2','line3'].includes(mode));
     document.body.classList.toggle('detail',officeMode()&&mode!=='office');
     $('pin').setAttribute('aria-pressed',String(!rotate&&!currentPeriod));
