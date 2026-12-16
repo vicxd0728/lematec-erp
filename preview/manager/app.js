@@ -717,16 +717,25 @@ function orderRow(order){
   if(hosted&&editingAllowed()&&order.workId===order.id&&['待排程','生產中'].includes(order.erpStatus)&&
     !(order.erpStatus==='待排程'&&['domestic','overseas'].includes(order.kind)&&/^S-/i.test(order.sku||''))){
     actions.append(button(a?'調整人力':'安排人力',()=>editAssignment(order)));
-    const plan=add(actions,'a','排程派工','button');plan.href='/mes/?view=plan&order='+encodeURIComponent(order.id);
-    const work=add(actions,'a','工時與報工','button');work.href='/workstation/?order='+encodeURIComponent(order.id);
+    const plan=add(actions,'a','排程派工','button');
+    plan.href='https://mes.lematec-erp.pages.dev/mes/?view=plan&order='+encodeURIComponent(order.id);
+    plan.target='_top';
+    const work=add(actions,'a','工時與報工','button');
+    work.href=floorOrderUrl(order.id);
+    work.target='_top';
   }
   if(shortage)actions.append(button('缺料明細',()=>showShortages(order.id)));
   if(hosted&&['manager','vic'].includes(role)&&order.erpStatus==='生產中'&&order.batches?.some(batch=>batch.status==='done')){
     const send=add(actions,'a','核對完工送檢','button');
-    send.href='/workstation/?order='+encodeURIComponent(order.id);
+    send.href=floorOrderUrl(order.id);
+    send.target='_top';
   }
   if(editingAllowed())actions.append(button('交辦異常',()=>editCase(order)));
   return article;
+}
+
+function floorOrderUrl(id){
+  return 'https://floor.lematec-erp.pages.dev/workstation/?order='+encodeURIComponent(id);
 }
 
 function renderCases(){
@@ -868,7 +877,7 @@ async function showOrder(orderId,caseId){
     if(role==='purchase'&&!hosted)return;
     if(hosted&&role!=='qc'){
       const link=add(content,'a','開啟 ERP 生產紀錄','button');
-      link.href='/workstation/?order='+encodeURIComponent(order.id)+'&history=1';
+      link.href=floorOrderUrl(order.id)+'&history=1';
       link.target='_blank';link.rel='noopener';
     }
     const dl=node('dl','','details-grid');

@@ -7,7 +7,11 @@ const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const key=id=>String(id||'').replaceAll('-','').toLowerCase();
 const esc=value=>String(value??'').replace(/[&<>"']/g,x=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[x]));
 const fmt=n=>Number.isFinite(n)?n.toLocaleString('zh-TW',{maximumFractionDigits:6}):'—';
-const link=(url,label,primary=false)=>'<a href="'+esc(url)+'" class="'+(primary?'primary':'')+'">'+esc(label)+'</a>';
+const link=(url,label,primary=false)=>{
+  const station=url.startsWith('/manager/')?'https://manager.lematec-erp.pages.dev':
+    url.startsWith('/workstation/')?'https://floor.lematec-erp.pages.dev':'';
+  return '<a href="'+esc(station+url)+'"'+(station?' target="_top"':'')+' class="'+(primary?'primary':'')+'">'+esc(label)+'</a>';
+};
 const tz={timeZone:'Asia/Taipei'},clock=new Intl.DateTimeFormat('zh-TW',{...tz,hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
 const dayOf=date=>new Intl.DateTimeFormat('sv-SE',tz).format(date);
 const dateTime=value=>Number.isFinite(Date.parse(value))?dayOf(new Date(value)).slice(5)+' '+clock.format(new Date(value)):'待核對';

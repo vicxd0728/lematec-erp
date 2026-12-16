@@ -69,7 +69,9 @@ const csp=read('_headers').split('/mes/*')[1].split('Content-Security-Policy: ')
     }
     if(!['GET','OPTIONS'].includes(req.method())){writes.push(s);return route.abort();}
     // Exercise the ERP document in this fixture. The independent host is tested separately.
-    if(u.host==='mes.lematec-erp.pages.dev'&&s==='/mes/')return route.fulfill({status:302,headers:{location:'https://lematec-erp.pages.dev/mes/'+u.search}});
+    // This suite runs the inner ERP documents. station_navigation_browser covers the full install hosts.
+    const station={mes:'/mes/',manager:'/manager/',floor:'/workstation/'}[u.hostname.split('.')[0]];
+    if(station===s&&u.hostname.endsWith('.lematec-erp.pages.dev'))return route.fulfill({status:302,headers:{location:'https://lematec-erp.pages.dev'+s+u.search}});
     if(u.host==='lematec-erp.pages.dev'){
      if(s==='/mes/'||s==='/manager/'){
       const h=read(s==='/mes/'?'mes/index.html':'preview/manager/index.html').replace('data-manager-runtime="local"','data-manager-runtime="erp"');
@@ -135,7 +137,10 @@ const csp=read('_headers').split('/mes/*')[1].split('Content-Security-Policy: ')
    const enter=async label=>{
     const url=await href(label);
     await detail.getByRole('link',{name:label,exact:true}).click();
-    await p.waitForURL(new URL(url,base).href);
+    const dest=new URL(url,base);
+    const host={'現場工單':'floor','工作站紀錄 ↗':'manager'}[label];
+    assert.equal(dest.origin,host?'https://'+host+'.lematec-erp.pages.dev':new URL(base).origin);
+    await p.waitForURL(new URL(dest.pathname+dest.search+dest.hash,base).href);
    };
    const home=async()=>{await p.goto(base+'?order='+f.customer);await wait('20');};
    await openPlan();
