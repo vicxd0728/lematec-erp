@@ -10,13 +10,13 @@
   const [token,role]=session();
   const floor=['vic','manager','purchase','warehouse','production','sales','viewer','ai'].includes(role);
   const desk=['vic','manager','purchase','warehouse','sales','viewer','qc'].includes(role);
-  const titles={general:'通用',all:'全廠',line1:'產線一',line2:'產線二',shipping:'出貨',supply:'採購',checks:'品管',office:'辦公室'};
-  const factory=['all','line1','line2'],business=['shipping','supply','checks','office'];
+  const titles={general:'通用',all:'全廠',map:'工廠地圖',line1:'產線一',line2:'產線二',line3:'產線三',shipping:'出貨',supply:'採購',checks:'品管',office:'辦公室'};
+  const factory=['all','map','line1','line2','line3'],business=['shipping','supply','checks','office'];
   const available=Object.keys(titles).filter(k=>k==='general'?desk&&floor:factory.includes(k)?floor:desk);
   const query=new URLSearchParams(location.search);
   const screen=/^[1-8]$/.test(query.get('screen'))?query.get('screen'):'1';
   const key=n=>'lematec-live-v3:'+role+':'+n;
-  const base=available.filter(k=>!['office','line1','line2'].includes(k));
+  const base=available.filter(k=>!['office','map','line1','line2','line3'].includes(k));
   const defaults=base.length>=2?base:available;
   const safeRead=k=>{try{return JSON.parse(localStorage.getItem(k))}catch{return null}};
   function store(k,data){
@@ -191,7 +191,7 @@
       if(el.dataset.view===mode)el.setAttribute('aria-current','page');else el.removeAttribute('aria-current');
     }
     document.title='LEMATEC LIVE｜'+titles[mode];
-    document.body.classList.toggle('single',['line1','line2'].includes(mode));
+    document.body.classList.toggle('single',['line1','line2','line3'].includes(mode));
     document.body.classList.toggle('detail',officeMode()&&mode!=='office');
     $('pin').setAttribute('aria-pressed',String(!rotate&&!currentPeriod));
     $('rotate').setAttribute('aria-pressed',String(!!rotate));
@@ -287,7 +287,7 @@
     return b.state==='review'?'待核對':b.state==='paused'?(b.reason||'已停表'):b.state==='done'?'待送檢':'作業中';
   }
   function panel(line,list){
-    const num=line==='line1'?'一':'二',i=turn%Math.max(1,list.length),b=list[i];
+    const num=titles[line].slice(2),i=turn%Math.max(1,list.length),b=list[i];
     const head=`<div class="linehead"><h2>產線${num}</h2><b>${b?esc(label(b)):'無進行中批次'}</b>
       <small>${list.length>1?(i+1)+' / '+list.length+'　':''}${b?'批次 '+fmt(b.batch):'LINE 0'+line.at(-1)}</small></div>`;
     if(!b)return `<article data-state="idle">${head}<div class="empty"><div><h3>等待現場開工</h3><p>現場選擇產線並開始計時後，這裡會自動更新。</p></div><span class="digit">0${line.at(-1)}</span></div></article>`;
@@ -305,7 +305,7 @@
     const active=recent.filter(b=>b.state==='running');
     const state=o.state?label(o):o.review?'關聯待核對':o.shared?'共用組立單':
       recent.some(b=>b.state==='review')?'工時待核對':recent.some(b=>b.state==='done')?'待送檢':
-      active.length?[...new Set(active.map(b=>b.line==='line1'?'產線一':b.line==='line2'?'產線二':'產線待核對'))].join('、'):
+      active.length?[...new Set(active.map(b=>b.line==='line1'?'產線一':b.line==='line2'?'產線二':b.line==='line3'?'產線三':'產線待核對'))].join('、'):
       recent.length?label(recent[0]):o.erpStatus==='生產中'?'未見計時':o.erpStatus;
     const color=/待核對|未見|待料/.test(state)?'warn':active.length||o.state==='running'?'good':'blue';
     const code=(s,cls)=>`<span class="${cls} ${String(s).length>20?'small':''}">${esc(s)}</span>`;
@@ -389,8 +389,8 @@
       active.push({id,view,title,detail,action,inScope});
     };
     for(const b of listBatches()){
-      const view=['line1','line2'].includes(b.line)?b.line:'all',name=view==='all'?'未指定產線':titles[view];
-      const shown=['general','all',view].some(k=>scopeNow.includes(k));
+      const view=['line1','line2','line3'].includes(b.line)?b.line:'all',name=view==='all'?'未指定產線':titles[view];
+      const shown=['general','all','map',view].some(k=>scopeNow.includes(k));
       const ref=[b.number,b.sku,b.batch],detail=[b.number,b.sku,'批次 '+fmt(b.batch),'完成 '+fmt(b.quantity)+' / '+fmt(b.planned)+' 件'].filter(Boolean).join('　');
       if(b.state==='paused'&&['待料','設備處理'].includes(b.reason))
         add(fingerprint([...ref,b.reason,b.pausedAt]),view,name+' · '+b.reason+'暫停',detail,
@@ -452,7 +452,7 @@
     const late=o?.shipping?.filter(r=>r.ready&&r.due&&r.due<day)||[];
     if(late.length)note('待出貨逾期 '+late.length+' 筆','業務核對 '+late[0].number+' 出貨安排。','warn');
     const unchecked=production?.orders.filter(r=>r.erpStatus==='生產中'&&r.review).length;
-    const unassigned=all.filter(b=>b.state==='running'&&!['line1','line2'].includes(b.line)).length;
+    const unassigned=all.filter(b=>b.state==='running'&&!['line1','line2','line3'].includes(b.line)).length;
     const review=all.filter(b=>b.state==='review').length;
     if(unchecked)note('原單關聯待核對 '+unchecked+' 筆','生管核對原單料號與需求量。','warn');
     if(review)note('工時待核對 '+review+' 批','請核對結束時間與完成件數。','warn');
@@ -464,7 +464,7 @@
     if(ready)note('待排程 '+ready+' 筆','生管安排生產順序。');
     if(!rows.length)note(unhealthy()?'部分來源待更新':'目前沒有優先提醒','可點選分頁查看各區明細。');
     const from=turn%Math.ceil(rows.length/3)*3;
-    $('general').innerHTML=`<div class="overview"><section><div class="edge"><h2>兩線生產進度</h2><small>本批完成 / 需求</small></div>${line('line1')}${line('line2')}</section>
+    $('general').innerHTML=`<div class="overview"><section><div class="edge"><h2>三線生產進度</h2><small>本批完成 / 需求</small></div>${line('line1')}${line('line2')}${line('line3')}</section>
        <section><div class="edge"><h2>優先處理</h2><small>${rows.length>3?from/3+1+' / '+Math.ceil(rows.length/3):'下一步'}</small></div>${rows.slice(from,from+3).join('')}</section></div>
        <div class="tiles">${tile('shipping',o?.ready,o?'全部待出貨 · 今日已出貨 '+fmt(o.shipped)+' 筆':'訂單待更新')}
        ${tile('supply',s?.length,s?'追蹤中 · 逾期 '+urgent+' 筆':'採購待更新')}
@@ -472,10 +472,65 @@
        ${tile('office',d.outings?.expected.length,'人在外 · 公告 '+fmt(d.announcements?.length)+' 則')}</div>`;
     $('general').hidden=false;
   }
+  // Use the same permission-filtered production snapshot as the other floor views.
+  const zones=['產線一','產線二 · 測試','產線三','物料區','成品倉','共用螢幕'];
+  const equipment=['手機報工','手機／測試台','手機報工','備料交接台','出貨核對台','會議室外側'];
+  const stationHelp=['現場工作站查單、開工、暫停、報工與送檢。','現場人員報工送檢，品管在 ERP 依原批次判定。','開工時選產線三，報工會歸到這條線。','倉管回 ERP 依原單核對備料、發料及回料。','倉管依放行狀態核對入庫與出貨。','候選位置，視線、反光與電源仍待現場確認。'];
+  const diagramViews=['平面','立體','設備'];
+  let zone=5,diagram=0;
+  const plant=$('plant');
+  plant.onclick=e=>{
+    const btn=e.target.closest('button');
+    if(!btn||locked||mode!=='map')return;
+    if(btn.dataset.view)return jump(e);
+    if(btn.dataset.zone!=null)zone=Number(btn.dataset.zone);
+    else if(btn.dataset.diagram!=null)diagram=Number(btn.dataset.diagram);
+    else return;
+    if(rotate)switchTo('map',true);else drawPlant();
+    if(innerWidth<=760&&btn.dataset.zone!=null)$('zoneDetail').scrollIntoView({block:'nearest'});
+  };
+  function drawPlant(){
+    $('gate').hidden=true;plant.hidden=false;
+    const {orders,day}=production;
+    const batches=listBatches();
+    const groups=['line1','line2','line3'].map(k=>batches.filter(b=>b.line===k));
+    const pending=orders.filter(o=>o.erpStatus==='待領料'),shipping=orders.filter(o=>o.erpStatus==='待出貨');
+    const running=batches.filter(b=>b.state==='running');
+    const late=orders.filter(o=>o.due&&o.due.slice(0,10)<day);
+    const signal=b=>b.state==='review'||b.reworkLeft>0||['設備處理','待料'].includes(b.reason);
+    const attention=batches.filter(signal);
+    const status=groups.map(list=>{
+      const risk=list.filter(signal).length,active=list.filter(b=>b.state==='running').length;
+      return risk?['risk',risk+' 批待處理']:active?['good',active+' 批作業中']:list.length?['warn',label(list[0])+' · '+list.length+' 批']:['','無進行批次'];
+    });
+    status.push(['warn','待領料 '+pending.length+' 單'],['blue','待出貨 '+shipping.length+' 單'],[attention.length?'risk':'good','作業中 '+running.length+' 批']);
+    const pin=(name,i)=>`<button data-zone="${i}" class="zone z${i}" aria-pressed="${i===zone}"><span><i>${i+1}</i>${name}</span><strong class="${status[i][0]}">${esc(diagram===2?equipment[i]:status[i][1])}</strong></button>`;
+    const card=b=>`<div class="zoneCard"><div class="edge"><b>${esc(b.number||'單號待核對')}</b><strong class="${signal(b)?'risk':'good'}">${esc(label(b))}</strong></div><p>${esc(b.sku)} · 第 ${fmt(b.batch)} 批</p>${meter(b.quantity,b.planned)}<div class="edge"><span>${fmt(b.quantity)} / ${fmt(b.planned)} 件</span><span>${b.crew?fmt(b.crew)+' 人':''} ${b.startedAt?duration(b.startedAt):''}</span></div></div>`;
+    const orderCard=o=>`<div class="zoneCard"><div class="edge"><b>${esc(o.number)}</b><span>${esc(o.erpStatus)}</span></div><p>${esc(o.sku)} · ${fmt(o.planned)} 件</p><span class="${o.due&&o.due.slice(0,10)<day?'risk':''}">交期 ${esc(o.due||'未填')}</span></div>`;
+    const orderList=list=>list.slice().sort((a,b)=>(a.due||'9999').localeCompare(b.due||'9999')).map(orderCard).join('');
+    const headline=zone===5?'全廠焦點':zones[zone];
+    const unassigned=batches.filter(b=>!groups.some(g=>g.includes(b))).length;
+    const body=zone<3?groups[zone].map(card).join(''):zone<5?orderList(zone===3?pending:shipping):
+      `<div class="zoneSummary">${stages.map(k=>`<div class="edge">${k}<b>${orders.filter(o=>o.erpStatus===k).length} 單</b></div>`).join('')}</div>
+      ${unassigned?'<p class="warn">產線待核對 '+unassigned+' 批</p>':''}
+      ${attention.map(card).join('')}<h3 class="${late.length?'risk':''}">逾期 ${late.length} 單</h3>${orderList(late)}`;
+    if(!plant.children.length){
+      plant.innerHTML='<div class="plantMap"><div class="edge"><h2>工廠即時地圖</h2><div id="mapViews"></div></div><div class="diagram" id="diagram"></div><small>作業區示意圖　·　依原單與現場批次統計，點選區域看明細</small></div><section id="zoneDetail"></section>';
+    }
+    const previous=plant.dataset.selected===String(zone)?$('zoneItems')?.scrollTop:0;
+    plant.dataset.selected=zone;
+    $('mapViews').innerHTML=diagramViews.map((v,i)=>`<button data-diagram="${i}" aria-pressed="${diagram===i}">${v}</button>`).join('');
+    $('diagram').className='diagram layout'+diagram;
+    $('diagram').innerHTML='<div class="deck"><div class="aisle">組立包裝</div><div class="stores">零件區</div>'+zones.map(pin).join('')+'</div>';
+    $('zoneDetail').innerHTML=`<div class="edge"><h2>${headline}</h2><button data-view="${zone<3?'line'+(zone+1):'all'}">${zone<3?'產線看板':'全廠看板'} ↗</button></div>
+      ${diagram===2?'<p>建議設備／'+equipment[zone]+' · '+stationHelp[zone]+'</p>':''}
+      <div id="zoneItems" tabindex="0">${body||'<p>此區目前沒有符合條件的紀錄</p>'}</div>`;
+    $('zoneItems').scrollTop=previous||0;
+  }
   function draw(){
     if(locked)return;
     main.hidden=true;
-    for(const id of ['office','general'])$(id).hidden=true;
+    for(const id of ['office','general','plant'])$(id).hidden=true;
     displayAlert();
     if(breaking){$('gate').hidden=true;return;}
     if(mode==='general'&&(production||officeData)){$('gate').hidden=true;general();return;}
@@ -487,6 +542,7 @@
       $('retry').hidden=busy;return;
     }
     if(officeMode())return drawOffice();
+    if(mode==='map')return drawPlant();
     const {orders,day}=snapshot;
     const batches=orders.flatMap(o=>o.batches.map(b=>({...b,sku:o.sku||'',number:o.number,due:o.due})));
     const sequence=['review','running','paused','done'];
@@ -494,7 +550,7 @@
     let visible;
     if(mode==='all'){
       $('metrics').innerHTML=stages.map(stage=>stat(stage,orders.filter(o=>o.erpStatus===stage).length)).join('');
-      $('lines').innerHTML=['line1','line2'].map(line=>panel(line,byLine(line))).join('');
+      $('lines').innerHTML=['line1','line2','line3'].map(line=>panel(line,byLine(line))).join('');
       const rank=o=>(o.review&&o.erpStatus==='生產中')||o.batches.some(b=>b.state==='review')?0:o.batches.some(b=>b.state==='done')?1:
         o.erpStatus==='生產中'?2:o.erpStatus==='待排程'?3:4;
       visible=orders.filter(o=>['生產中','待排程'].includes(o.erpStatus)||o.due&&o.due.slice(0,10)<=day)
@@ -506,7 +562,7 @@
       visible=byLine(mode);
       $('metrics').innerHTML=sequence.map((k,i)=>stat(['待核對','作業中','已停表','待送檢'][i],visible.filter(b=>b.state===k).length)).join('');
       $('lines').innerHTML=panel(mode,visible);
-      $('caption').textContent=(mode==='line1'?'產線一':'產線二')+' · 批次進度';
+      $('caption').textContent=titles[mode]+' · 批次進度';
       $('scope').textContent='按最近一次開工產線顯示　·　件數為整批累計';
     }
     pages=Math.max(1,Math.ceil(visible.length/4));page%=pages;
@@ -522,7 +578,7 @@
     if(planner.open)planner.close();
     $('resumeDaily').hidden=true;
     main.hidden=true;
-    for(const id of ['office','general','flag','interrupt','notice','memo']){$(id).hidden=true;$(id).replaceChildren();}
+    for(const id of ['office','general','plant','flag','interrupt','notice','memo']){$(id).hidden=true;$(id).replaceChildren();}
     for(const id of ['metrics','lines','rows','scope','caption','sync','playback'])$(id).replaceChildren();
     $('gate').hidden=false;$('gate').querySelector('h1').textContent=message;
     $('gate').querySelector('p').textContent='請登入有此看板權限的 ERP 角色。';

@@ -128,7 +128,7 @@ fs.mkdirSync(process.env.QA_SHOTS,{recursive:true});
  assert.match(await p.locator('.ws-row').innerText(),/QA-FLT/);
  await p.locator('.ws-row button').first().click();
  await button('開始生產').waitFor();await p.waitForTimeout(350);await pos('開始生產');await snap('detail');
- const line=p.locator('input[name=productionLine][value=line1]'),crew=p.getByLabel('本次工作人數');
+ const line=p.locator('input[name=productionLine][value=line3]'),crew=p.getByLabel('本次工作人數');
  if(tablet){
    const rail=p.locator('.ws-rail'),current=rail.locator('[aria-current=true]');
    const switchTo=async(sku,id)=>{

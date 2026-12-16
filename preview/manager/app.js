@@ -685,7 +685,7 @@ function orderRow(order){
   const isToday=current.day===current.dates[0];
   if(order.workId&&order.workId!==order.id)add(article,'p','與組立單共用實績，產量只計一次','detail');
   const a=order.assignment;
-  if(a)add(article,'strong','順位 '+a.rank+' · '+(a.line==='line1'?'產線一':'產線二')+' · '+a.lead+' · 預計 '+a.crew+' 人','detail');
+  if(a)add(article,'strong','順位 '+a.rank+' · '+(({line1:'產線一',line2:'產線二',line3:'產線三'})[a.line]||'未指定產線')+' · '+a.lead+' · 預計 '+a.crew+' 人','detail');
   const amounts=add(article,'p','','metrics-line');
   if(isToday)add(amounts,'strong',order.done==null?'今日回報：尚無紀錄':'今日回報：'+order.done+' 件');
   add(amounts,'span',order.planned==null?'訂單需求：待核對':'訂單需求：'+order.planned+' 件','detail');
@@ -713,7 +713,8 @@ function orderRow(order){
   }
   const actions=add(article,'div','','row-actions');
   actions.append(button('查看原單',()=>showOrder(order.id)));
-  if(hosted&&editingAllowed()&&order.workId===order.id&&['待排程','生產中'].includes(order.erpStatus)){
+  if(hosted&&editingAllowed()&&order.workId===order.id&&['待排程','生產中'].includes(order.erpStatus)&&
+    !(order.erpStatus==='待排程'&&['domestic','overseas'].includes(order.kind)&&/^S-/i.test(order.sku||''))){
     actions.append(button(a?'調整人力':'安排人力',()=>editAssignment(order)));
     const plan=add(actions,'a','排程派工','button');plan.href='/mes/?view=plan&order='+encodeURIComponent(order.id);
     const work=add(actions,'a','工時與報工','button');work.href='/workstation/?order='+encodeURIComponent(order.id);
@@ -981,7 +982,7 @@ function editAssignment(order){
   const target=input('今日目標件數',order.daily,order.planned);
   const rank=input('今日順位',a?.rank,999);
   const line=add(add(form,'label','預排產線'),'select');line.required=true;
-  for(const [v,t] of [['','請選擇'],['line1','產線一'],['line2','產線二']])line.add(new Option(t,v));
+  for(const [v,t] of [['','請選擇'],['line1','產線一'],['line2','產線二'],['line3','產線三']])line.add(new Option(t,v));
   line.value=a?.line||'';
   const lead=input('負責人或組別',a?.lead);
   const crew=input('預計人數',a?.crew,999);

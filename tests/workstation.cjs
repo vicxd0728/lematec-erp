@@ -6,6 +6,7 @@ const {readFileSync}=require('node:fs');
 const path=require('node:path');
 const vm=require('node:vm');
 require('./shift_execution.cjs');
+require('./s_sales_direct.cjs');
 
 test('manager display resolves only unique original product links and keeps uncertain SKU blank',async()=>{
   const {fillMissingOrderSkus}=await import('../erp-order-readiness.mjs');
@@ -136,7 +137,7 @@ test('line follows the timed session, survives retry and changes only on restart
   const action=(type,expectedVersion,extra={})=>({source:original,actorRole:'production',floorView:true,includeOrderWork:true,
     command:{type,requestId:type==='start'?unit:randomUUID(),workUnitId:unit,expectedVersion,occurredAt:new Date(now).toISOString(),quantityDelta:0,...extra}});
   const start=action('start',0,{crewSize:3,productionLine:'line1'});
-  await send(action('start',0,{productionLine:'line3'}),400);
+  await send(action('start',0,{productionLine:'line4'}),400);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM sqlite_master WHERE name=\'floor_batches\'').get().n,0);
   const first=await send(start);
   assert.equal(first.event.lineId,source.productId);
@@ -546,7 +547,7 @@ test('ERP links active non-Shopee orders and omits closed or imported Shopee ord
   assert.ok(link.includes('/workstation/?order='+id));
   assert.equal(context.floorWorkOrderLink({...order,status:'生產中'}),link);
   assert.equal(context.floorWorkOrderLink({...order,status:'待檢驗'}),link);
-  assert.match(context.floorWorkOrderLink({...order,orderType:'國外',matCode:'S-SELLABLE'}),/生管進度/);
+  assert.equal(context.floorWorkOrderLink({...order,orderType:'國外',matCode:'S-SELLABLE'}),'');
   assert.match(context.floorWorkOrderLink({...order,orderType:'國內'}),/生管進度/);
   assert.equal(context.floorWorkOrderLink({...order,orderType:'蝦皮'}),'');
   assert.equal(context.floorWorkOrderLink({...order,orderType:'',matCode:'S-LEGACY'}),'');
@@ -795,7 +796,7 @@ test('worker denies anonymous and disallowed role requests and keeps exact order
     Response, URL, AbortSignal, workstationId,workstationRoles,orderProgressRoles,floorActions,orderWorkActions,crypto,TextEncoder,Uint8Array,
     BOARD_DB:{orders:db},canonicalNotionId:v=>String(v||'').replace(/-/g,'').toLowerCase(),
     sha256Short:async value=>require('node:crypto').createHash('sha256').update(value).digest('hex').slice(0,24),
-    propSelect:(p,key)=>p[key]?.select?.name||'',propDate:()=>'',cleanText:v=>String(v||'').trim(),
+    propSelect:(p,key)=>p[key]?.select?.name||'',propDate:()=>'',cleanText:v=>String(v||'').trim(),cleanSku:v=>String(v||'').trim().toUpperCase(),
     erpClientAuthorized:async req=>req.headers.has('Authorization'),
     unauthorizedErpClient:()=>Response.json({error:'auth'},{status:401}),erpBearerToken:()=>'<test>',
     corderRecoveryNotion:async (_token,id,patch)=>{

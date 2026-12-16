@@ -65,7 +65,8 @@ const testData=()=>{
      document.querySelector('#mainContent').innerHTML=renderOpsBoard();
    });
    const links=erp.locator('[data-live-board] a');
-   assert.equal(await links.count(),5);
+   assert.equal(await links.count(),7);
+   assert.equal(await erp.locator('[data-live-board] [href="/live/?view=map"]').count(),1);
    const [p]=await Promise.all([ctx.waitForEvent('page'),links.first().click()]);
    p.setDefaultTimeout(12000);p.on('pageerror',e=>errors.push(e.message));
    const step=async n=>p.evaluate(n=>{for(let i=0;i<n;i++)window.tick()},n);
@@ -78,7 +79,7 @@ const testData=()=>{
    assert.doesNotMatch(await p.locator('#general').innerText(),/生產中未見計時/);
    await p.locator('nav [data-view=all]').click();
    await p.locator('.row').first().waitFor();
-   assert.equal(await p.locator('article').count(),2);
+   assert.equal(await p.locator('article').count(),3);
    assert.match(await p.locator('#lines').innerText(),/交班/);
    assert.equal(await p.locator('img').count(),0);
    const fits=async()=>{
@@ -96,6 +97,19 @@ const testData=()=>{
    await p.locator('#next').click();assert.equal(await p.locator('img').count(),0);await fits();
    await p.locator('nav [data-view=line1]').click();assert.equal(await p.locator('article').count(),1);
    assert.doesNotMatch(await p.locator('main').innerText(),/QA-LE-FC-A/);await fits();await shot('line1');
+   snapshot.orders[2].batches=[{line:'line3',state:'running',batch:3,quantity:25,planned:50,crew:2}];
+   await poll();
+   await p.locator('nav [data-view=map]').click();
+   assert.equal(await p.locator('#plant .zone').count(),6);
+   await p.locator('.z2').click();
+   assert.match(await p.locator('#zoneDetail').innerText(),/QA-2603[\s\S]*25 \/ 50/);
+   await shot('map');await fits();
+   await p.locator('[data-diagram="1"]').click();await shot('perspective');
+   await p.locator('[data-diagram="2"]').click();
+   await p.locator('.z3').click();assert.match(await p.locator('#zoneDetail').innerText(),/倉管/);
+   await p.locator('.z2').click();await p.locator('#zoneDetail button').click();
+   assert.equal(await mode(),'line3');assert.match(await p.locator('main').innerText(),/QA-2603/);
+   snapshot=testData();await poll();
    await p.locator('nav [data-view=line2]').click();await fits();
    await p.locator('#settings').click();
    for(const el of await p.locator('#choices input').all()){

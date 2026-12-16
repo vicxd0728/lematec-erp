@@ -49,6 +49,7 @@ function setup(orders = []) {
     ORDER_PICKING_INACTIVE_STATUSES: new Set(['取消','已沖銷','已封存']),
     ROLES: {purchase:{tabs:['orders','qc','schedule']},qc:{tabs:['qc','schedule']},viewer:{tabs:['schedule','orders']},manager:{tabs:['orders','picking','schedule']}},
   });
+  vm.runInContext(html.slice(html.indexOf('function isDirectSSale('),html.indexOf('function isSfgProductionOrder(')),ctx);
   vm.runInContext(html.slice(html.indexOf('function erpOrderMatchesType('),html.indexOf('function floorWorkOrderLink(')),ctx);
   vm.runInContext(html.slice(html.indexOf('function normalizeSearchText('),html.indexOf('function findOrderCustomer(')),ctx);
   const staffRoles=html.match(/^const MANAGER_TASK_ROLES=.*$/m)?.[0];

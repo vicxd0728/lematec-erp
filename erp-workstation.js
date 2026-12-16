@@ -11,7 +11,8 @@
   let syncing=false, syncFailed=false, drawBoard=null;
   let queue='production',readAt=null,reportPanelOpen=false;
   const taipeiTime=new Intl.DateTimeFormat('zh-TW',{timeZone:'Asia/Taipei',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
-  const productionOrder=order=>['待排程','生產中'].includes(order.erpStatus);
+  const productionOrder=order=>['待排程','生產中'].includes(order.erpStatus)&&
+    !(order.erpStatus==='待排程'&&['domestic','overseas'].includes(order.kind)&&/^S-/i.test(order.sku||''));
   const planOf=o=>o.orderWork?.plan||o.floorPlan;
   const issueOrder=order=>order.erpStatus==='待領料'||order.erpStatus==='待排程'&&order.issueState==='pending'||
     !!planOf(order)&&['pending','unknown'].includes(order.issueState);
@@ -27,7 +28,7 @@
   let embeddedStaffing=false;
   let boardSort='due',boardKind='all';
   let railSearch='',railScroll=0;
-  const lineOptions=[['line1','產線一'],['line2','產線二']];
+  const lineOptions=[['line1','產線一'],['line2','產線二'],['line3','產線三']];
   const lineName=id=>lineOptions.find(([value])=>value===id)?.[1]||'產線未記錄';
   const lineList=ids=>(ids||[]).map(lineName).join('、');
   let boardPeriod=null,reportFilter='all',boardSlot='';

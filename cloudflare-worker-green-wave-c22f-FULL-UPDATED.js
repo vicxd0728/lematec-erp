@@ -696,7 +696,11 @@ export class ProductionScheduleGuard {
     const result=await this.orderGate.run({key:input.key,signature:input.signature,cacheResult:recordResult,
       // Reversal uses the original transaction's atomic idempotency key. Its
       // exact-receipt readback is safe to resume; a Notion status PATCH is not.
-      reconcile:canResumeReversal||canResumeClose?async()=>{
+      reconcile:input.kind==='workstation'&&input.body?.type==='mark-issued'?async()=>{
+        // Only re-read the original order and proof. Never repeat a pending status PATCH.
+        direct=await erpWorkstation(stockRequest(),this.env,cors,new URL(input.url),true,true);
+        return direct.ok?{state:'confirmed',proof:'operation-settled'}:{state:'unknown'};
+      }:canResumeReversal||canResumeClose?async()=>{
         direct=proxyClose?await guardedOrderProxy(input.body,this.env,cors):await erpOrderStockAction(stockRequest(),this.env,cors,true);
         return direct.ok?{state:'confirmed',proof:canResumeClose?'safe-terminal-fence':'operation-settled',
           value:canResumeClose?{status:direct.status,body:await direct.clone().text()}:undefined}:{state:'unknown'};
@@ -874,16 +878,16 @@ const workstationMaterialReady=(materials,productId)=> {
   return matches.length===1&&!!cleanText(matches[0].sku);
 };
 
-async function workstationSource(env,organizationId,order) {
+async function workstationSource(env,organizationId,order,{verifyIssue=false,context}={}) {
   const source={...order,organizationId,pickingId:null,pickingNumber:'',writable:false};
-  if(order.erpStatus!=='待領料'&&!workstationFloorStatus(order.erpStatus))return {...source,block:'原訂單已離開生產階段，僅供查閱。'};
+  if(order.erpStatus!=='待領料'&&!workstationFloorStatus(order.erpStatus)&&!(verifyIssue&&order.erpStatus==='待出貨'))return {...source,block:'原訂單已離開生產階段，僅供查閱。'};
   if(!order.productId||!Number.isSafeInteger(order.planned)||order.planned<=0) {
     return {...source,block:'原訂單數量或單一料件關聯待核對。'};
   }
   const org=encodeURIComponent(organizationId);
   const [materials,picks]=await Promise.all([
     supabaseFetch(env,`/rest/v1/materials?organization_id=eq.${org}&notion_page_id=eq.${encodeURIComponent(order.productId)}&archived_at=is.null&select=id,sku,notion_page_id&limit=2`),
-    supabaseFetch(env,`/rest/v1/pick_lists?organization_id=eq.${org}&source_order_notion_page_id=eq.${order.id}&archived_at=is.null&select=id,status,pick_number,production_quantity&limit=100`),
+    supabaseFetch(env,`/rest/v1/pick_lists?organization_id=eq.${org}&source_order_notion_page_id=eq.${order.id}&archived_at=is.null&select=id,status,pick_number,production_quantity,source_payload&limit=100`),
   ]);
   if(!Array.isArray(materials)||!Array.isArray(picks))throw Error('正式來源格式異常');
   if(!workstationMaterialReady(materials,order.productId))return {...source,block:'找不到唯一的正式物料，請核對料件主檔。'};
@@ -895,7 +899,7 @@ async function workstationSource(env,organizationId,order) {
   if(!workstationId.test(pick.id||''))return {...source,block:'原領料單識別異常，請由倉管核對。'};
   source.pickingId=pick.id;
   source.pickingNumber=pick.pick_number;
-  const items=await supabaseAll(env,`/rest/v1/pick_items?organization_id=eq.${org}&pick_list_id=eq.${pick.id}&select=item_display,required_quantity,picked_quantity`);
+  const items=await supabaseAll(env,`/rest/v1/pick_items?organization_id=eq.${org}&pick_list_id=eq.${pick.id}&select=item_display,required_quantity,picked_quantity,material_id`);
   source.pickingItems=items.map(row=>({name:row.item_display||'',required:Number(row.required_quantity),picked:Number(row.picked_quantity)}));
   if(!workstationIssuedPick(pick,order.planned)) {
     const quantity=Number(pick.production_quantity);
@@ -908,7 +912,24 @@ async function workstationSource(env,organizationId,order) {
   if(!workstationIssuedItems(items)) {
     return {...source,block:'領料明細尚未全數確認，請由倉管核對。'};
   }
-  if(order.erpStatus==='待領料')return {...source,issueConfirmed:true,block:'領料已齊，請回原單同步待排程狀態。'};
+  if(verifyIssue&&['domestic','overseas'].includes(order.kind)&&cleanSku(source.sku).startsWith('S-')){
+    // The confirmed picking snapshot is authoritative even if the BOM was later edited.
+    const meta=pick.source_payload||{};
+    if(meta.deduction_rule!=='s_sales_bom_v1'||meta.parent_material_id!==materials[0].id||
+       Number(meta.order_quantity)!==order.planned||!['待領料','待排程','待出貨'].includes(order.erpStatus)){
+      return {...source,block:'領料單與原單的 S- 料號或數量不符，請核對原領料單，不要重新扣料。'};
+    }
+    const moves=items.map(i=>({material_id:i.material_id,delta:-Number(i.picked_quantity)}));
+    if(moves.some(i=>!i.material_id||!Number.isSafeInteger(-i.delta))||new Set(moves.map(i=>i.material_id)).size!==moves.length)
+      return {...source,block:'S- 領料明細不完整，請核對原領料單。'};
+    let receipts;
+    try{receipts=await validateOrderPickBatch(env,context,order.id,pick.pick_number,moves,null);}
+    catch{return {...source,block:'無法核實原單扣庫憑證，請倉管核對領料明細、庫別與回料紀錄，勿再次扣料。'};}
+    if(!receipts?.length)return {...source,block:'缺少完整扣庫憑證，請核對原領料單。'};
+    return {...source,issueConfirmed:true,directVerified:true,block:''};
+  }
+  if(order.erpStatus==='待出貨')return {...source,block:'原單已在待出貨。'};
+  if(order.erpStatus==='待領料')return {...source,issueConfirmed:true,block:'領料已齊，請回原單同步領料後狀態。'};
   return {...source,writable:true,issueConfirmed:true,block:''};
 }
 
@@ -1086,7 +1107,7 @@ async function workstationAdvanceOrder(token,order,from,to,{trackStart=false}={}
   try{page=await corderRecoveryNotion(token,order.id);}
   catch(error){if(trackStart&&error.notionStatus===404)return null;throw error;}
   const latest=workstationCandidate(page);
-  if(!latest||latest.id!==order.id||latest.productId!==order.productId||latest.planned!==order.planned){
+  if(!latest||latest.id!==order.id||latest.kind!==order.kind||latest.productId!==order.productId||latest.planned!==order.planned){
     if(trackStart)return null;
     throw Error('原訂單有異動，請核對操作回執');
   }
@@ -1299,7 +1320,7 @@ async function mesOrderRows(env,orders,actorRole,commercial=false,preload=null){
   });
 }
 
-async function erpWorkstation(request,env,cors,url,orderGuarded=false) {
+async function erpWorkstation(request,env,cors,url,orderGuarded=false,reconcileOnly=false) {
   const reply=(body,status=200)=>Response.json(body,{status,headers:{...cors,'Cache-Control':'no-store'}});
   const auth=request.headers.get('Authorization')||'';
   const operatorCode=auth.match(/^Workstation ([0-9a-f]{40})$/i)?.[1]?.toLowerCase();
@@ -1537,13 +1558,26 @@ async function erpWorkstation(request,env,cors,url,orderGuarded=false) {
       const [resolved]=await managerResolveOrderSkus(env,organization.id,[order]).catch(()=>[order]);
       order.sku=resolved.sku;
     }
-    const issue=await workstationSource(env,organization.id,order);
+    const issue=await workstationSource(env,organization.id,order,{verifyIssue:markIssued,context});
+    const directSale=['domestic','overseas'].includes(order.kind)&&cleanSku(issue.sku||'').startsWith('S-');
     if(markIssued){
       if(!issue.issueConfirmed)return reply({error:issue.block||'領料憑證待核對。',code:'order_rejected_before_write'},409);
+      if(directSale&&!issue.directVerified)return reply({error:'S- 原單、領料或扣庫憑證待核對，請勿重複領料。',code:'order_rejected_before_write'},409);
+      const target=directSale?'待出貨':'待排程';
+      if(reconcileOnly){
+        return order.erpStatus===target?reply({ok:true,erpStatus:target}):reply({error:'待核對原單狀態'},409);
+      }
+      if(directSale&&!['待領料','待排程','待出貨'].includes(order.erpStatus))
+        return reply({error:'原單已進入其他流程，請由主管核對。',code:'order_rejected_before_write'},409);
       orderMayHaveWritten=true;
-      const erpStatus=await workstationAdvanceOrder(notionToken,order,'待領料','待排程');
-      if(!['待排程','生產中'].includes(erpStatus))return reply({error:'原單狀態已改變，請核對領料回執。',code:'order_rejected_before_write'},409);
+      const from=directSale&&order.erpStatus==='待排程'?'待排程':'待領料';
+      const erpStatus=await workstationAdvanceOrder(notionToken,order,from,target);
+      if(directSale?erpStatus!==target:!['待排程','生產中'].includes(erpStatus))return reply({error:'原單狀態已改變，請核對領料回執。',code:'order_rejected_before_write'},409);
       return reply({ok:true,erpStatus});
+    }
+    if(directSale&&['待領料','待排程','待生產'].includes(order.erpStatus)&&
+      (markStarted||['start','plan-order','dispatch','daily-plan','link-assembly'].includes(command?.type))){
+      return reply({error:'國內外 S- 商品由倉管領料後直接待出貨，無須派工或生產。',code:'order_rejected_before_write'},409);
     }
     if(markStarted){
       if(!issue.writable||!['待排程','生產中'].includes(order.erpStatus)){

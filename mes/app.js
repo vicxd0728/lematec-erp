@@ -11,7 +11,7 @@ const link=(url,label,primary=false)=>'<a href="'+esc(url)+'" class="'+(primary?
 const tz={timeZone:'Asia/Taipei'},clock=new Intl.DateTimeFormat('zh-TW',{...tz,hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
 const dayOf=date=>new Intl.DateTimeFormat('sv-SE',tz).format(date);
 const dateTime=value=>Number.isFinite(Date.parse(value))?dayOf(new Date(value)).slice(5)+' '+clock.format(new Date(value)):'待核對';
-const lines={line1:'產線一',line2:'產線二'};
+const lines={line1:'產線一',line2:'產線二',line3:'產線三'};
 const states={ready:'待開工',running:'生產中',paused:'已暫停',review:'待核對',done:'待送檢',handedOff:'已送檢',shortClosed:'部分結案',unassigned:'待派工'};
 const kinds={assembly:'組立',domestic:'國內',overseas:'國外'};
 const bar=(q,n)=>Number.isFinite(q)&&Number.isFinite(n)&&n>0?'<progress aria-label="完成件數" value="'+Math.min(q,n)+'" max="'+n+'"></progress>':'';
@@ -39,6 +39,7 @@ const conflict=r=>{
     !!(p.sku&&r.sku&&p.sku!==r.sku)||!!(parent&&((parent.linkedAssembly?.id||r.id)!==r.workId))||
     !!(p.progress?.quantity!=null&&r.done!=null&&p.progress.quantity!==r.done);
 };
+const directIssue=r=>['待領料','待排程'].includes(r.workStatus)&&['domestic','overseas'].includes(plan(r)?.kind||r.kind)&&/^S-/i.test(plan(r)?.sku||r.sku||'');
 const pendingIssue=r=>r.workStatus==='待領料'||r.workStatus==='待排程'&&plan(r)?.issueState==='pending';
 const uncertain=r=>r.review||conflict(r)||!r.sku||['unknown','review','issued_pending_sync'].includes(r.material)||
   r.workStatus==='生產中'&&['pending','unknown'].includes(plan(r)?.issueState);
@@ -52,6 +53,7 @@ function stage(r){
   if(!r.sku)return '料號待核對';
   if(r.workStatus==='生產中'&&['pending','unknown'].includes(plan(r)?.issueState))return '生產中 · 領料待核對';
   if(r.material==='review'||r.material==='unknown'||r.material==='issued_pending_sync')return r.material==='issued_pending_sync'?'領料待同步':'備料待核對';
+  if(directIssue(r))return '領齊直接待出貨';
   if(pendingIssue(r))return '待倉管發料';
   if(r.workStatus==='待排程'){
     if(plan(r)?.floorPlan)return '已排開工';
@@ -200,8 +202,8 @@ function detail(r){
   if(r.batches.length&&!r.review)html+='<h3>批次實績</h3>'+r.batches.map(b=>'<div class="pair item"><b>'+esc(lines[b.line]||'未指定產線')+' · 第 '+fmt(b.number)+' 批</b><span>'+esc(states[b.state]||'待核對')+' '+fmt(b.done)+' / '+fmt(b.planned)+(b.estimatePct==null?'':'<small>本批估計 '+fmt(b.estimatePct)+'%</small>')+'</span></div>').join('');
   const links=[];
   const waiting=missing(r)||pendingIssue(r);
-  if(ok&&planner&&!planError&&p)links.push('<button type="button" data-plan="'+esc(w)+'" class="'+(!waiting&&!uncertain(r)?'primary':'')+'">'+(waiting?'查看排程':role==='production'?'安排今日工作':'安排與派工')+'</button>');
-  if(ok&&['待排程','生產中'].includes(r.workStatus)&&planner)links.push(link('/workstation/?order='+w,'現場工單'));
+  if(ok&&planner&&!directIssue(r)&&!planError&&p)links.push('<button type="button" data-plan="'+esc(w)+'" class="'+(!waiting&&!uncertain(r)?'primary':'')+'">'+(waiting?'查看排程':role==='production'?'安排今日工作':'安排與派工')+'</button>');
+  if(ok&&!directIssue(r)&&['待排程','生產中'].includes(r.workStatus)&&planner)links.push(link('/workstation/?order='+w,'現場工單'));
   if(ok&&['待領料','待排程'].includes(r.workStatus)&&['warehouse','purchase','vic','manager'].includes(role)&&p?.issueState!=='issued'&&!['review','unknown','issued_pending_sync'].includes(r.material))links.push(link('/?order='+w+'&action=pick','領料核對',role==='warehouse'));
   if(w&&!conflict(r)&&['warehouse','purchase','vic','manager'].includes(role))links.push(link('/?progress=supply&sourceOrder='+w,'供應鏈追蹤',role==='purchase'||missing(r)&&lead));
   links.push(link('/?order='+r.id+'&action=order','原單進度'));
@@ -312,7 +314,7 @@ function renderPlanner(data,r){
       (s.customerProduction?'<label><input type="checkbox" name="materialsReady" required> 確認原單獨立生產，物料已備妥</label>':'')+
       '<details><summary>'+(a?'調整今日順位與人力':'安排順位與人力（選填）')+'</summary>'+
       '<label>今日順位<input name="rank" type="number" min="1" max="999" value="'+esc(a?.rank??'')+'"></label>'+
-      '<label>預排產線<select name="line"><option value="">請選擇</option><option value="line1" '+(a?.line==='line1'?'selected':'')+'>產線一</option><option value="line2" '+(a?.line==='line2'?'selected':'')+'>產線二</option></select></label>'+
+      '<label>預排產線<select name="line"><option value="">請選擇</option><option value="line1" '+(a?.line==='line1'?'selected':'')+'>產線一</option><option value="line2" '+(a?.line==='line2'?'selected':'')+'>產線二</option><option value="line3" '+(a?.line==='line3'?'selected':'')+'>產線三</option></select></label>'+
       '<label>負責人或組別<input name="lead" maxlength="40" value="'+esc(a?.lead||'')+'"></label>'+
       '<label>預計人數<input name="crew" type="number" min="1" max="999" value="'+esc(a?.crew??'')+'"></label>'+
       (a?'<label><input name="clearStaff" type="checkbox">取消今日人力安排，保留目標</label>':'')+'</details>'+

@@ -13,7 +13,7 @@ main{display:grid;flex:1;min-height:0;grid-template-rows:16fr 39fr 45fr;gap:var(
 .stat{flex-direction:row-reverse;justify-content:center;gap:.88rem;border-left:1px solid var(--edge);font-weight:bold;color:var(--sub);font-size:1.24rem}
 .stat:first-child{border:0}.stat b{font:700 2.75rem Arial;color:var(--ink);letter-spacing:-.04em}
 .stat:first-child b,.good{color:var(--sea)}.warn,.stat:nth-child(3) b{color:var(--gold)}.risk{color:var(--red)}.blue{color:var(--blue)}
-#lines{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--gap)}
+#lines{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--gap)}
 article,#queue{border:1px solid var(--edge);border-radius:.8rem;background:var(--panel);overflow:hidden}
 article{--accent:var(--sea);display:flex;flex-direction:column;justify-content:space-between;padding:1.9vmin 1.6vw;border-top:.32rem solid var(--accent);background:linear-gradient(105deg,color-mix(in srgb,var(--accent) 8%,var(--panel)),var(--panel) 88%)}
 article[data-state=idle]{--accent:#88aac8}article[data-state=paused]{--accent:var(--gold)}article[data-state=review]{--accent:var(--red)}article[data-state=done]{--accent:var(--blue)}
@@ -113,7 +113,7 @@ dialog select{font:inherit;font-weight:bold;padding:.48em .9em;border-radius:.5r
 .overview{display:grid;grid-template-columns:1.95fr 1fr;gap:var(--gap);min-height:0}
 .overview section,.tiles button{background:linear-gradient(125deg,#152f45,#102234);border:1px solid var(--edge);border-radius:.84rem;padding:1.25rem 1.5vw;min-width:0;display:flex;flex-direction:column;justify-content:space-between}
 .overview section>div+div{border-top:1px solid var(--edge)}
-.overview>section:first-child{display:grid;grid-template-rows:auto 1fr 1fr;grid-template-columns:minmax(0,1fr)}
+.overview>section:first-child{display:grid;grid-template-rows:auto repeat(3,1fr);grid-template-columns:minmax(0,1fr)}
 .overview h2{font-size:1.47rem}.overview small,.tiles small{font-size:1rem;color:var(--sub);font-weight:500}
 .overviewLine,.todo{display:flex;flex-direction:column;justify-content:center;gap:.83em;min-width:0;overflow-wrap:anywhere}
 .overviewLine{font-size:1.15rem}.overviewLine h3{font-size:1.58rem;overflow-wrap:anywhere}.overviewLine .edge:last-child{color:var(--sub)}.overviewLine b{color:white;font-size:1.26rem;white-space:nowrap}.overviewLine strong{white-space:nowrap}
@@ -193,3 +193,54 @@ body.detail .brief{font-size:1.54rem}body.detail .totals b{font-size:2.65rem}
 
 .row .meter .daily{display:block;color:var(--sub);font-size:.88em;line-height:1.15}
 .row .meter>span{min-width:0;font-variant-numeric:tabular-nums}
+/* V.5 / station map */
+#plant{display:grid;grid-template-columns:minmax(0,1.95fr) minmax(0,1fr);gap:var(--gap);flex:1;min-height:0;padding-block:var(--gap)}
+.plantMap,#zoneDetail{display:flex;flex-direction:column;min-height:0;gap:.8rem;border:1px solid var(--edge);border-radius:1rem;padding:1rem;background:var(--panel)}
+#plant h2{font-size:1.34rem}
+#plant small,#zoneDetail p{font-size:.94rem;color:var(--sub);line-height:1.45}
+#mapViews{display:flex;gap:.25rem}
+#mapViews button,#zoneDetail button{border-color:#446178;font-size:1rem;min-height:44px}
+.diagram{flex:1;min-height:0;background-color:#081827;background-image:radial-gradient(#254255 1px,transparent 1px);background-size:17px 17px;display:grid;padding:1.4%;border-radius:.72rem;overflow:hidden;container-type:inline-size}
+.deck{display:grid;grid-template-columns:18fr 24fr 24fr 29fr;grid-template-rows:repeat(3,1fr);gap:1.5cqw;min-height:0}
+.zone,.stores,.aisle{background:linear-gradient(145deg,#193951,#102638);border:1px solid #476581;border-radius:.6rem;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:.62rem;text-align:center;min-width:0;white-space:normal;color:#ebf7ff;padding:.25rem;font-size:clamp(14px,2.45cqw,1.34rem)}
+.zone span{display:flex;gap:.35em;align-items:center;flex-wrap:wrap;justify-content:center}
+.zone i{font:600 .86em Consolas,monospace;display:inline-grid;place-items:center;width:1.65em;aspect-ratio:1;border-radius:50%;color:#b4d8ec;background:#061c2b}
+.zone strong{font-size:.85em;overflow-wrap:anywhere}
+.zone[aria-pressed=true]{border-color:var(--sea);box-shadow:inset 0 0 0 1px var(--sea),0 0 22px #00cca72b;background:linear-gradient(135deg,#124849,#113241);color:white}
+.zone[aria-pressed=true] i{background:var(--sea);color:#082530}
+.z0{grid-area:3/2}.z1{grid-area:2/4}.z2{grid-area:1/4}.z3{grid-area:2/3/4}.z4{grid-area:1/1/4}.z5{grid-area:3/4}
+.stores,.aisle{color:#91a7bc;background:#11223399;border-style:dashed;font-size:2.1cqw}
+.stores{grid-area:1/2/2/4}.aisle{grid-area:2/2}
+.layout1 .deck{transform:perspective(98cqw) rotateX(23deg) rotateZ(-7deg) scale(.84);transform-style:preserve-3d}
+.layout1 .zone{box-shadow:0 1.3cqw #27485f,0 1.9cqw 1cqw #030b12}
+.layout1 .zone[aria-pressed=true]{box-shadow:0 1.3cqw #128977}
+.layout2 strong{color:#ffce89}
+#zoneItems{overflow-y:auto;overscroll-behavior:contain;min-height:0;overflow-wrap:anywhere;scrollbar-color:#588099 transparent}
+.zoneCard,#zoneItems h3,.zoneSummary .edge{padding:.77rem .25rem;border-top:1px solid var(--edge)}
+.zoneCard p{margin:.45rem 0}.zoneCard progress{margin-bottom:.4rem}.zoneCard strong{flex-shrink:0}
+.zoneSummary b{color:var(--sea)}
+@media(min-width:1001px){
+ nav a{padding-inline:.54vw}
+ body:not(.single) #lines article{font-size:.88rem;padding:.7rem}
+ body:not(.single) #lines article h3{font-size:1.42rem}
+ body:not(.single) #lines article .metadata,body:not(.single) #lines article small{font-size:.86rem}
+ .overviewLine{gap:.35em;font-size:1rem}.overviewLine h3{font-size:1.28rem}.overviewLine b{font-size:1.08rem}
+}
+@media(max-width:1100px){
+ #plant{grid-template-columns:minmax(0,1.6fr) minmax(0,1fr)}
+ .plantMap,#zoneDetail{padding:.68rem}#plant h2{font-size:1.12rem}
+ #mapViews button,#zoneDetail button{padding:.3em .56em}
+}
+@media(max-width:900px),(orientation:portrait){
+ #plant{display:flex;flex-direction:column;flex:none}
+ .diagram{flex:none;min-height:320px;height:55vw;max-height:520px}
+ #zoneItems{max-height:45vh}#plant small{font-size:.85rem}
+ .zone{gap:.3rem}
+}
+@media(max-width:540px){
+ .plantMap>.edge{flex-wrap:wrap;gap:.5rem}
+ .deck{grid-template-columns:19fr 25fr 23fr 30fr}
+ .zone{font-size:14px}.zone i{font-size:11px}.zone strong,.stores,.aisle{font-size:12px}
+ .zone span{flex-direction:column}
+ .layout1 .deck{transform:perspective(190cqw) rotateX(17deg) rotateZ(-4deg) scale(.88)}
+}

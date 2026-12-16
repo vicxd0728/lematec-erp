@@ -72,7 +72,7 @@
         <div class="note ${risk(r)?'alert':''}"><b>${esc(next(r))}</b>${r.reason?'<p>'+esc(r.reason)+'</p>':''}
         ${r.lines.map(x=>`<p>${esc(x.code)} · 需求 ${esc(String(x.needed))} / 可用 ${esc(String(x.stock))} / 缺 ${esc(String(x.missing))}</p>`).join('')}</div>
         ${r.batches.length?'<h3>生產批次</h3>':''}
-        ${r.batches.map(b=>`<div class="pair batch"><b>第 ${fmt(b.number)} 批 · ${esc(({line1:'產線一',line2:'產線二'})[b.line]||b.line||'未指定產線')}</b><span>${esc(labels[b.state]||'待核對')} · ${fmt(b.done)} / ${fmt(b.planned)} 件</span></div>`).join('')}
+        ${r.batches.map(b=>`<div class="pair batch"><b>第 ${fmt(b.number)} 批 · ${esc(({line1:'產線一',line2:'產線二',line3:'產線三'})[b.line]||b.line||'未指定產線')}</b><span>${esc(labels[b.state]||'待核對')} · ${fmt(b.done)} / ${fmt(b.planned)} 件</span></div>`).join('')}
         <p class="summary">— 表示尚無可核對的數字。送檢後仍需品管判定，出貨以 ERP 原單為準。</p>
         <div class="tools">${ROLES[role].tabs.includes('orders')?'<button data-cmd="timeline">完整進度</button>':''}
         ${!failed&&visibleWork?'<button class="primary" data-cmd="floor">現場工單</button>':''}

@@ -9,7 +9,7 @@ function setup(type='國外',stock=1446,options={}){
  _bomDataReady:true,_bomDataSource:'supabase',normalizeSku:s=>String(s||'').trim().toUpperCase(),ROLE:'warehouse',todayStr:()=> '2026-09-26',console:{error:()=>{}},
  explodeBOM:()=>[],document:{getElementById:()=>field},renderPreflightCenter:x=>{preview=x;return '';},escapeHtml:x=>String(x),
  openModal:()=>{},closeModal:()=>{},loadPickShortageFollowups:async()=>{},showToast:(...x)=>toast.push(x),canonicalPageId:x=>x,
- pickingWorkerRequest:async(path,req)=>{calls.push({path,body:req.body});if(req.body.type==='mark-issued')return {erpStatus:'待排程'};return {existing:!!options.existing,row:{id:'pick',items:req.body.items.map(i=>({matId:i.material_notion_page_id,pickedQty:0,notionId:'n-'+i.material_notion_page_id}))}};},
+ pickingWorkerRequest:async(path,req)=>{calls.push({path,body:req.body});if(req.body.type==='mark-issued')return {erpStatus:ctx.isDirectSSale(order)?'待出貨':'待排程'};return {existing:!!options.existing,row:{id:'pick',items:req.body.items.map(i=>({matId:i.material_notion_page_id,pickedQty:0,notionId:'n-'+i.material_notion_page_id}))}};},
  mapSupabasePick:r=>({...r,no:'P1',supabaseId:r.id,notionId:'pn'}),
  ensurePickingNotionMirror:async()=>{},updateWorkflowPageAfterInventory:async()=>({pending:false}),loadPicks:async()=>{},
  updateSupabasePickingStatus:async(...x)=>calls.push({status:x[1]}),
@@ -59,6 +59,7 @@ for(const type of ['國內','國外','domestic','overseas'])test(type+' S- sales
  t.ctx.openPickModal('order');assert.equal(t.preview.rows.length,2);assert.match(t.preview.subtitle,/與 C端相同/);
  await t.ctx.doPick('order');assert.deepEqual(JSON.parse(JSON.stringify(t.calls.find(x=>x.batch).batch)),[{pageId:'c0',delta:-6},{pageId:'c1',delta:-3}]);
  assert.equal(t.calls.find(x=>x.batch).opts.sourceId,'order');
+ assert.equal(t.order.status,'待出貨');
 });
 test('S- standalone and explicit self plus accessory use the same C-end rule',()=>{
  const t=sSales();t.ctx.boms=[];

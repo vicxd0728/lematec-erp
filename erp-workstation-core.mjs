@@ -238,7 +238,7 @@ export function openLedger(events, append, job) {
     const countsCrew=['start','resume','crew_change'].includes(type);
     const opening=type==='start'||type==='resume';
     const line=command.productionLine;
-    if(line!==undefined&&(!opening||!['line1','line2'].includes(line)))reject(400,'請在開工或續做時選擇產線一或產線二。');
+    if(line!==undefined&&(!opening||!['line1','line2','line3'].includes(line)))reject(400,'請在開工或續做時選擇產線一、二或三。');
     const sessionEnd=['end_session','confirm_timeout'].includes(type);
     if((crewSize!==undefined&&(!countsCrew||!validCrew(crewSize)))||(type==='crew_change'&&!validCrew(crewSize))){
       reject(400,'請填 1 至 999 人的整數。');
@@ -621,7 +621,7 @@ function saveOrderPlanning(sql,{source,command,actorRole,linkedOrder,erpPlanning
     if(command.assignment===null)assignment=null;
     else{
       const {rank,line,crew,lead}=command.assignment;
-      if(!Number.isSafeInteger(rank)||rank<1||rank>999||!validCrew(crew)||!['line1','line2'].includes(line)||
+      if(!Number.isSafeInteger(rank)||rank<1||rank>999||!validCrew(crew)||!['line1','line2','line3'].includes(line)||
         typeof lead!=='string'||!lead.trim()||lead.length>40||/[\r\n]/.test(lead))reject(400,'請填順位、產線、負責人及預計人數，數字限 1 到 999。');
       assignment={rank,line,crew,lead:lead.trim()};
     }
