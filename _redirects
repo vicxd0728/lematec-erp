@@ -1,5 +1,5 @@
-/erp/to/workstation /workstation/ 302
-/erp/to/manager /manager/ 302
-/erp/to/mes /mes/ 302
-/erp/to/live /live/ 302
+/erp/to/workstation https://floor.lematec-erp.pages.dev/workstation/ 302
+/erp/to/manager https://manager.lematec-erp.pages.dev/manager/ 302
+/erp/to/mes https://mes.lematec-erp.pages.dev/mes/ 302
+/erp/to/live https://live.lematec-erp.pages.dev/live/ 302
 /* /index.html 200

@@ -29,7 +29,10 @@ for(const [id,src] of Object.entries(entries))test(id+' has its own icon, identi
  assert.ok(html.includes('src="/pwa/install.js"')&&html.includes('href="/pwa/install.css"'));
  assert.ok(get('pwa/install.js').length&&get('pwa/install.css').length);
  const shortcut=erp.shortcuts.find(s=>s.url==='/erp/to/'+id);
- assert.ok(get('_redirects').toString().split(/\r?\n/).includes(shortcut.url+' '+dir+' 302'));
+ const alias=id==='workstation'?'floor':id,origin='https://'+alias+'.lematec-erp.pages.dev';
+ assert.ok(get('_redirects').toString().split(/\r?\n/).includes(shortcut.url+' '+origin+dir+' 302'));
+ const policy=get('_headers').toString().split(dir+'*')[1].split('frame-ancestors ')[1].split(/[;\r\n]/)[0];
+ assert.equal(policy,"'self' "+origin);
  assert.equal(app.short_name,shortcut.name);
  assert.ok(html.includes('name="apple-mobile-web-app-title" content="'+shortcut.name+'"'));
  assert.ok(html.includes('rel="apple-touch-icon" href="'+shortcut.icons[0].src+'"'));

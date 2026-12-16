@@ -418,7 +418,7 @@
       showReadTime();
     }else{
       const link=element('a','開啟現場子系統','btn btn-ghost');
-      link.href=selected?'/workstation/?order='+encodeURIComponent(selected):'/workstation/';
+      link.href='https://floor.lematec-erp.pages.dev/workstation/'+(selected?'?order='+encodeURIComponent(selected):'');
       if(!['vic','manager'].includes(activeRole())){link.target='_blank';link.rel='noopener';}
       header.append(link);
       main.dataset.view=selected?'detail':'queue';

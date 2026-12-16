@@ -157,7 +157,8 @@ async function refreshInstructionInbox(){
 instructionButton.onclick=async()=>{
   if(!canUseInstructionInbox())return;
   if(instructionButton.dataset.verify==='yes'){
-    window.top.location.href='/?manager=1';
+    if(route.searchParams.get('embed')==='1')window.top.location.href='/?manager=1';
+    else get('sign-in-link').click();
     return;
   }
   if(!window.erpInstructions?.openInbox){

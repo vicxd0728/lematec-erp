@@ -66,7 +66,7 @@
       const linked=r.workId&&r.workId!==r.id;
       const visibleWork=r.workId&&r.workStatus!=='已完成'&&!r.review&&window.erpWorkstation?.allowed();
       detail.innerHTML=`<div class="pair"><div><small>${esc(r.kind==='assembly'?'組立單':r.kind==='domestic'?'國內訂單':'國外訂單')} · ${esc(r.number)}</small><h2>${esc(r.sku||'料號待核對')}</h2></div><b>${esc(r.status)} · ${esc(r.due||'無交期')}</b></div>
-        ${!failed&&['vic','manager','warehouse','purchase','production'].includes(role)?'<div class="tools"><a href="/mes/?order='+r.id+'">在 MES 協調此單 ↗</a></div>':''}
+        ${!failed&&['vic','manager','warehouse','purchase','production'].includes(role)?'<div class="tools"><a href="https://mes.lematec-erp.pages.dev/mes/?order='+r.id+'">在 MES 協調此單 ↗</a></div>':''}
         ${linked?`<p>關聯組立單 ${esc(r.workNo)} · ${esc(r.workStatus)}，以下為該單實績。</p>`:''}
         <div class="numbers">${[['需求',r.planned],['已報工',r.done],['已送檢',r.sent]].map(([k,n])=>`<div><small>${k}</small><strong>${fmt(n)}</strong></div>`).join('')}</div>
         <div class="note ${risk(r)?'alert':''}"><b>${esc(next(r))}</b>${r.reason?'<p>'+esc(r.reason)+'</p>':''}

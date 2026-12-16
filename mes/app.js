@@ -77,7 +77,8 @@ function check(){
   const now=session();
   if(!locked&&user&&now?.token===user.token&&now.role===role)return true;
   locked=true;clearData();$('role').textContent='';$('refresh').disabled=true;
-  warn('請先返回 ERP，以有權限的帳號登入並完成身分確認，再從進度中心開啟。');return false;
+  $('mes-login').hidden=false;
+  warn('請使用有權限的 ERP 帳號登入，確認身分後會回到 MES。');return false;
 }
 async function read(path){
   const res=await fetch('https://green-wave-c22f.vic-e93.workers.dev/api/'+path,{
@@ -117,7 +118,8 @@ async function load(){
     $('workspace').hidden=false;draw();
   }catch(error){
     if(!check())return;
-    clearData();warn(error.message==='auth'?'權限或登入狀態已變更，請返回 ERP 確認。':'無法核對最新資料，請重新讀取。暫停顯示工單與操作入口。');
+    clearData();$('mes-login').hidden=error.message!=='auth';
+    warn(error.message==='auth'?'權限或登入狀態已變更，請重新登入。':'無法核對最新資料，請重新讀取。暫停顯示工單與操作入口。');
   }finally{
     loading=false;$('refresh').disabled=locked;
     if(again){again=false;load();}

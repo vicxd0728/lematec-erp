@@ -2246,7 +2246,7 @@ html[data-theme="warm"] #themePanel{
       <div class="hint">前往 <a href="https://notion.so/profile/integrations" target="_blank">notion.so/profile/integrations</a> 取得</div>
     </div>
     <div class="field"><label>角色</label>
-      <select class="inp" id="roleSelect">
+      <select class="inp" id="roleSelect" onchange="this.dataset.chosen='1'">
         <option value="vic">👑 Vic</option>
         <option value="manager">🏭 廠長</option>
         <option value="sales">📋 業務</option>
@@ -2386,13 +2386,13 @@ function floorWorkOrderLink(o){
   if((isDirectSSale(o)&&!['生產中','待檢驗','品檢異常'].includes(o.status))||!erpOrderInProductionScope(o)||!['待排程','生產中','待檢驗','品檢異常','待出貨'].includes(o.status))return '';
   const id=String(o.id||'').match(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i)?.[0];
   const label=isSfgProductionOrder(o)?'現場工單':'生管進度';
-  return id?`<a class="btn btn-ghost btn-xs" href="/workstation/?order=${id}" data-production-order="${id}" onclick="if(openErpProductionOrder(this.dataset.productionOrder))return false" target="_blank" rel="noopener">${label}</a>`:'';
+  return id?`<a class="btn btn-ghost btn-xs" href="https://floor.lematec-erp.pages.dev/workstation/?order=${id}" data-production-order="${id}" onclick="if(openErpProductionOrder(this.dataset.productionOrder))return false" target="_blank" rel="noopener">${label}</a>`:'';
 }
 function floorProductionHistoryLink(o){
   if(!erpOrderInProductionScope(o)||!['已完成','取消'].includes(o.status)||
     !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(o.id||''))return '';
   if(!isSfgProductionOrder(o)&&!['domestic','overseas','國內','國外'].includes(o.orderType))return '';
-  return `<a class="btn btn-ghost btn-xs" href="/workstation/?order=${o.id}&amp;history=1" data-production-order="${o.id}" onclick="if(openErpProductionOrder(this.dataset.productionOrder,true))return false" target="_blank" rel="noopener">生產紀錄</a>`;
+  return `<a class="btn btn-ghost btn-xs" href="https://floor.lematec-erp.pages.dev/workstation/?order=${o.id}&amp;history=1" data-production-order="${o.id}" onclick="if(openErpProductionOrder(this.dataset.productionOrder,true))return false" target="_blank" rel="noopener">生產紀錄</a>`;
 }
 function openErpProductionOrder(id,history=false,reportFocus=null,staffing=false){
   if(!ROLES[ROLE]?.tabs.includes('schedule')||!window.erpWorkstation?.allowed())return false;
@@ -7986,7 +7986,7 @@ function workstationLoginTarget(){
   return /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)?
     '/workstation/?order='+id+(query.get('history')==='1'?'&history=1':''):'/workstation/';
 }
-if(workstationLoginTarget())document.getElementById('roleSelect').value='production';
+if(workstationLoginTarget())suggestLoginRole('production');
 function warehouseOrderTarget(){
   const query=new URLSearchParams(location.search);
   const action=query.get('action');
@@ -7994,13 +7994,34 @@ function warehouseOrderTarget(){
   if(!['order','pick'].includes(action)||!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id))return null;
   return {id:id.toLowerCase(),action};
 }
-if(warehouseOrderTarget()&&!workstationLoginTarget())document.getElementById('roleSelect').value='warehouse';
+function suggestLoginRole(value){
+  const select=document.getElementById('roleSelect');
+  if(!select.dataset?.chosen)select.value=value;
+}
+if(warehouseOrderTarget()&&!workstationLoginTarget())suggestLoginRole('warehouse');
 function managerWorkstationLoginRequested(){return new URLSearchParams(location.search).get('manager')==='1';}
 function managerTaskLoginRequested(){return new URLSearchParams(location.search).get('manager-tasks')==='1';}
-if(managerWorkstationLoginRequested())document.getElementById('roleSelect').value='manager';
+// A standalone login stays in the original ERP document. Only fixed station routes can be resumed.
+function stationLoginRequest(){
+  const q=new URLSearchParams(location.search),station=q.get('station');
+  if(!['manager','mes','live'].includes(station)||workstationLoginTarget())return null;
+  const manager=managerWorkstationLoginRequested(),tasks=managerTaskLoginRequested();
+  if((station==='manager')!==(manager||tasks)||manager&&tasks)return null;
+  const roles=station==='manager'?(tasks?MANAGER_TASK_ROLES:['vic','manager']):
+    station==='mes'?['vic','manager','production','warehouse','purchase','qc']:
+      ['vic','manager','production','warehouse','purchase','qc','sales','viewer','ai'];
+  const params=new URLSearchParams(),uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+  if(tasks)params.set('view','tasks');
+  const valid=station==='mes'?{order:uuid,view:/^(overview|plan|tasks|actual)$/}:
+    station==='manager'?{case:/^[a-zA-Z0-9:_-]{1,128}$/,assign:uuid}:
+    {view:/^(general|map|all|line[123]|shipping|supply|checks|office)$/,screen:/^[1-8]$/,rotate:/^1$/};
+  for(const [k,re] of Object.entries(valid))if(q.has(k)&&re.test(q.get(k)))params.set(k,q.get(k));
+  return {roles,target:'/'+station+'/'+(params.size?'?'+params:'')};
+}
+if(managerWorkstationLoginRequested())suggestLoginRole('manager');
 else if(managerTaskLoginRequested()){
   const role=new URLSearchParams(location.search).get('department');
-  document.getElementById('roleSelect').value=MANAGER_TASK_ROLES.includes(role)?role:'warehouse';
+  suggestLoginRole(MANAGER_TASK_ROLES.includes(role)?role:'warehouse');
 }
 async function login(){
   const t=document.getElementById('tokenInput').value.trim().replace(/\s+/g,'');
@@ -8010,14 +8031,16 @@ async function login(){
   if(!t.startsWith('ntn_')){showLoginErr('Token 需 <b>ntn_</b> 開頭');return;}
   const managerEntry=managerWorkstationLoginRequested();
   const taskEntry=!managerEntry&&managerTaskLoginRequested();
-  const target=managerEntry?'/manager/':taskEntry?'/manager/?view=tasks':workstationLoginTarget();
+  const station=stationLoginRequest();
+  const target=station?.target||(managerEntry?'/manager/':taskEntry?'/manager/?view=tasks':workstationLoginTarget());
   if(managerEntry&&!['manager','vic'].includes(r)){
     showLoginErr('請選擇廠長或 Vic 角色登入廠長工作站。');return;
   }
   if(taskEntry&&!MANAGER_TASK_ROLES.includes(r)){
     showLoginErr('請用 Vic、倉管、生管、品管或採購角色登入異常待辦。');return;
   }
-  if(!managerEntry&&!taskEntry&&target&&!['production','vic','manager','purchase','warehouse'].includes(r)){
+  if(station&&!station.roles.includes(r)){showLoginErr('此角色無法使用這個工作站，請選擇有權限的角色。');return;}
+  if(!station&&!managerEntry&&!taskEntry&&target&&!['production','vic','manager','purchase','warehouse'].includes(r)){
     showLoginErr('請用 Vic、廠長、生管、採購或倉管角色登入現場工作站。');return;
   }
   TOKEN=t;
@@ -10508,15 +10531,15 @@ function renderOpsBoard(){
   const boardState=!complete?'部分資料待確認':totalAction===0?'運作穩定':totalAction<=20?'需留意':'需優先處理';
   return `<div class="ops-board">
     <div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:0 0 12px" data-live-board>
-      <a class="btn btn-blue" style="min-height:46px;display:inline-flex;align-items:center;gap:9px" href="/live/" target="_blank" rel="noopener">開啟智慧看板 V.5 ↗</a>
+      <a class="btn btn-blue" style="min-height:46px;display:inline-flex;align-items:center;gap:9px" href="https://live.lematec-erp.pages.dev/live/" target="_blank" rel="noopener">開啟智慧看板 V.5 ↗</a>
       ${ROLE==='qc'?'':`
-      <a class="btn btn-ghost" style="min-height:46px;display:inline-flex;align-items:center" href="/live/?view=all" target="_blank" rel="noopener">全廠生產 ↗</a>
-      <a class="btn btn-ghost" style="min-height:46px;display:inline-flex;align-items:center" href="/live/?view=map" target="_blank" rel="noopener">工廠即時地圖 ↗</a>
-      <a class="btn btn-ghost" style="min-height:46px;display:inline-flex;align-items:center" href="/live/?view=line1" target="_blank" rel="noopener">產線一 ↗</a>
-      <a class="btn btn-ghost" style="min-height:46px;display:inline-flex;align-items:center" href="/live/?view=line2" target="_blank" rel="noopener">產線二 ↗</a>
-      <a class="btn btn-ghost" style="min-height:46px;display:inline-flex;align-items:center" href="/live/?view=line3" target="_blank" rel="noopener">產線三 ↗</a>
+      <a class="btn btn-ghost" style="min-height:46px;display:inline-flex;align-items:center" href="https://live.lematec-erp.pages.dev/live/?view=all" target="_blank" rel="noopener">全廠生產 ↗</a>
+      <a class="btn btn-ghost" style="min-height:46px;display:inline-flex;align-items:center" href="https://live.lematec-erp.pages.dev/live/?view=map" target="_blank" rel="noopener">工廠即時地圖 ↗</a>
+      <a class="btn btn-ghost" style="min-height:46px;display:inline-flex;align-items:center" href="https://live.lematec-erp.pages.dev/live/?view=line1" target="_blank" rel="noopener">產線一 ↗</a>
+      <a class="btn btn-ghost" style="min-height:46px;display:inline-flex;align-items:center" href="https://live.lematec-erp.pages.dev/live/?view=line2" target="_blank" rel="noopener">產線二 ↗</a>
+      <a class="btn btn-ghost" style="min-height:46px;display:inline-flex;align-items:center" href="https://live.lematec-erp.pages.dev/live/?view=line3" target="_blank" rel="noopener">產線三 ↗</a>
       `}
-      ${['vic','manager','sales','qc','warehouse','purchase','viewer'].includes(ROLE)?`<a class="btn btn-ghost" style="min-height:46px;display:inline-flex;align-items:center" href="/live/?view=office" target="_blank" rel="noopener">辦公室綜合看板 ↗</a>`:''}
+      ${['vic','manager','sales','qc','warehouse','purchase','viewer'].includes(ROLE)?`<a class="btn btn-ghost" style="min-height:46px;display:inline-flex;align-items:center" href="https://live.lematec-erp.pages.dev/live/?view=office" target="_blank" rel="noopener">辦公室綜合看板 ↗</a>`:''}
     </div>
     <div class="ops-hero">
       <div>
@@ -14550,7 +14573,7 @@ function renderProgressCenter(){
   const sourceId=arrival?.get('sourceOrder');
   const returnId=['plan','supply'].includes(arrival?.get('progress'))&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(sourceId||'')?sourceId.toLowerCase():'';
   const nav=`<div class="progress-navigation"><div role="tablist" aria-label="進度中心檢視">${tabs.slice(0,split).map(t=>navButton(t,t[0]===progressCenterView)).join('')}</div>
-    ${hasWorkspace?'<a class="progress-launch" href="/mes/'+(returnId?'?order='+returnId:'')+'">'+(returnId?'返回 MES 工單':ROLE==='qc'?'開啟 MES 待辦':'開啟 MES ↗')+'</a>':''}
+    ${hasWorkspace?'<a class="progress-launch" href="https://mes.lematec-erp.pages.dev/mes/'+(returnId?'?order='+returnId:'')+'">'+(returnId?'返回 MES 工單':ROLE==='qc'?'開啟 MES 待辦':'開啟 MES ↗')+'</a>':''}
     <div class="progress-extra" role="tablist" aria-label="生產作業">${tabs.slice(split).map(t=>navButton(t,t[0]==='legacy'?planning:t[0]===progressCenterView)).join('')}</div></div>`+
     (planning&&canViewProductionQueue()?`<div class="progress-planning"><div role="tablist" aria-label="生產排程檢視">
       ${navButton(['legacy','排程表'],progressCenterView==='legacy')}
@@ -14574,10 +14597,10 @@ function renderProgressCenter(){
     return nav+'<div data-wi-catalog></div>';
   }
   if(progressCenterView==='managerWork'&&managerPath){
-    const fullPage=canViewProductionQueue()?'/manager/':'/manager/?view=tasks';
+    const fullPage='https://manager.lematec-erp.pages.dev/manager/'+(canViewProductionQueue()?'':'?view=tasks');
     const shortcuts=`<div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px">
       <a class="btn btn-ghost" style="min-height:44px" href="${fullPage}">全頁開啟${managerLabel}</a>
-      ${ROLE==='vic'?'<a class="btn btn-ghost" style="min-height:44px" href="/manager/?view=tasks">查看異常待辦</a>':''}
+      ${ROLE==='vic'?'<a class="btn btn-ghost" style="min-height:44px" href="https://manager.lematec-erp.pages.dev/manager/?view=tasks">查看異常待辦</a>':''}
     </div>`;
     return nav+shortcuts+`<iframe id="erp-manager-workspace" title="${managerLabel}" src="${escapeHtml(managerPath)}" style="display:block;width:100%;height:78vh;min-height:540px;border:0;border-radius:12px"></iframe>`;
   }
@@ -30977,11 +31000,13 @@ async function completeShopeeOrder(orderId, orderNo, skuCode, qty){
 window.onload=async ()=>{
   const t=localStorage.getItem('lt');const r=localStorage.getItem('lr');
   const managerEntry=managerWorkstationLoginRequested(),taskEntry=!managerEntry&&managerTaskLoginRequested();
-  if(managerEntry||taskEntry||workstationLoginTarget()){
+  const station=stationLoginRequest();
+  if(managerEntry||taskEntry||workstationLoginTarget()||station){
     const input=document.getElementById('tokenInput');
     if(t&&!input.value)input.value=t;
-    const roles=taskEntry?MANAGER_TASK_ROLES:managerEntry?['manager','vic']:['vic','manager','production','purchase','warehouse'];
-    if(roles.includes(r))document.getElementById('roleSelect').value=r;
+    const roles=station?.roles||(taskEntry?MANAGER_TASK_ROLES:managerEntry?['manager','vic']:['vic','manager','production','purchase','warehouse']);
+    if(station&&!managerEntry&&!taskEntry)suggestLoginRole('production');
+    if(roles.includes(r))suggestLoginRole(r);
     return;
   }
   if(t&&r){

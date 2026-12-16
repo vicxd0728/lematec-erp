@@ -72,7 +72,7 @@ test('MES returns to the exact order with the current role, never to a same-numb
   ctx.showToast=()=>{};
   const open=(page,fresh=true)=>ctx.openProgressRoute(new URLSearchParams({progress:page,sourceOrder:id}),fresh);
   vm.runInContext("progressCenterView='supply'",ctx);
-  assert.match(ctx.renderProgressCenter(),/href="\/mes\/"/);
+  assert.match(ctx.renderProgressCenter(),/href="https:\/\/mes\.lematec-erp\.pages\.dev\/mes\/"/);
   open('plan');open('supply',false);assert.deepEqual(opened,[]);
   open('supply');assert.deepEqual(opened,['schedule','supply:'+id]);
   ctx.ROLE='manager';open('plan');assert.equal(opened.pop(),'plan:'+id);
@@ -80,7 +80,7 @@ test('MES returns to the exact order with the current role, never to a same-numb
   row.status='待排程';row.orderType='蝦皮';open('plan');open('supply');
   row.orderType='國內';ctx.orders.push({...row});open('plan');open('supply');
   ctx.ROLE='qc';open('qc');assert.equal(opened.pop(),'qc');
-  ctx.ROLE='viewer';assert.doesNotMatch(ctx.renderProgressCenter(),/href="\/mes\/"/);
+  ctx.ROLE='viewer';assert.doesNotMatch(ctx.renderProgressCenter(),/class="progress-launch"|href="[^"]*\/mes\//);
   assert.deepEqual(opened,['schedule','supply:'+id]);
 });
 

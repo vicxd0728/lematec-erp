@@ -68,6 +68,8 @@ const csp=read('_headers').split('/mes/*')[1].split('Content-Security-Policy: ')
      }
     }
     if(!['GET','OPTIONS'].includes(req.method())){writes.push(s);return route.abort();}
+    // Exercise the ERP document in this fixture. The independent host is tested separately.
+    if(u.host==='mes.lematec-erp.pages.dev'&&s==='/mes/')return route.fulfill({status:302,headers:{location:'https://lematec-erp.pages.dev/mes/'+u.search}});
     if(u.host==='lematec-erp.pages.dev'){
      if(s==='/mes/'||s==='/manager/'){
       const h=read(s==='/mes/'?'mes/index.html':'preview/manager/index.html').replace('data-manager-runtime="local"','data-manager-runtime="erp"');
@@ -144,7 +146,9 @@ const csp=read('_headers').split('/mes/*')[1].split('Content-Security-Policy: ')
    await p.locator('#erp-workstation[data-view="detail"]').getByText(/SFG-QA-001/).first().waitFor();
    await p.getByText(/安排今日工作|調整今日目標/).first().waitFor();
    await shot('plan-destination');
-   assert.equal(await p.locator('#erp-workstation a[href*="/workstation/"]').first().getAttribute('href'),'/workstation/?order='+f.source.id);
+   assert.equal(await p.locator('#erp-workstation a[href*="/workstation/"]').first().getAttribute('href'),'https://floor.lematec-erp.pages.dev/workstation/?order='+f.source.id);
+   const dest=new URL(await p.locator('.progress-launch').getAttribute('href'));
+   assert.equal(dest.origin,'https://mes.lematec-erp.pages.dev');
    await p.locator('.progress-launch').click();
    await p.locator('#detail').getByText(/SFG-QA-001/).first().waitFor();
    await home();

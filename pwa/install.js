@@ -1,7 +1,6 @@
 // Install only the current entry. Never share a document URL, role or session.
 (()=>{
   'use strict';
-  if(window.top!==window.self)return;
   const entries={
     workstation:['現場報工','.header .session'],
     manager:['廠長工作站','.head-inner nav'],
@@ -11,18 +10,53 @@
   const key=location.pathname.split('/')[1];
   if(!Object.hasOwn(entries,key))return;
   const [name,selector]=entries[key];
-  const host=document.querySelector(selector);
+  const erp='https://lematec-erp.pages.dev';
+  const originFor=k=>'https://'+(k==='workstation'?'floor':k)+'.lematec-erp.pages.dev';
+  const original=location.origin===erp;
+  if(window.top!==window.self){
+    if(!original)return;
+    // The manager tab embedded by ERP keeps the existing same-origin navigation.
+    if(new URLSearchParams(location.search).get('embed')==='1')return;
+    window.parent.postMessage(key+'-ready-v1',originFor(key));
+    document.addEventListener('click',event=>{
+      const a=event.target.closest('a[href]');
+      if(!a||event.defaultPrevented||a.hasAttribute('download'))return;
+      const url=new URL(a.href);
+      if(url.origin!==erp)return;
+      if(['login','mes-login','sign-in-link','floor-login-link'].includes(a.id)){
+        if(key!=='workstation'){
+          const login=new URL('/',erp);
+          login.searchParams.set('station',key);
+          const params=new URLSearchParams(location.search);
+          if(key==='manager')login.searchParams.set(params.get('view')==='tasks'?'manager-tasks':'manager','1');
+          for(const k of ['view','order','screen','rotate','case','assign']){
+            if(params.has(k))login.searchParams.set(k,params.get(k));
+          }
+          a.href=login.href;
+        }
+        return;
+      }
+      if(url.pathname==='/'){if(a.target!=='_blank')a.target='_top';return;}
+      const other=url.pathname.split('/')[1];
+      if(other!==key&&Object.hasOwn(entries,other)){
+        a.href=originFor(other)+url.pathname+url.search;
+        if(a.target!=='_blank')a.target='_top';
+      }
+    },true);
+    return;
+  }
+  const shell=document.querySelector('iframe[title]')&&location.origin===originFor(key);
+  const host=document.querySelector(shell?'.header .session':selector);
   if(!host||document.querySelector('#install-station'))return;
-  const moveFloor=key==='workstation'&&location.origin==='https://lematec-erp.pages.dev';
-  const address=moveFloor?'https://floor.lematec-erp.pages.dev/workstation/':location.origin+'/'+key+'/';
+  const address=(original?originFor(key):location.origin)+'/'+key+'/';
   const standalone=matchMedia('(display-mode: standalone)').matches||navigator.standalone;
   const apple=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
   let offer=null,busy=false,installed=false;
   const button=document.createElement('button');
   button.type='button';button.id='install-station';button.textContent='安裝';
   button.title='安裝'+name+'到桌面';button.setAttribute('aria-label',button.title);
-  if(key==='live')host.after(button);else host.prepend(button);
-  if(moveFloor){
+  if(key==='live'&&!shell)host.after(button);else host.prepend(button);
+  if(original){
     window.addEventListener('beforeinstallprompt',e=>e.preventDefault());
     button.textContent='獨立安裝';
     button.onclick=()=>window.open(address,'_blank','noopener');

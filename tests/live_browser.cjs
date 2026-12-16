@@ -34,6 +34,8 @@ const testData=()=>{
    await ctx.route('**/*',async route=>{
      const r=route.request(),url=new URL(r.url());
      if(r.method()!=='GET'){writes.push(url.pathname);return route.abort();}
+     // This suite exercises the ERP document. station_install_browser covers the enclosing app.
+     if(url.host==='live.lematec-erp.pages.dev'&&url.pathname==='/live/')return route.fulfill({status:302,headers:{location:'https://erp.invalid/live/'+url.search}});
      if(url.host==='erp.invalid'){
        const file=url.pathname.endsWith('/')?url.pathname+'index.html':url.pathname;
        if(/^\/(live\/(app.js|index.html|style.css)|index.html|erp-[a-z-]+\.js|erp-themes\.css)$/.test(file))
@@ -66,7 +68,7 @@ const testData=()=>{
    });
    const links=erp.locator('[data-live-board] a');
    assert.equal(await links.count(),7);
-   assert.equal(await erp.locator('[data-live-board] [href="/live/?view=map"]').count(),1);
+   assert.equal(await erp.locator('[data-live-board] [href="https://live.lematec-erp.pages.dev/live/?view=map"]').count(),1);
    const [p]=await Promise.all([ctx.waitForEvent('page'),links.first().click()]);
    p.setDefaultTimeout(12000);p.on('pageerror',e=>errors.push(e.message));
    const step=async n=>p.evaluate(n=>{for(let i=0;i<n;i++)window.tick()},n);

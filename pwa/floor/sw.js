@@ -1,6 +1,7 @@
 // v2: refresh previously installed workers with the corrected same-origin connect policy.
 // No offline stock, order, login or submission cache. Never retry a business request.
 self.addEventListener('install',event=>event.waitUntil(self.skipWaiting()));
+self.addEventListener('activate',event=>event.waitUntil(self.clients.claim()));
 self.addEventListener('fetch',event=>{
   const req=event.request;
   if(req.mode!=='navigate'||req.method!=='GET'||new URL(req.url).origin!==self.location.origin)return;

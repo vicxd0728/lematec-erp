@@ -202,10 +202,14 @@ jobs:
             echo "::error::Missing GitHub secret CLOUDFLARE_API_TOKEN"
             exit 1
           fi
-          node scripts/build_floor_app.cjs _floor_app
-          npx wrangler@latest pages deploy _floor_app --project-name=lematec-erp --branch=floor
-          curl --fail --silent --show-error --retry 8 --retry-delay 4 --retry-all-errors "https://floor.lematec-erp.pages.dev/workstation/?check=$GITHUB_SHA" -o /tmp/floor-live.html
-          cmp /tmp/floor-live.html _floor_app/workstation/index.html
+          for station in workstation manager mes live; do
+            alias="$station"
+            if [ "$station" = workstation ]; then alias=floor; fi
+            output="_app_$station"
+            node scripts/build_floor_app.cjs "$output" "$station"
+            npx wrangler@latest pages deploy "$output" --project-name=lematec-erp --branch="$alias"
+            node scripts/verify_station_alias.cjs "$output" "$station" "$alias"
+          done
           npx wrangler@latest pages deploy _publish --project-name=lematec-erp --branch=main
 
       - name: Verify production workstation entries and versions
