@@ -10,7 +10,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_CORE_PATH||'playwright-core');
       return res.end(fs.readFileSync('sw.js'));
     }
     res.writeHead(status,{'Content-Type':'text/html','Cache-Control':'no-store'});
-    res.end(status===200?(req.url==='/'?'QA-ERP':'QA-SUB'):'QA-ERROR');
+    res.end(status===200?(req.url==='/'?'QA-ERP':req.url==='/erp/'?'QA-LAUNCHER':'QA-SUB'):'QA-ERROR');
   });
   await new Promise(r=>server.listen(0,'127.0.0.1',r));
   const origin='http://127.0.0.1:'+server.address().port;
@@ -24,10 +24,12 @@ const {chromium}=require(process.env.PLAYWRIGHT_CORE_PATH||'playwright-core');
       async function nav(path,expected){
         const res=await p.goto(origin+path);
         assert.equal(await p.locator('body').innerText(),expected);
-        assert.equal(res.fromServiceWorker(),path==='/');
+        assert.equal(res.fromServiceWorker(),['/','/erp/'].includes(path));
       }
       await nav('/','QA-ERP');
-      for(const path of ['/workstation/','/manager/','/live/']){
+      await nav('/erp/','QA-LAUNCHER');
+      down=true;await nav('/erp/','QA-LAUNCHER');await nav('/','QA-ERP');down=false;
+      for(const path of ['/workstation/','/manager/','/mes/','/live/']){
         await nav(path,'QA-SUB');down=true;await nav('/','QA-ERP');down=false;
       }
       for(status of [404,503]){

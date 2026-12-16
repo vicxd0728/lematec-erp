@@ -3,17 +3,17 @@
   "short_name": "LEMATEC",
   "id": "https://lematec-erp.pages.dev/",
   "description": "LEMATEC ERP web app",
-  "start_url": "https://lematec-erp.pages.dev/",
-  "scope": "https://lematec-erp.pages.dev/",
+  "start_url": "/erp/",
+  "scope": "/erp/",
   "display": "standalone",
   "orientation": "portrait",
   "background_color": "#b51226",
   "theme_color": "#b51226",
   "shortcuts": [
-    {"name":"現場報工","url":"/workstation/","icons":[{"src":"/icons/apps/workstation-192.png","sizes":"192x192","type":"image/png"}]},
-    {"name":"廠長工作站","url":"/manager/","icons":[{"src":"/icons/apps/manager-192.png","sizes":"192x192","type":"image/png"}]},
-    {"name":"MES 製造","url":"/mes/","icons":[{"src":"/icons/apps/mes-192.png","sizes":"192x192","type":"image/png"}]},
-    {"name":"智慧看板","url":"/live/","icons":[{"src":"/icons/apps/live-192.png","sizes":"192x192","type":"image/png"}]}
+    {"name":"現場報工","url":"/erp/to/workstation","icons":[{"src":"/icons/apps/workstation-192.png","sizes":"192x192","type":"image/png"}]},
+    {"name":"廠長工作站","url":"/erp/to/manager","icons":[{"src":"/icons/apps/manager-192.png","sizes":"192x192","type":"image/png"}]},
+    {"name":"MES 製造","url":"/erp/to/mes","icons":[{"src":"/icons/apps/mes-192.png","sizes":"192x192","type":"image/png"}]},
+    {"name":"智慧看板","url":"/erp/to/live","icons":[{"src":"/icons/apps/live-192.png","sizes":"192x192","type":"image/png"}]}
   ],
   "icons": [
     {

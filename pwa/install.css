@@ -1,0 +1,22 @@
+#install-station{display:inline-flex;align-items:center;justify-content:center;gap:5px;flex-shrink:0;border-radius:10px;padding:0 12px;color:#fff;background:#066554;border:1px solid #36aa96;font:700 14px/1.2 system-ui;min-height:42px;cursor:pointer;white-space:nowrap}
+#install-station::before{content:'↓';font-size:18px}
+#station-install-guide{box-sizing:border-box;width:min(410px,94vw);min-width:0;max-height:90dvh;overflow:auto;margin:auto;position:fixed;inset:0;color:#ecf8ff;background:#0d202b;border:1px solid #385464;border-radius:20px;padding:20px;box-shadow:0 12px 45px #0007;font:16px/1.55 system-ui;text-align:left;letter-spacing:normal;z-index:9999}
+#station-install-guide:not([open]),#station-install-guide [hidden]{display:none!important}
+#station-install-guide[open]{display:block}
+#station-install-guide::backdrop{background:#05141dd1}
+#station-install-guide :is(.si-top,.si-link){display:flex;align-items:center;gap:12px}
+#station-install-guide img{border-radius:12px}
+#station-install-guide small{font-size:11px;letter-spacing:2px;color:#88d7cd}
+#station-install-guide h2{color:#fff;margin:0;font:700 21px/1.35 system-ui}
+#station-install-guide .si-info{color:#9af3dc;background:#133b3f;border-radius:10px;margin:16px 0;padding:12px;font-size:15px}
+#station-install-guide ol{padding:0 0 0 22px;margin:14px 0;white-space:normal}
+#station-install-guide li{color:#deebf2;margin:8px 0;line-height:1.55}
+#station-install-guide button{padding:0 12px;min-width:44px;min-height:44px;border:none;border-radius:10px;font:700 15px/1.25 system-ui;white-space:nowrap;cursor:pointer;background:#59e2c1;color:#06241f}
+#station-install-guide [data-close]{background:#203846;color:#fff;margin-left:auto;font-size:24px}
+#station-install-guide [data-native]{width:100%;margin-top:12px}
+#station-install-guide input{min-width:0;flex:1;width:0;background:#0a1821;color:#d0e3ec;font:14px/1.5 monospace;border:1px solid #486575;border-radius:10px;padding:10px}
+#station-install-guide .si-link{display:grid;grid-template-columns:minmax(0,1fr);gap:7px}
+#station-install-guide .si-link input{box-sizing:border-box;width:100%;font-size:13px}
+@media(max-width:550px){#install-station{min-height:40px;padding:0 8px;gap:3px}#station-install-guide{padding:16px}}
+@media(max-width:370px){#station-install-guide .si-link input{font-size:11px}}
+@media(display-mode:fullscreen){#install-station{display:none}}

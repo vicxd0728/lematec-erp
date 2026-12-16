@@ -123,6 +123,9 @@ jobs:
             echo "::warning::Missing GitHub secret SUPABASE_ANON_KEY; deployed ERP will require device-local Supabase key for direct REST fallback."
           fi
           cp manifest.webmanifest _publish/manifest.webmanifest
+          node scripts/build_erp_launcher.cjs _publish
+          mkdir -p _publish/pwa
+          cp pwa/install.{js,css} _publish/pwa/
           for entry in workstation manager mes live; do
             cp "pwa/$entry.webmanifest" "_publish/$entry/manifest.webmanifest"
           done
@@ -232,6 +235,9 @@ jobs:
                   manager = get('/manager/?verify=' + str(time.time_ns()))
                   manager_script = get('/manager/app.js?build=' + build_version)
                   if (get('/live/?verify=' + str(time.time_ns())) == expected_live
+                      and get('/erp/?verify=' + str(time.time_ns())) == Path('_publish/erp/index.html').read_text(encoding='utf-8')
+                      and get('/manifest.webmanifest?verify=' + str(time.time_ns())) == Path('_publish/manifest.webmanifest').read_text(encoding='utf-8')
+                      and get('/pwa/install.js?verify=' + str(time.time_ns())) == Path('_publish/pwa/install.js').read_text(encoding='utf-8')
                       and get('/mes/?verify=' + str(time.time_ns())) == expected_mes
                       and all(get('/mes/'+asset+'?build='+build_version)==Path('_publish/mes/'+asset).read_text(encoding='utf-8') for asset in ('app.js','style.css'))
                       and all(get('/live/'+asset+'?build='+build_version)==Path('_publish/live/'+asset).read_text(encoding='utf-8') for asset in ('app.js','style.css'))

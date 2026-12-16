@@ -1,4 +1,4 @@
-const CACHE_NAME = 'lematec-erp-v143';
+const CACHE_NAME = 'lematec-erp-v144';
 const CORE_ASSETS = [
   './manifest.webmanifest',
   './erp-action-receipts.js',
@@ -39,13 +39,14 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin || /^\/(?:live|mes|manager|workstation|api)(?:\/|$)/.test(url.pathname)) return;
   // Let Chrome see launcher shortcut updates immediately, including existing installs.
-  if (url.pathname === '/manifest.webmanifest') return;
-  const home = url.pathname === '/' || url.pathname === '/index.html';
+  if (url.pathname === '/manifest.webmanifest' || url.pathname.startsWith('/pwa/')) return;
+  const launcher = url.pathname === '/erp/' || url.pathname === '/erp/index.html';
+  const home = launcher || url.pathname === '/' || url.pathname === '/index.html';
   const navigation = request.mode === 'navigate';
   if (navigation && !home) return;
   if (home || url.pathname.endsWith('.html') || /^\/erp-[\w-]+\.js$/.test(url.pathname)) {
     event.respondWith((async () => {
-      const key = home ? './index.html' : request;
+      const key = launcher ? './erp/index.html' : home ? './index.html' : request;
       let response;
       try {
         response = await fetch(request, { cache: 'no-store' });
