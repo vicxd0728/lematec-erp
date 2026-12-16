@@ -1,5 +1,5 @@
 /*
-  Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; frame-src https://lematec-erp.pages.dev; frame-ancestors 'none'; base-uri 'none'; form-action 'none'
+  Content-Security-Policy: default-src 'none'; connect-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; frame-src https://lematec-erp.pages.dev; frame-ancestors 'none'; base-uri 'none'; form-action 'none'
   Cache-Control: no-store
   Referrer-Policy: origin
   X-Content-Type-Options: nosniff
