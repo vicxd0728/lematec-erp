@@ -6,6 +6,7 @@ const path = require('node:path');
 const { webcrypto } = require('node:crypto');
 
 const source = readFileSync(path.join(__dirname, '../cloudflare-worker-green-wave-c22f-FULL-UPDATED.js'), 'utf8')
+  .replace(/^export \{getSupabaseInventoryContext, supabaseAll, erpNoteHistoryPolicy, historyNoteGroup\};/m, '')
   .replace(/^export default /m, 'globalThis.worker = ')
   .replace(/^import \{[^\n]+\} from '\.\/erp-workstation-core\.mjs';\r?\n/m, '')
   .replace(/^import \{[^\n]+\} from '\.\/erp-staff-outings\.mjs';\r?\n/m, '')

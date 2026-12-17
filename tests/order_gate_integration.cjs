@@ -8,6 +8,7 @@ test('real Worker gate dispatch serializes synthetic start, edit and cancellatio
   const {OrderGate}=await import('../erp-order-gate.mjs');
   let code=fs.readFileSync(require('node:path').join(__dirname,'..','cloudflare-worker-green-wave-c22f-FULL-UPDATED.js'),'utf8')
     .replace(/^import .*\r?\n/gm,'').replace(/^export default /m,'globalThis.worker = ')
+    .replace(/^export \{getSupabaseInventoryContext, supabaseAll, erpNoteHistoryPolicy, historyNoteGroup\};/m,'')
     .replace(/^export class ProductionScheduleGuard/m,'class ProductionScheduleGuard');
   const ctx=vm.createContext({OrderGate,Request,Response,Headers,URL,TextEncoder,crypto:webcrypto,console,
     workstationId:/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i});
@@ -54,6 +55,7 @@ test('terminal fence stops a late start even after lost cancellation is retried'
 test('Notion trash action uses exact original order and existing cancellation guard',async()=>{
   let code=fs.readFileSync(require('node:path').join(__dirname,'..','cloudflare-worker-green-wave-c22f-FULL-UPDATED.js'),'utf8')
     .replace(/^import .*\r?\n/gm,'').replace(/^export default /m,'globalThis.worker = ')
+    .replace(/^export \{getSupabaseInventoryContext, supabaseAll, erpNoteHistoryPolicy, historyNoteGroup\};/m,'')
     .replace(/^export class ProductionScheduleGuard/m,'class ProductionScheduleGuard');
   const id=randomUUID(),db=randomUUID();let action;
   const ctx=vm.createContext({Request,Response,Headers,URL,TextEncoder,crypto:webcrypto,console,
@@ -72,6 +74,7 @@ test('Worker routes a compact order ID through the gate, and requires a retry ID
   const {OrderGate}=await import('../erp-order-gate.mjs');
   const code=fs.readFileSync(require('node:path').join(__dirname,'..','cloudflare-worker-green-wave-c22f-FULL-UPDATED.js'),'utf8')
     .replace(/^import .*\r?\n/gm,'').replace(/^export default /m,'globalThis.worker = ')
+    .replace(/^export \{getSupabaseInventoryContext, supabaseAll, erpNoteHistoryPolicy, historyNoteGroup\};/m,'')
     .replace(/^export class ProductionScheduleGuard/m,'class ProductionScheduleGuard');
   const id=randomUUID(),db=randomUUID();let writes=0,trashed=false;
   const ctx=vm.createContext({OrderGate,Request,Response,Headers,URL,TextEncoder,crypto:webcrypto,console,

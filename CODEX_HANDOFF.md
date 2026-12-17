@@ -1,5 +1,14 @@
 # LEMATEC ERP Codex Handoff
 
+## Vic notification counts
+
+The Wrangler entry module re-exports the existing default handler and ProductionScheduleGuard.
+Only a private service binding to VicNotificationCounts can read the fixed Vic note and
+mirror job counts. No public HTTP route, data writes, credentials or original records
+are provided to the notification client. Keep the note history policy and pending roles
+aligned with ERP. Check with node --test tests/notification_counts.cjs and a Wrangler dry run.
+Roll back the notification binding before removing the named ERP entrypoint.
+
 ## Original-order operation gate
 
 - Workstation start/mark-issued/mark-production, order stock actions and Notion proxy edits of order status, material, quantity, type or archival are serialized by original Notion order UUID in a separate `erp-order-operation:v1:<canonical-id>` Durable Object. This uses the existing `PRODUCTION_SCHEDULE_GUARD` binding and leaves the stock transaction authority and receipt RPCs unchanged.

@@ -1,7 +1,7 @@
 {
   "$schema": "https://developers.cloudflare.com/workers/wrangler/config-schema.json",
   "name": "green-wave-c22f",
-  "main": "cloudflare-worker-green-wave-c22f-FULL-UPDATED.js",
+  "main": "erp-worker-entry.mjs",
   "compatibility_date": "2026-06-08",
   "triggers": {"crons": ["*/10 0-9 * * *","7,37 * * * *"]},
   "durable_objects": {

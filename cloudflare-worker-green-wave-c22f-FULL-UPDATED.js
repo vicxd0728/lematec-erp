@@ -5,6 +5,9 @@ import {buildOrderReadiness, fillMissingOrderSkus} from './erp-order-readiness.m
 import {OrderGate} from './erp-order-gate.mjs';
 import {instructionRequest,instructionDriveStorage,instructionStorage,instructionFeedbackStorage,repairInstructionDrive} from './erp-instructions.mjs';
 
+// Module-local dependencies for the private notification entrypoint only.
+export {getSupabaseInventoryContext, supabaseAll, erpNoteHistoryPolicy, historyNoteGroup};
+
 export default {
   async scheduled(_controller,env){
     if(_controller?.cron==='7,37 * * * *'){
