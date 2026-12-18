@@ -117,12 +117,12 @@ function project(events,job,voided=new Set(events.filter(e=>e.type==='void_time'
       runningSince = time;
       crewFrom=time;
       crewSize=validCrew(event.crewSize)?event.crewSize:null;
-      if(crewSize!==null)lastCrewSize=crewSize;
+      if(!excluded)lastCrewSize=crewSize;
     } else if(event.type==='crew_change') {
       closeCrew(time);
       crewFrom=time;
       crewSize=event.crewSize;
-      lastCrewSize=crewSize;
+      if(!excluded)lastCrewSize=crewSize;
     } else if (event.type === 'pause') {
       openSegment = {kind:'pause',time,event,reason:event.pauseReason??null,note:event.pauseNote??''};
     } else if (event.type === 'reopen') {
@@ -478,6 +478,15 @@ function activityAt(events,job,cutoff){
   const {activeMs,pausedMs}=view.timing;
   return {status:view.status,quantity:view.quantity,activeMs:activeMs===null?null:activeMs+(view.runningSince!==null&&!excluded?Math.min(sessionLimitMs,cutoff-view.runningSince):0),
     pausedMs:pausedMs===null?null:pausedMs+(view.pause?cutoff-Date.parse(view.pause.startedAt):0)};
+}
+
+// Same effective clock as activityAt. Never turn a progress estimate into output.
+function batchMetrics(state,now){
+  const elapsed=state.runningSince===null?0:now-state.runningSince;
+  const review=state.status==='review'||state.timing.state==='invalid'||elapsed<0||elapsed>=sessionLimitMs;
+  return {crew:review?null:state.staffing.current,lastCrew:state.staffing.last,
+    activeMs:review?null:state.activeMs+elapsed,estimatePct:state.estimatePct,
+    quantity:state.quantity,batch:state.job.batch,status:review?'review':state.status};
 }
 
 function planningTables(sql){
@@ -1086,7 +1095,7 @@ function atomicWorkstation(sql,payload,now) {
       if(payload.managerBatches){
         managerBatches[id]=batches.map(row=>{
           const state=openLedger(readEvents(sql,row.id),null,JSON.parse(row.job)).state();
-          return {batch:state.job.batch,estimatePct:state.estimatePct,status:state.status,crew:state.staffing?.current??null,
+          return {...batchMetrics(state,now),
             handoffId:state.handoff?.eventId??null,handoffQuantity:state.handoff?.handoffQuantity??null};
         });
       }
@@ -1178,9 +1187,15 @@ function atomicWorkstation(sql,payload,now) {
     const shiftReports=shiftsFor(period);
     const selected=payload.reportDay?checkpointReportDays(settings,now).find(item=>item.day===payload.reportDay):null;
     const selectedReport=selected?{day:selected.day,shifts:selected.day===period.day?shiftReports:shiftsFor(selected)}:null;
+    const batches=workstationRoles.includes(actorRole)?executionRows.map(row=>{
+      const info=batchInfo.get(row.id)??{events:readEvents(sql,row.id),job:JSON.parse(row.job)};
+      const state=project(info.events,info.job);
+      return {...batchMetrics(state,now),...(payload.managerDetail&&['vic','manager'].includes(actorRole)?{
+        handoffId:state.handoff?.eventId??null,handoffQuantity:state.handoff?.handoffQuantity??null}:{})};
+    }):undefined;
     delete daily.plan;
     return {orderId,assemblyNumber:link?.number||null,hasActivity:!!manual||executionRows.length>0||daily.target!==null,
-      daily,total,checkpoints,shiftReports,...(payload.reportDay?{selectedReport}:{}),readAt:new Date(now).toISOString()};
+      daily,total,checkpoints,shiftReports,...(batches?{batches}:{}),...(payload.reportDay?{selectedReport}:{}),readAt:new Date(now).toISOString()};
   }
   const linkedAssembly=(payload.erpPlanning||payload.includeOrderWork)?planningLink(sql,orderId):null;
   const openingQuantity=source.customerProduction&&!rows.length?orderWorkRow(sql,orderId)?.progress?.quantity??0:0;
@@ -1347,8 +1362,8 @@ export function mesSnapshot(sql,orders,now){
           if(job.orderId!==workId||job.productId!==o.productId||job.orderQuantity!==o.planned)throw Error('source mismatch');
           const b=project(readEvents(sql,row.id),job);
           if(!Number.isSafeInteger(b.quantity)||b.quantity<0||b.quantity>job.quantity)throw Error('invalid quantity');
-          const hold=b.timing.state==='invalid'||b.status==='review'||(b.status==='running'&&now-b.runningSince>=sessionLimitMs);
-          return {number:job.batch,...(b.estimatePct==null?{}:{estimatePct:b.estimatePct}),line:b.productionLine||null,state:hold?'review':b.status,done:b.quantity,
+          const {crew,lastCrew,activeMs,status}=batchMetrics(b,now);
+          return {number:job.batch,crew,lastCrew,activeMs,...(b.estimatePct==null?{}:{estimatePct:b.estimatePct}),line:b.productionLine||null,state:status,done:b.quantity,
             planned:job.quantity,rework:b.rework?.remaining||0};
         });
         const sum=rows=>rows.reduce((n,b)=>n+b.done,0);

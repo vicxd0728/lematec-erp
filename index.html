@@ -19867,6 +19867,10 @@ function renderTimelineProduction(order,production){
       <div>累計作業 ${duration(total.activeMs)}</div><div>累計暫停 ${duration(total.pausedMs)}</div></div>
   </div>`:'<div>目前沒有生產報工。</div>';
   return `<section class="panel" style="padding:11px;margin:10px 0" data-timeline-production>${heading}${cards}
+    ${(Array.isArray(production.batches)?production.batches:[]).filter(b=>Number.isSafeInteger(b?.batch)&&Number.isSafeInteger(b.quantity)).map(b=>{
+      const crew=Number.isSafeInteger(b.crew)?'目前 '+b.crew+' 人':Number.isSafeInteger(b.lastCrew)?'上次 '+b.lastCrew+' 人':'人數未記錄';
+      return `<div class="work-item" data-batch-metrics><b>第 ${b.batch} 批實報 ${b.quantity} 件</b>${Number.isFinite(b.estimatePct)?' · 本批估計 '+b.estimatePct+'%':''}<div>${crew} · 作業工時 ${duration(b.activeMs??null)}</div></div>`;
+    }).join('')}
     ${renderTimelineShiftReports(production.shiftReports)}
     <div class="work-caption">${scope} · 讀取於 ${escapeHtml(orderTimelineDate(readAt))}</div>
     ${renderTimelineCheckpoints(production.checkpoints,duration)}</section>`;

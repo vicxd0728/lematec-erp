@@ -673,6 +673,15 @@ function renderTasks(){
   }
 }
 
+function clockDuration(ms){
+  const s=Math.floor(ms/1000);
+  return Number.isFinite(ms)?Math.floor(s/3600)+' 小時 '+Math.floor(s/60)%60+' 分 '+s%60+' 秒':'待核對';
+}
+function batchClock(b){
+  const time=clockDuration(b.activeMs);
+  const crew=b.crew?'目前 '+b.crew+' 人':b.lastCrew?'上次 '+b.lastCrew+' 人':'人數未記錄';
+  return crew+' · 作業工時 '+time;
+}
 function orderRow(order){
   const article=node('article','','work-row'+(order.safety?' attention':''));
   article.dataset.order=order.id;
@@ -705,7 +714,9 @@ function orderRow(order){
   add(article,'p',(order.safety?order.safety.request+' · ':'')+'交期 '+(order.due||'未填')+(isOverdue(order)?' · 已逾期':''),'detail');
   for(const batch of order.batches||[]){
     if(batch.estimatePct!=null)add(article,'p','第 '+batch.batch+' 批估計 '+batch.estimatePct+'%（另計實報件數）','detail');
-    if(batch.crew){
+    if(batch.quantity!=null){
+      add(article,'p','第 '+batch.batch+' 批實報 '+batch.quantity+' 件 · '+batchClock(batch),'detail');
+    }else if(batch.crew){
       const status={paused:'已暫停',review:'工時待核對',done:'待送檢',running:'作業中'}[batch.status];
       const label=status&&batch.status!=='running'?status+' · 紀錄 '+batch.crew+' 人':'現場 '+batch.crew+' 人作業';
       add(article,'p','批次 '+batch.batch+' · '+label,'detail');
@@ -885,7 +896,7 @@ async function showOrder(orderId,caseId){
       const state=order.shiftReports?.[slot];
       return ['confirmed','reported'].includes(state?.state)?'已回報':state?.state==='overdue'?'逾期未報':state?.state==='pending'?'待回報':'尚無本時段紀錄';
     };
-    const hours=!Number.isFinite(order.activeMs)?'尚無紀錄':(order.activeMs/60000).toLocaleString('zh-TW',{maximumFractionDigits:1})+' 分鐘';
+    const hours=!Number.isFinite(order.activeMs)?'尚無紀錄':clockDuration(order.activeMs);
     for(const [key,value] of Object.entries({
       原工單:order.number,料號:order.sku||'待核對原單物料關聯',原單狀態:order.erpStatus,交期:order.due,負責部門:order.owner,
       原單需求:order.planned==null?'待核對':order.planned+' 件',
@@ -907,10 +918,12 @@ async function showOrder(orderId,caseId){
     }
     for(const batch of order.batches??[]){
       const section=add(content,'section','','source-section');
-      add(section,'h3','現場批次 '+batch.number+' · '+batch.quantity+' 件已報工');
+      add(section,'h3','現場批次 '+(batch.batch??batch.number??'—')+' · '+(batch.quantity??'—')+' 件已報工');
+      if(batch.estimatePct!=null)add(section,'p','本批估計 '+batch.estimatePct+'%','detail');
       if(batch.startedAt)add(section,'p','實際開工 '+timestamp(batch.startedAt),'detail');
       if(batch.finishedAt)add(section,'p','實際完工 '+timestamp(batch.finishedAt),'detail');
-      if(batch.crew||batch.lastCrew)add(section,'p',(batch.crew?'目前 ':'上次 ')+(batch.crew??batch.lastCrew)+' 人作業','detail');
+      if('activeMs' in batch)add(section,'p',batchClock(batch),'detail');
+      else if(batch.crew||batch.lastCrew)add(section,'p',(batch.crew?'目前 ':'上次 ')+(batch.crew??batch.lastCrew)+' 人作業','detail');
       if(batch.handoffId)add(section,'p','送檢 '+batch.handoffQuantity+' 件 · 回執 '+batch.handoffId,'detail');
     }
   }catch(error){content.textContent=error.message;}

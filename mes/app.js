@@ -194,6 +194,12 @@ function caseDetail(c){
     link('/manager/?'+(lead?'':'view=tasks&')+'case='+encodeURIComponent(c.id),'工作站紀錄 ↗')+
     (!qc&&uuid.test(c.orderId)?link('/?order='+c.orderId+'&action=order','交辦來源單'):'')+'</div></div>';
 }
+function batchClock(b){
+  const s=Math.floor(b.activeMs/1000);
+  const time=Number.isFinite(b.activeMs)?Math.floor(s/3600)+' 小時 '+Math.floor(s/60)%60+' 分 '+s%60+' 秒':'待核對';
+  const crew=b.crew?'目前 '+b.crew+' 人':b.lastCrew?'上次 '+b.lastCrew+' 人':'人數未記錄';
+  return crew+' · 作業工時 '+time;
+}
 function detail(r){
   const w=r.workId,linked=w&&w!==r.id,p=plan(r),list=currentCases(r),eligible=['待領料','待排程','生產中'].includes(r.workStatus);
   const ok=w&&!conflict(r)&&!r.review&&eligible;
@@ -205,7 +211,7 @@ function detail(r){
     if(p.floorPlan)html+='<p>預計開工 '+dateTime(p.floorPlan.startAt)+'</p><small>最晚發料 '+dateTime(p.floorPlan.issueBy)+'</small>';
     if(p.daily)html+='<p>今日報工 '+fmt(p.daily.quantity)+' / '+fmt(p.daily.target)+' 件</p>'+staffLine(p.daily.plan?.assignment);
   }
-  if(r.batches.length&&!r.review)html+='<h3>批次實績</h3>'+r.batches.map(b=>'<div class="pair item"><b>'+esc(lines[b.line]||'未指定產線')+' · 第 '+fmt(b.number)+' 批</b><span>'+esc(states[b.state]||'待核對')+' '+fmt(b.done)+' / '+fmt(b.planned)+(b.estimatePct==null?'':'<small>本批估計 '+fmt(b.estimatePct)+'%</small>')+'</span></div>').join('');
+  if(r.batches.length&&!r.review)html+='<h3>批次實績</h3>'+r.batches.map(b=>'<div class="pair item"><b>'+esc(lines[b.line]||'未指定產線')+' · 第 '+fmt(b.number)+' 批</b><span>'+esc(states[b.state]||'待核對')+' '+fmt(b.done)+' / '+fmt(b.planned)+(b.estimatePct==null?'':'<small>本批估計 '+fmt(b.estimatePct)+'%</small>')+'<small>'+esc(batchClock(b))+'</small></span></div>').join('');
   const links=[];
   const waiting=missing(r)||pendingIssue(r);
   if(ok&&planner&&!directIssue(r)&&!planError&&p)links.push('<button type="button" data-plan="'+esc(w)+'" class="'+(!waiting&&!uncertain(r)?'primary':'')+'">'+(waiting?'查看排程':role==='production'?'安排今日工作':'安排與派工')+'</button>');

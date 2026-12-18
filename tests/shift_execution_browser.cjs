@@ -17,12 +17,16 @@ const scenario=require('./mes_projection.cjs');
     if(req.method()==='OPTIONS')return route.fulfill({headers});
     if(u.origin==='https://floor.lematec-erp.pages.dev'&&s==='/workstation/')return route.fulfill({status:302,headers:{location:base+s+u.search}});
     if(u.origin===base){
+      if(process.env.QA_STATIC_LIVE==='1'&&req.method()==='GET'&&/^\/(?:(?:manager|mes|workstation)\/(?:app\.js|style\.css)?|erp-[a-z-]+\.(?:js|css))?$/.test(s))return route.continue();
+      if(s==='/')return route.fulfill({path:path.resolve('index.html')});
+      if(s==='/mes/')return route.fulfill({path:path.resolve('mes/index.html')});
+      if(/^\/mes\/(app.js|style.css)$/.test(s))return route.fulfill({path:path.resolve(s.slice(1))});
       if(s==='/manager/')return route.fulfill({contentType:'text/html',body:fs.readFileSync('preview/manager/index.html','utf8').replace('data-manager-runtime="local"','data-manager-runtime="erp"')});
       if(s==='/workstation/')return route.fulfill({path:path.resolve('erp-workstation-floor.html')});
       if(/^\/manager\/(app.js|style.css)$/.test(s))return route.fulfill({path:path.resolve('preview'+s)});
       if(/^\/erp-[a-z-]+\.js$/.test(s))return route.fulfill({path:path.resolve(s.slice(1))});
     }
-    if(/^\/api\/(workstation\/(orders|order|events|access)|manager\/(today|record))$/.test(s)){
+    if(/^\/api\/(workstation\/(orders|order|events|access|mes|order-summary)|manager\/(today|record|tasks|cases|order))$/.test(s)){
       const cmd=req.method()==='POST'?req.postDataJSON():null;
       if(cmd)writes.push(cmd.action||cmd.type);
       const res=await f.send(new Request(req.url(),{method:req.method(),headers:req.headers(),...(cmd?{body:req.postData()}:{})}));
@@ -67,6 +71,7 @@ const scenario=require('./mes_projection.cjs');
       await btn('停止計時').waitFor();
       assert.equal(await p.locator('.ws-during').evaluate(el=>el.open),false);
       assert.equal(await p.locator('.ws-statistics').evaluate(el=>el.open),false);
+      if(count===27)await p.waitForTimeout(1200);
       await btn('停止計時').click();
       await btn('儲存回報').waitFor();
       await p.reload();
@@ -86,6 +91,39 @@ const scenario=require('./mes_projection.cjs');
       if(count===27)await p.getByText('已回報，計時已停止',{exact:true}).waitFor();
     }
     assert.deepEqual(writes.slice(4),['resume','end_session','estimate','resume','end_session','report']);
+    const id=f.source.id;
+    const floor=(await f.call('/api/workstation/order?view=floor&id='+id,'manager')).batches[0];
+    const seconds=Math.floor(floor.activeMs/1000);
+    assert.ok(seconds>=1);
+    await p.getByText('上次 3 人作業',{exact:true}).first().waitFor();
+    const clock='上次 3 人 · 作業工時 '+Math.floor(seconds/3600)+' 小時 '+Math.floor(seconds/60)%60+' 分 '+seconds%60+' 秒';
+    const summary=await f.call('/api/workstation/order-summary?id='+id,'manager');
+    assert.equal(summary.total.quantity,27);assert.equal(summary.total.activeMs,floor.activeMs);
+    const check=await ctx.newPage();check.setDefaultTimeout(8000);
+    const verify=async (area,name,qty)=>{
+      await area.getByText(clock,{exact:false}).first().waitFor();
+      await area.getByText(clock,{exact:false}).first().scrollIntoViewIfNeeded();
+      if(name==='original')assert.equal(await area.getByText(clock.split('作業工時 ')[1],{exact:true}).count(),1);
+      const text=await area.innerText();
+      assert.match(text,/100%/);assert.match(text,qty);
+      assert.ok(await check.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),name);
+      if(process.env.QA_SHOTS)await check.screenshot({path:path.join(process.env.QA_SHOTS,width+'-'+name+'.png')});
+    };
+    await check.goto(base+'/manager/');
+    const card=check.locator('[data-order="'+id+'"]');
+    await verify(card,'manager',/實報 27 件/);
+    await card.getByText('查看原單',{exact:true}).click();
+    await verify(check.locator('dialog[open]'),'original',/批次 1 · 27 件已報工/);
+    await check.goto(base+'/mes/?order='+id);
+    await verify(check.locator('#detail'),'mes',/27 \/ 100/);
+    await check.goto(base+'/');
+    await check.evaluate(({id,summary})=>{
+      const html=renderTimelineProduction({id,qty:100},validatedProductionReport(id,summary));
+      document.body.innerHTML=html;
+    },{id,summary});
+    await verify(check.locator('[data-batch-metrics]'),'erp',/實報 27 件/);
+    await check.close();
+    console.log(width,id,'all views',clock,'100% / 27 pcs');
     await btn('開始生產').click();
     await btn('停止計時').click();
     await p.locator('.ws-stopped-report input[type=number]').fill('73');

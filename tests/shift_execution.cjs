@@ -3,6 +3,29 @@ const assert=require('node:assert/strict');
 const {randomUUID:id}=require('node:crypto');
 const scenario=require('./mes_projection.cjs');
 const floor='/api/workstation/events?view=floor';
+test('one order and linked assembly have the same effective time, crew, estimate and output',async t=>{
+  const f=await scenario();t.after(f.close);
+  const read=async path=>f.call(path,'manager');
+  const id=f.source.id;
+  const start=(await read('/api/workstation/order?view=floor&id='+id)).batches[0].runningSince;
+  const now=start+15*60000;
+  t.mock.method(Date,'now',()=>now);
+  const summary=()=>read('/api/workstation/order-summary?id='+id);
+  const running=(await summary()).batches[0];
+  assert.equal(running.crew,3);assert.equal(running.activeMs,900000);
+  const end=f.act('end_session',3,{occurredAt:new Date(now).toISOString(),quantityDelta:7,estimatePct:60});
+  const closed=(await f.call(floor,'production',end)).batches[0];
+  assert.equal((await f.call(floor,'production',end)).duplicate,true);
+  assert.equal(closed.activeMs,900000);assert.equal(closed.quantity,27);
+  const mes=(await read('/api/workstation/mes')).orders;
+  const today=(await read('/api/manager/today')).orders;
+  for(const row of [mes.find(r=>r.id===id),mes.find(r=>r.id===f.customer),
+    today.find(r=>r.id===id),await read('/api/manager/order?id='+id),await summary()]){
+    const b=row.batches[0];
+    assert.deepEqual([b.crew,b.lastCrew,b.activeMs,b.estimatePct,b.quantity??b.done],[null,3,900000,60,27]);
+  }
+  assert.equal((await f.call('/api/workstation/order-summary?id='+id,'sales')).batches,undefined);
+});
 test('estimates are cumulative, do not complete a batch and keep original time evidence',async t=>{
   const f=await scenario();t.after(f.close);
   const send=(c,role='production',status=200)=>f.call(floor,role,c,status);
@@ -40,6 +63,7 @@ test('void a running clock, preserve prior hours, exclude overnight voids, resum
   log('start',0,{crewSize:3});log('end_session',10,{estimatePct:25,quantityDelta:2});
   const open=log('resume',20,{crewSize:4});log('crew_change',45,{crewSize:5});
   log('void_time',90,{startId:open.eventId,reason:'QA'});
+  assert.equal(l.state().staffing.last,3);
   assert.equal(l.state().status,'paused');assert.equal(l.state().estimatePct,25);
   assert.equal(l.state().activeMs,600000);assert.equal(l.state().staffing.personMs,1800000);
   log('resume',100,{crewSize:2});log('end_session',120,{quantityDelta:98});

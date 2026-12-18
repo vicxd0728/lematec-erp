@@ -1477,6 +1477,7 @@
     if(batch.estimatePct!=null)panel.append(element('p','本批估計 '+batch.estimatePct+'% · 實報 '+batch.quantity+' 件','info-box'));
     if(batch.timing.excludedMs>0)panel.append(element('p','已排除 '+time(batch.timing.excludedMs)+' 作廢工時','ws-muted'));
     if(batch.staffing?.current)batchTitle.append(element('p','目前 '+batch.staffing.current+' 人作業','ws-number'));
+    else if(batch.staffing?.last&&batch.status!=='running')batchTitle.append(element('p','上次 '+batch.staffing.last+' 人作業','ws-number'));
     const metrics=floor?element('div'):batchTitle;
     if(batch.staffing?.personMs>0)metrics.append(element('p','已結算 '+(batch.staffing.personMs/60000).toLocaleString('zh-TW',
       {maximumFractionDigits:1})+' 人分鐘'+(batch.staffing.untrackedMs?' · 部分時段人數未知':''),'ws-muted'));

@@ -1195,14 +1195,14 @@ async function erpManagerWorkspace(request,env,cors,url){
       const order=await original(id);
       if(!order)return reply({error:'找不到 ERP 原工單。'},404);
       const [summary,source,checks,manual]=await Promise.all([
-        store({kind:'order-summary',source:{id,erpStatus:order.erpStatus}}),
+        store({kind:'order-summary',source:{id,erpStatus:order.erpStatus},managerDetail:!staff}),
         workstationSource(env,organization.id,order).catch(()=>null),
         ['待領料','待排程'].includes(order.erpStatus)?readOrderReadiness(env,context,[order]).catch(()=>[]):[],
-        store({kind:'list',ids:[id],includeOrderWork:true,...(staff?{}:{managerBatches:true})}),
+        store({kind:'list',ids:[id],includeOrderWork:true}),
       ]);
       const [displayOrder] = await managerResolveOrderSkus(env, organization.id, [order]).catch(()=>[order]);
       return reply(managerOrder(displayOrder,{daily:summary.daily,progress:summary.hasActivity?summary.total:null,
-        shiftReports:summary.shiftReports,pickingNumber:source?.pickingNumber,readiness:checks[0],orderWork:manual.orderWork?.[id],batches:manual.managerBatches?.[id]}));
+        shiftReports:summary.shiftReports,pickingNumber:source?.pickingNumber,readiness:checks[0],orderWork:manual.orderWork?.[id],batches:staff?undefined:summary.batches}));
     }
     let source;
     if(path==='/today'||command?.action==='handover-save'){
