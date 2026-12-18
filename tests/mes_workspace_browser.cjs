@@ -364,8 +364,9 @@ const csp=read('_headers').split('/mes/*')[1].split('Content-Security-Policy: ')
    await p.locator('input[name=productionLine][value=line1]').check();
    await p.getByLabel('本次工作人數').fill('3');
    await btn('開始生產').click();
-   const stop=btn('結束本次');
+   const stop=btn('停止計時');
    await p.getByText(/順位 1.*QA組/).first().waitFor();
+   await p.locator('.ws-during>summary').click();
    await p.locator('[data-estimate]').fill('60');
    await stop.locator('..').locator('input[type=number]').fill('7');
    await stop.click();

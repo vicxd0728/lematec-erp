@@ -464,13 +464,29 @@ html[data-hud]{
 .ws-actions select{width:100%;min-width:0;max-width:100%}
 .ws-actions details{min-width:0}
 .ws-rail-item{touch-action:manipulation}
+.ws-actions form.ws-quick-stop {grid-template-columns:minmax(0,1fr);width:100%}
+.ws-actions form.ws-quick-stop>button[type=submit],.ws-stopped-report>button[type=submit],.ws-actions form:has(.ws-crew-field)>button[type=submit]{
+  width:100%;min-height:56px;font-size:1.22rem;grid-row:auto;grid-column:1/-1;
+}
+.ws-actions .ws-line-options label:has(input){font-size:clamp(.9rem,4vw,1.1rem)!important;gap:4px!important;padding-inline:2px}
+#erp-workstation .ws-actions form.ws-quick-stop>button[type=submit]{background:#a53223;color:white;border:1px solid #ce5741;box-shadow:none}
+#erp-workstation .ws-actions form.ws-quick-stop>button[type=submit]:before{content:"";display:inline-block;width:13px;height:13px;background:currentColor;margin-right:10px;border-radius:2px}
+.ws-actions form.ws-quick-stop>button[type=submit]{grid-row:1}
+.ws-quick-stop>small{text-align:center}
+.ws-running-fields{display:grid;gap:8px;padding-bottom:10px}
+.ws-stopped-report{grid-template-columns:repeat(2,minmax(0,1fr))}
+.ws-stopped-report>*:not(label){grid-column:1/-1}
+.ws-stopped-report label{min-width:0;font-size:.92rem}
+.ws-stopped-report input{min-height:50px;font-size:1.16rem}
+.ws-actions summary,.ws-statistics>summary{min-height:44px;padding-block:11px;cursor:pointer}
+.ws-statistics{margin-block:10px}
 </style>
 <script defer src="/erp-workstation-floor.js"></script>
 <script defer src="/erp-instructions.js"></script>
 <script defer src="/erp-workstation.js"></script>
 </head>
 <body>
-<header><div class="header"><div class="brand"><strong>LEMATEC · 生管工作站</strong><span class="version"><span data-floor-version>V.21</span> · <span data-floor-build>ERP V.LOCAL</span></span></div>
+<header><div class="header"><div class="brand"><strong>LEMATEC · 生管工作站</strong><span class="version"><span data-floor-version>V.22</span> · <span data-floor-build>ERP V.LOCAL</span></span></div>
   <div class="session"><button type="button" id="hud-mode" aria-pressed="false" title="切換戰術儀表與原版介面">科技風</button><a class="erp-home-link" href="/">返回 ERP</a><span id="floor-person" hidden></span><button id="floor-logout" type="button" hidden>登出工作站</button></div></div></header>
 <main>
   <section id="floor-signin" class="card">

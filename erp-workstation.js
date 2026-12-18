@@ -902,7 +902,8 @@
     group.style.cssText='border:0;padding:0;margin:0;min-width:0';
     group.append(element('legend',type==='resume'?'本次產線（換線可改選）':'本次產線'));
     const row=element('div');
-    row.style.cssText='display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:5px';
+    row.style.cssText='display:grid;grid-template-columns:repeat('+(floor?lineOptions.length:2)+',minmax(0,1fr));gap:8px;margin-top:5px';
+    if(floor)row.className='ws-line-options';
     const draw=()=>{for(const item of row.children){
       const selected=item.firstChild.checked;
       item.style.background=selected?'#006954':'#fff';
@@ -1266,10 +1267,7 @@
     }
     if(source.writable&&!batches.length&&!pending){
       const start=floor?element('section','','ws-actions'):main;
-      if(floor){
-        start.append(element('h4','尚未計時'),element('p','開工後自動記錄開始時間。','ws-muted'));
-        main.append(start);
-      }
+      if(floor)main.append(start);
       startForm(start,null);
     }
     if(!batches.length)renderOrderWork(main,source);
@@ -1297,7 +1295,11 @@
     const batch=batches.find(row=>row.job.workUnitId===activeBatch);
     if(batch)renderBatch(main,batch);
     if(batches.length)renderOrderWork(main,source);
-    if(floor)main.append(extras);
+    if(floor&&source.writable){
+      const stats=element('details','','ws-statistics');
+      stats.append(element('summary',detail.staffing?'每日進度與人力試算':'每日生產進度'),extras);
+      main.append(stats);
+    }else if(floor)main.append(extras);
     if(!source.customerProduction&&!operatorView()&&finished===source.planned&&batches.length&&batches.every(b=>b.status==='handedOff')&&source.erpStatus==='生產中'){
       main.append(element('p','所有組立批次已登記交接。請在原訂單切換至待檢驗，品檢依 ERP 既有流程執行。','info-box'),
         control('開啟原訂單狀態',()=>{
@@ -1467,11 +1469,12 @@
     if(batch.estimatePct!=null)panel.append(element('p','本批估計 '+batch.estimatePct+'% · 實報 '+batch.quantity+' 件','info-box'));
     if(batch.timing.excludedMs>0)panel.append(element('p','已排除 '+time(batch.timing.excludedMs)+' 作廢工時','ws-muted'));
     if(batch.staffing?.current)batchTitle.append(element('p','目前 '+batch.staffing.current+' 人作業','ws-number'));
-    if(batch.staffing?.personMs>0)batchTitle.append(element('p','已結算 '+(batch.staffing.personMs/60000).toLocaleString('zh-TW',
+    const metrics=floor?element('div'):batchTitle;
+    if(batch.staffing?.personMs>0)metrics.append(element('p','已結算 '+(batch.staffing.personMs/60000).toLocaleString('zh-TW',
       {maximumFractionDigits:1})+' 人分鐘'+(batch.staffing.untrackedMs?' · 部分時段人數未知':''),'ws-muted'));
     if(['done','handedOff'].includes(batch.status)&&batch.quantity>0&&!batch.job.openingQuantity&&
       batch.staffing?.personMs>0&&batch.staffing.untrackedMs===0){
-      batchTitle.append(element('p','本批每件 '+(batch.staffing.personMs/60000/batch.quantity).toLocaleString('zh-TW',
+      metrics.append(element('p','本批每件 '+(batch.staffing.personMs/60000/batch.quantity).toLocaleString('zh-TW',
         {maximumFractionDigits:3})+' 人分鐘','ws-muted'));
     }
     if(floor)batchHead.append(batchTitle);
@@ -1485,13 +1488,13 @@
       if(action.childElementCount)panel.append(action);
     }
     const forecast=floor?element('details'):panel;
-    if(floor)forecast.append(element('summary','工期預測'));
+    if(floor)forecast.append(element('summary','工時統計與工期預測'),metrics);
     if(batch.estimate.remaining>0)forecast.append(element('p',batch.estimate.workMs===null?
       '剩餘工時待累積 · 有效樣本 '+batch.estimate.sampleCount+' 筆':
       '剩餘組裝約 '+time(batch.estimate.workMs)+' · 有效樣本 '+batch.estimate.sampleCount+' 筆'),
       element('p',batch.estimate.finishAt?'預估完工 '+date.format(new Date(batch.estimate.finishAt))+' · 依本批已確認時段':
         '完工時間未定 · '+(batch.job.window?'需復工、累積實績或確認後續可用時段':'本批未設定可用組裝時段')));
-    if(floor&&batch.estimate.remaining>0)panel.append(forecast);
+    if(floor&&(batch.estimate.remaining>0||metrics.childElementCount))panel.append(forecast);
     if(batch.handoff&&!floor)panel.append(element('p','交接回執 '+batch.handoff.eventId+' · '+batch.handoff.handoffQuantity+' 件'));
     if(!['vic','manager'].includes(activeRole())&&batch.status==='done')panel.append(element('p','本批已完工，等待主管確認送檢。','info-box'));
     const checks=(detail.qcTasks||[]).filter(task=>task.batchId===batch.job.workUnitId);
@@ -1531,6 +1534,35 @@
     }
     history.append(list);panel.append(history);main.append(panel);
   }
+  function stoppedReport(panel,batch,send){
+    const remaining=batch.job.quantity-batch.quantity;
+    const qty=number(remaining),pct=estimateInput();
+    qty.required=false;qty.min='0';qty.placeholder='可留空';
+    const form=formAction(panel,'儲存回報',[['本次新增件數',qty],['本批累計進度 %',pct]],()=>{
+      if(!Number(qty.value)&&!pct.value){
+        qty.setCustomValidity('請填本次件數或本批進度。');qty.reportValidity();return;
+      }
+      send(Number(qty.value)?'report':'estimate',Number(qty.value),pct.value?{estimatePct:Number(pct.value)}:{});
+    });
+    form.className='ws-stopped-report';
+    const title=element('strong','已停表 · 填一項即可');
+    const hint=element('output','','ws-muted');
+    const update=()=>{
+      qty.setCustomValidity('');
+      hint.textContent=qty.value&&qty.validity.valid?'累計 '+(batch.quantity+Number(qty.value))+' / '+batch.job.quantity+' 件':
+        '只填進度不加件數，100% 也不會送檢。';
+    };
+    form.addEventListener('input',update);update();
+    form.prepend(title);form.insertBefore(hint,form.lastElementChild);
+    const resume=element('details');resume.append(element('summary','繼續生產／稍後再填'));
+    startForm(resume,batch,'resume');
+    panel.addEventListener('submit',event=>{
+      if(event.target!==form&&(qty.value||pct.value)){
+        event.preventDefault();event.stopPropagation();message('請先儲存回報，或清空件數與進度再繼續。',true);
+      }
+    },true);
+    panel.append(resume);
+  }
   function batchActions(panel,batch){
     const send=(type,qty=0,extra={})=>{
       if(endSessionForm&&['pause','crew_change','void_time'].includes(type)&&endSessionForm.dataset.editing!==undefined&&
@@ -1541,7 +1573,10 @@
     };
     let endSessionForm,peopleForm;
     if(batch.status==='ready')startForm(panel,batch);
-    if(batch.status==='paused')startForm(panel,batch,'resume');
+    const deferred=floor&&batch.status==='paused'&&!batch.rework&&batch.quantity<batch.job.quantity&&
+      batch.events.at(-1)?.quantityDeferred===true;
+    if(deferred)stoppedReport(panel,batch,send);
+    else if(batch.status==='paused'&&(!floor||batch.rework||batch.quantity<batch.job.quantity))startForm(panel,batch,'resume');
     if(batch.status==='review'){
       panel.append(element('p','計時滿 12 小時已自動停止。請確認實際結束時間與本次尚未回報的件數。','info-warn'));
       panel.append(element('p','開始 '+date.format(new Date(batch.timeout.startedAt))+
@@ -1588,6 +1623,24 @@
       }
       const extra=element('details');extra.append(element('summary','填寫生產內容（選填）'),content);form.append(extra);
       if(!batch.rework&&remaining)estimateField(form,percent);
+      if(floor&&!batch.rework&&remaining){
+        const stop=form.querySelector('button[type=submit]');
+        const during=element('details','','ws-during');
+        const caption=element('summary','中途回報／先填件數');
+        const fields=element('div','','ws-running-fields');
+        for(const child of [...form.children])if(child!==stop)fields.append(child);
+        during.append(caption,fields);
+        form.classList.add('ws-quick-stop');
+        stop.textContent='停止計時';
+        const hint=element('small','停表後可填進度或件數。','ws-muted');
+        const refresh=()=>{
+          const filled=[qty.value&&('新增 '+qty.value+' 件'),percent.value&&('進度 '+percent.value+'%'),content.value.trim()&&'生產內容'].filter(Boolean);
+          hint.textContent=filled.length?'停表時一併送出「'+filled.join('、')+'」':'停表後可填進度或件數。';
+        };
+        fields.addEventListener('input',refresh);
+        fields.addEventListener('invalid',()=>{during.open=true;},true);
+        form.append(hint,during);
+      }
       const crew=crewInput(batch.staffing?.current);
       const people=element('details');
       peopleForm=people;
@@ -1601,7 +1654,7 @@
         }));
       }
     }
-    if(batch.status==='paused'&&!batch.rework){
+    if(batch.status==='paused'&&!batch.rework&&!deferred){
       const remaining=batch.job.quantity-batch.quantity;
       if(remaining){
         const qty=number(remaining);
@@ -1616,7 +1669,7 @@
         }else form.append(steps);
       }else panel.append(control(actions.finish,()=>{if(confirm('確認本批全數組裝完成？'))send('finish');},true));
     }
-    if(batch.status==='paused'&&!batch.rework&&batch.quantity<batch.job.quantity){
+    if(batch.status==='paused'&&!batch.rework&&!deferred&&batch.quantity<batch.job.quantity){
       const more=element('details'),pct=estimateInput();pct.required=true;
       more.append(element('summary','更新本批估計進度'));
       const f=formAction(more,'儲存估計進度',[],()=>send('estimate',0,{estimatePct:Number(pct.value)}));
@@ -1735,7 +1788,7 @@
           return;
         }
         message(command.type==='daily-plan'?'已儲存今日目標':command.type==='link-assembly'?
-          '已連結原組立單的生產紀錄':floor?({estimate:'估計進度已更新，件數不變',void_time:'已作廢指定工時，原件數保留',start:'已開工，開始計時',resume:'已恢復計時',report:'已回報，繼續計時',end_session:'已結束本次，工時已記錄',pause:'已暫停計時'}[command.type]||'已儲存'):'已確認回執 '+result.data.event.eventId);
+          '已連結原組立單的生產紀錄':floor?({estimate:'估計進度已更新，件數不變',void_time:'已作廢指定工時，原件數保留',start:'已開工，開始計時',resume:'已恢復計時',report:detail.batches.find(b=>b.job.workUnitId===command.workUnitId)?.status==='running'?'已回報，繼續計時':'已回報，計時已停止',end_session:'已結束本次，工時已記錄',pause:'已暫停計時'}[command.type]||'已儲存'):'已確認回執 '+result.data.event.eventId);
       }else if([400,401,403,404,409,413,415].includes(result.status)){
         sessionStorage.removeItem(key);pending=null;
         detail=null;selected=command.orderId;

@@ -15,6 +15,7 @@ const scenario=require('./mes_projection.cjs');
     const req=route.request(),u=new URL(req.url()),s=u.pathname;
     const headers={'access-control-allow-origin':'*','access-control-allow-headers':'*'};
     if(req.method()==='OPTIONS')return route.fulfill({headers});
+    if(u.origin==='https://floor.lematec-erp.pages.dev'&&s==='/workstation/')return route.fulfill({status:302,headers:{location:base+s+u.search}});
     if(u.origin===base){
       if(s==='/manager/')return route.fulfill({contentType:'text/html',body:fs.readFileSync('preview/manager/index.html','utf8').replace('data-manager-runtime="local"','data-manager-runtime="erp"')});
       if(s==='/workstation/')return route.fulfill({path:path.resolve('erp-workstation-floor.html')});
@@ -46,6 +47,7 @@ const scenario=require('./mes_projection.cjs');
     await p.reload();await p.getByText(/接手人 · QA-接手人/).waitFor();
     await row.getByText('工時與報工',{exact:true}).click();
     await p.getByText(/順位 1.*QA組/).first().waitFor();
+    await p.locator('.ws-during>summary').click();
     await btn('75%').click();await btn('中途回報（繼續計時）').click();
     await p.getByText(/本批估計 75% · 實報 20 件/).waitFor();
     await p.getByText('誤開工 · 停表並作廢',{exact:true}).click();
@@ -58,9 +60,47 @@ const scenario=require('./mes_projection.cjs');
     assert.equal(b.activeMs,0);assert.equal(b.quantity,20);assert.equal(b.status,'paused');
     assert.equal(b.events.at(-1).reason,'QA-錯單');
     assert.deepEqual(writes,['daily-plan','handover-save','estimate','void_time']);
+    for(const [field,value,count] of [['本批累計進度 %','100',20],['本次新增件數','7',27]]){
+      await p.locator('input[name=productionLine][value=line1]').check();
+      await p.getByLabel('本次工作人數',{exact:true}).fill('3');
+      await btn('開始生產').click();
+      await btn('停止計時').waitFor();
+      assert.equal(await p.locator('.ws-during').evaluate(el=>el.open),false);
+      assert.equal(await p.locator('.ws-statistics').evaluate(el=>el.open),false);
+      await btn('停止計時').click();
+      await btn('儲存回報').waitFor();
+      await p.reload();
+      const post=p.locator('.ws-stopped-report');
+      await post.getByLabel('本次新增件數',{exact:true}).fill('81');
+      await btn('儲存回報').click();
+      assert.equal(await post.locator('input[type=number]').evaluate(el=>el.validity.rangeOverflow),true);
+      await post.getByLabel('本次新增件數',{exact:true}).fill('');
+      await post.getByLabel(field,{exact:true}).fill(value);
+      if(process.env.QA_SHOTS&&count===27)await p.screenshot({path:path.join(process.env.QA_SHOTS,width+'-stopped.png')});
+      await btn('儲存回報').click();
+      await btn('開始生產').waitFor();
+      const saved=(await f.call('/api/workstation/order?view=floor&id='+f.source.id,'manager')).batches[0];
+      assert.equal(saved.status,'paused');assert.equal(saved.quantity,count);
+      assert.equal(saved.estimatePct,100);
+      assert.equal(saved.events.at(-2).quantityDeferred,true);
+      if(count===27)await p.getByText('已回報，計時已停止',{exact:true}).waitFor();
+    }
+    assert.deepEqual(writes.slice(4),['resume','end_session','estimate','resume','end_session','report']);
+    await btn('開始生產').click();
+    await btn('停止計時').click();
+    await p.locator('.ws-stopped-report input[type=number]').fill('73');
+    await btn('儲存回報').click();
+    await btn('登記完工').waitFor();
+    assert.equal(await btn('開始生產').count(),0);
+    p.once('dialog',d=>d.accept());
+    await btn('登記完工').click();
+    await btn('確認送檢').waitFor();
+    const done=(await f.call('/api/workstation/order?view=floor&id='+f.source.id,'manager')).batches[0];
+    assert.equal(done.quantity,100);assert.equal(done.status,'done');
+    assert.deepEqual(writes.slice(-4),['resume','end_session','report','finish']);
     assert.deepEqual(errors,[]);
     assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
-    console.log(width,'PASS manager assignment + closing readback + estimate + void time, no extra writes');
+    console.log(width,'PASS assignment, handover, void, stop, reload, estimate 100% only, quantity 20 + 7, overflow blocked');
   }catch(e){console.log(width,errors,writes,(await p.locator('body').innerText()).slice(-620));throw e}
   finally{await ctx.close();f.close()}
  }}finally{await browser.close()}

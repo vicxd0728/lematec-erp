@@ -102,6 +102,7 @@ async function check(browser,width){
       assert.ok(await page.locator('.ws-shift-report').evaluate(el=>el.open));
       await tap(nav.getByText('報工作業'));
     }
+    await tap(page.locator('.ws-during>summary'));
     const qty=page.locator('.ws-single-count input[type=number]');
     const undo=button('復原上次加件');
     await tap(button('本次完成數加 5'));await tap(button('本次完成數加 10'));
@@ -109,16 +110,16 @@ async function check(browser,width){
     await tap(undo);assert.equal(await qty.inputValue(),'5');
     await fits();await shot('count');
     if(tablet){
-      const note=page.locator('.ws-single-count details input');
-      await tap(page.locator('.ws-single-count summary'));await note.fill('第二站組裝');
+      const note=page.locator('.ws-running-fields details input');
+      await tap(page.locator('.ws-running-fields summary'));await note.fill('第二站組裝');
       for(const size of [{width:height,height:width},{width,height}]){
         await page.setViewportSize(size);await page.waitForTimeout(200);await fits();
         assert.equal(await qty.inputValue(),'5');assert.equal(await note.inputValue(),'第二站組裝');
         assert.equal(await nav.evaluate(el=>getComputedStyle(el).position),'fixed');
-        assert.ok(await button('結束本次').evaluate(el=>el.offsetHeight>=50));
+        assert.ok(await button('停止計時').evaluate(el=>el.offsetHeight>=50));
         assert.equal(writes.length,2);
       }
-      await note.fill('');await tap(page.locator('.ws-single-count summary'));
+      await note.fill('');await tap(page.locator('.ws-running-fields summary'));
     }
     await tap(undo);assert.equal(await qty.inputValue(),'');
     await qty.fill('99');await tap(button('本次完成數加 10'));assert.equal(await qty.inputValue(),'100');
@@ -130,7 +131,8 @@ async function check(browser,width){
     await see('上次作業 · 產線一');assert.equal(await page.locator('input[name=productionLine]:checked').count(),0);
     await radio(2).check();await crew.fill('2');await fits();await shot('switch');
     await start.click();await see('目前作業 · 產線二');
-    const stop=button('結束本次');
+    await tap(page.locator('.ws-during>summary'));
+    const stop=button('停止計時');
     await stop.locator('..').locator('input[type=number]').fill('4');await stop.click();
     await see('上次作業 · 產線二');
     await page.reload();await see('已回報 4 / 100 件');assert.ok(await radio(2).isChecked());
