@@ -7,7 +7,7 @@ require('node:child_process').execFileSync(process.execPath,['scripts/build_floo
 (async()=>{
  const b=await chromium.launch({executablePath:process.env.QA_BROWSER_PATH,headless:true});
  try{for(const width of [390,820,1180,1366]){
-  const f=await fixture();f.state.issued=true;
+  const f=await fixture();f.state.issued=true;f.source.erpStatus='生產中';
   const base=global.fetch;
   global.fetch=async(url,opts)=>{
     const u=new URL(url);
@@ -21,13 +21,20 @@ require('node:child_process').execFileSync(process.execPath,['scripts/build_floo
   };
   const c=await b.newContext({viewport:{width,height:width===820?1180:820},isMobile:width<1300,hasTouch:width<1300,serviceWorkers:'block'});
   try{
-   const access=[],orders=[],blocked=[];
+   const access=[],orders=[],blocked=[],events=[];
    await c.route('**/*',async r=>{
     const q=r.request(),u=new URL(q.url()),s=u.pathname;
     if(u.hostname==='green-wave-c22f.vic-e93.workers.dev'){
       const headers={'access-control-allow-origin':erp,'access-control-allow-headers':'* ,Authorization, X-ERP-Role, Content-Type','access-control-allow-methods':'GET, POST, OPTIONS'};
       if(q.method()==='OPTIONS')return r.fulfill({status:204,headers});
       if(q.method()==='POST'&&q.postDataJSON().method==='GET')return r.fulfill({json:{id:'qa',object:'database'},headers});
+      if(q.method()==='POST'&&s==='/api/workstation/events'){
+        // Exercise the deployed UI with the isolated Worker fixture only.
+        const cmd=q.postDataJSON();
+        events.push(cmd);
+        const res=await f.send(new Request(q.url(),{method:'POST',body:q.postData(),headers:{...q.headers(),authorization:'Bearer fixture'}}));
+        return r.fulfill({body:await res.text(),status:res.status,headers:{...Object.fromEntries(res.headers),...headers}});
+      }
       if(q.method()==='GET'&&s.startsWith('/api/workstation/')){
         if(s.endsWith('/access'))access.push(q.headers()['x-erp-role']);
         if(s.endsWith('/order'))orders.push(u.searchParams.get('id'));
@@ -36,7 +43,7 @@ require('node:child_process').execFileSync(process.execPath,['scripts/build_floo
       }
       blocked.push(s);return r.abort();
     }
-    if(![app,erp].includes(u.origin)||q.method()!=='GET')return r.abort();
+    if(![app,erp].includes(u.origin)||q.method()!=='GET'||s.startsWith('/api/'))return r.abort();
     if(live)return r.continue();
     const file=u.origin===app?path.join(dir,s==='/'||s==='/workstation/'?'workstation/index.html':s.slice(1)):
       s==='/workstation/'?'erp-workstation-floor.html':s==='/'?'index.html':s.slice(1);
@@ -64,7 +71,49 @@ require('node:child_process').execFileSync(process.execPath,['scripts/build_floo
    assert.equal(await p.evaluate(()=>localStorage.getItem('lt')),null);
    assert.equal(await other.evaluate(()=>localStorage.getItem('lr')),'production');
    if(process.env.QA_SHOTS)await p.screenshot({path:path.join(process.env.QA_SHOTS,'floor-'+width+'.png')});
+   const btn=name=>fr.getByRole('button',{name,exact:true});
+   const tap=async node=>width<1300?node.tap():node.click();
+   const big=async node=>{
+     await node.waitFor();
+     const size=await node.boundingBox();
+     assert.ok(size.height>=64&&size.width>=64,JSON.stringify(size));
+   };
+   const title=fr.locator('.ws-order-title');
+   await title.waitFor();
+   assert.equal(await fr.locator('[data-floor-version]').innerText(),'V.22');
+   assert.ok((await title.innerText()).includes(f.source.number));
+   assert.ok((await title.innerText()).includes(f.parent.sku));
+   const crew=fr.getByLabel('本次工作人數',{exact:true});
+   await big(crew);await big(btn('增加一人'));await big(btn('開始生產'));
+   await tap(fr.locator('input[value=line1]'));
+   await crew.fill('2');await tap(btn('增加一人'));
+   if([820,1180].includes(width))await p.setViewportSize({width:width===820?1180:820,height:width});
+   assert.equal(await crew.inputValue(),'3');
+   await tap(btn('開始生產'));await big(btn('停止計時'));
+   if(process.env.QA_SHOTS)await p.screenshot({path:path.join(process.env.QA_SHOTS,'running-'+width+'.png')});
+   assert.equal(await fr.locator('.ws-during').evaluate(el=>el.open),false);
+   await tap(btn('停止計時'));await big(btn('儲存回報'));
+   await btn('儲存回報').evaluate(el=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+   assert.ok(await btn('儲存回報').evaluate(el=>{
+     const rect=el.getBoundingClientRect();
+     return el.contains(document.elementFromPoint(rect.left+rect.width/2,rect.bottom-3));
+   }),'Save is below the screen or covered by the dock after stopping');
+   const post=fr.locator('.ws-stopped-report');
+   await post.getByLabel('本次新增件數').fill('7');
+   await post.getByLabel('本批累計進度 %').fill('35');
+   if([820,1180].includes(width))await p.setViewportSize({width,height:width===820?1180:820});
+   assert.equal(await post.getByLabel('本次新增件數').inputValue(),'7');
+   assert.equal(await post.getByLabel('本批累計進度 %').inputValue(),'35');
+   if(process.env.QA_SHOTS)await p.screenshot({path:path.join(process.env.QA_SHOTS,'report-'+width+'.png')});
+   assert.ok(await post.evaluate(el=>el.ownerDocument.documentElement.scrollWidth<=el.ownerDocument.documentElement.clientWidth+1));
+   await tap(btn('儲存回報'));
+   await fr.getByText('已回報，計時已停止',{exact:true}).waitFor();
    await p.reload();await logout.waitFor();
+   await fr.getByText(/本批估計 35% · 實報 7 件/).waitFor();
+   assert.deepEqual(events.map(e=>e.type),['start','end_session','report']);
+   assert.equal(events[0].crewSize,3);
+   assert.ok(events.every(e=>e.orderId===f.source.id));
+   console.log(width,'PASS 64px controls, 3 staff, start, stop, reload 7 pcs and 35%');
    await other.locator('#floor-logout').click();await login.waitFor();
    await p.reload();await login.waitFor();
    for(const role of ['vic','manager','ai','production']){

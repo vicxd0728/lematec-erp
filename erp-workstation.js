@@ -827,7 +827,7 @@
   function crewInput(value){
     const input=number(999);
     input.value=value??'';
-    if(floor)input.className='ws-crew';
+    if(floor){input.className='ws-crew';input.placeholder='填人數';}
     return input;
   }
   function crewStepper(text,input){
@@ -1200,7 +1200,15 @@
     const allocated=batches.reduce((total,b)=>total+b.job.quantity,0);
     const finished=detail.linkedQuantity??(batches.length?batches.reduce((total,b)=>total+b.quantity,0):detail.openingQuantity??0);
     const identity=floor?element('section','','ws-identity'):main;
-    identity.append(element('h3',source.number+' · '+(source.sku||'料件待核對')));
+    if(floor){
+      const title=element('h3','','ws-order-title');
+      for(const [label,value] of [['訂單',source.number||'待核對'],['料號',source.sku||'料件待核對']]){
+        const item=element('span');
+        item.append(element('small',label),document.createTextNode(value));
+        title.append(item);
+      }
+      identity.append(title);
+    }else identity.append(element('h3',source.number+' · '+(source.sku||'料件待核對')));
     const orderMeta=floor?element('div','','ws-identity-meta'):identity;
     const quantitySummary=' · 累計 '+finished+'／'+(source.planned??'—')+' 件'+
       (Number.isFinite(source.planned)?' · 剩 '+Math.max(0,source.planned-finished)+' 件':'');
@@ -1782,6 +1790,12 @@
         selected=command.orderId;detail=result.data;activeBatch=detail.batches.some(b=>b.job.workUnitId===command.workUnitId)?command.workUnitId:activeBatch;
         board=null;
         render();
+        if(floor&&command.type==='end_session'&&command.quantityDeferred){
+          const report=host()?.querySelector('.ws-stopped-report');
+          if(report)requestAnimationFrame(()=>{
+            if(report.isConnected)report.scrollIntoView({block:'center',behavior:'instant'});
+          });
+        }
         if(result.data.transferState){
           const state=result.data.transferState;
           message(state==='sent'?'已送檢，ERP 原單已轉待檢驗。':state==='partial'?'本批已交接，全單交齊後才轉待檢驗。':'已登記交接，原單狀態待主管核對。',state==='review');

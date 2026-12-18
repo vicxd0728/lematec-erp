@@ -465,10 +465,23 @@ html[data-hud]{
 .ws-actions details{min-width:0}
 .ws-rail-item{touch-action:manipulation}
 .ws-actions form.ws-quick-stop {grid-template-columns:minmax(0,1fr);width:100%}
-.ws-actions form.ws-quick-stop>button[type=submit],.ws-stopped-report>button[type=submit],.ws-actions form:has(.ws-crew-field)>button[type=submit]{
-  width:100%;min-height:56px;font-size:1.22rem;grid-row:auto;grid-column:1/-1;
+.ws-identity .ws-order-title{display:flex;flex-wrap:wrap;align-items:baseline;gap:3px 24px;font-size:clamp(1.28rem,3vw,1.65rem);line-height:1.24}
+.ws-order-title span{display:flex;gap:9px;align-items:baseline;min-width:0;overflow-wrap:anywhere}
+.ws-order-title small{font-size:.88rem;font-weight:600;color:var(--muted);flex:none}
+.ws-order-title span+span{font-size:.9em}
+@media(max-width:560px){.ws-order-title span{width:100%}}
+#erp-workstation .ws-actions{--tap-size:clamp(64px,8vw,76px)}
+#erp-workstation .ws-actions form:is(.ws-quick-stop,.ws-stopped-report,:has(.ws-crew-field))>button[type=submit]{
+  width:100%;min-height:var(--tap-size)!important;font-size:1.4rem;font-weight:800;grid-row:auto;grid-column:1/-1;
 }
+#erp-workstation .ws-actions .ws-crew-field{grid-template-columns:var(--tap-size) minmax(0,1fr) var(--tap-size)}
+#erp-workstation .ws-crew-field label{text-align:center;font-weight:700;font-size:1.06rem}
+#erp-workstation .ws-actions .ws-crew-field :is(button,input.ws-crew){min-height:var(--tap-size)!important;font-size:1.75rem;padding:3px}
+#erp-workstation .ws-crew::placeholder{font-size:1rem;font-weight:500}
+#erp-workstation .ws-actions .ws-stopped-report input{min-height:56px!important;font-size:1.32rem}
+.ws-stopped-report input::placeholder{font-size:.93rem}
 .ws-actions .ws-line-options label:has(input){font-size:clamp(.9rem,4vw,1.1rem)!important;gap:4px!important;padding-inline:2px}
+:root:not([data-hud]) #erp-workstation .ws-actions form:is(.ws-stopped-report,:has(.ws-crew-field))>button[type=submit]{background:#006954;color:#fff;border-color:#005341}
 #erp-workstation .ws-actions form.ws-quick-stop>button[type=submit]{background:#a53223;color:white;border:1px solid #ce5741;box-shadow:none}
 #erp-workstation .ws-actions form.ws-quick-stop>button[type=submit]:before{content:"";display:inline-block;width:13px;height:13px;background:currentColor;margin-right:10px;border-radius:2px}
 .ws-actions form.ws-quick-stop>button[type=submit]{grid-row:1}
