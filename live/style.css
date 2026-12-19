@@ -182,7 +182,7 @@ body.detail .brief{font-size:1.54rem}body.detail .totals b{font-size:2.65rem}
  .strip{gap:.35rem}
 }
 @media(max-width:560px){
- .tools{grid-template-columns:repeat(4,minmax(0,1fr))}.tools #priority{grid-column:span 2}
+ .tools{grid-template-columns:repeat(4,minmax(0,1fr))}.tools>*{font-size:clamp(12px,3.6vw,.92rem)}
  #planner{width:96vw;max-width:96vw}.planTop,.planBottom,#periods{padding:.7rem}
  .period{padding:.55rem}.times{gap:.35rem;flex-wrap:wrap}.times label{flex-basis:45%;font-size:.95rem}
  .times input,.times select{font-size:16px;padding:.35rem}.times label:last-child{display:flex;align-items:center;gap:1rem}.times select{width:55%;margin:0 0 0 auto}
@@ -244,16 +244,36 @@ body.detail .brief{font-size:1.54rem}body.detail .totals b{font-size:2.65rem}
  .zone span{flex-direction:column}
  .layout1 .deck{transform:perspective(190cqw) rotateX(17deg) rotateZ(-4deg) scale(.88)}
 }
-/* V.6 overview. Leave all other display profiles on the original palette. */
-body.ov-mode{--lav:#bdabff;--track:#30445c;--ok:#4fe2be;--hot:#ffad64;--pale:#182f48;--neutral:#a2b7c8}
-body.ov-light{color-scheme:light;--ink:#19273e;--sub:#526480;--sea:#007a68;--blue:#205fee;--edge:#dce4ef;--panel:white;--gold:#a55503;--hot:#b64e00;--lav:#7344ce;--red:#c72f3e;--track:#e6edf6;--ok:#00836b;--neutral:#586a82;--pale:#eaf1ff;color:var(--ink);background:#f5f7fb}
-.ov-light :is(nav,header,.strip){background:white}
-.ov-light .brand em,.ov-light #clock,.ov-light .good{color:var(--blue)}
-.ov-light .brand svg path{fill:var(--blue)}
-.ov-light nav a[aria-current],.ov-light .tools button[aria-pressed=true]{color:#205fee;background:#eaf1ff}
-.ov-light :is(.tools,nav) :is(button,a):hover{background:#dbe8ff;color:#19273e}
-.ov-light dialog{color-scheme:dark;--ink:#f5f9ff;--sub:#afc5d9;--sea:#46e6c3;--blue:#63bcff;--gold:#ffbe68;--red:#ff9089;--edge:#2b4155;--panel:#112234}
-.ov-light #notice,.ov-light #flag,.ov-light #memo{background:#fff1de;color:#853900}
+/* Shared LIVE palette. Keep the navigation stationary during mode changes. */
+body{--lav:#bdabff;--track:#30445c;--ok:#4fe2be;--hot:#ffad64;--pale:#182f48;--neutral:#a2b7c8}
+body.live-light{color-scheme:light;--ink:#19273e;--sub:#526480;--sea:#007a68;--blue:#205fee;--edge:#dce4ef;--panel:white;--gold:#a55503;--hot:#b64e00;--lav:#7344ce;--red:#c72f3e;--track:#e6edf6;--ok:#00836b;--neutral:#586a82;--pale:#eaf1ff;color:var(--ink);background:#f5f7fb}
+.live-light :is(nav,header,.strip){background:var(--panel)}
+html:has(.live-light){background:#f5f7fb;color-scheme:light}
+.live-light :is(.overview section,.tiles button,.desk,article){background:var(--panel)}
+.live-light :is(.todo p,.overviewLine p,.bulletin p,.overviewLine b){color:var(--ink)}
+.live-light :is(.brief,.deskhead button,#mapViews button,#zoneDetail button){border-color:var(--edge)}
+.live-light progress,.live-light progress::-webkit-progress-bar{background:var(--track)}
+.live-light .empty .digit{color:#d0dded}
+.live-light article[data-state=idle]{--accent:var(--neutral)}
+.live-light :is(#interrupt,dialog,.period,.planTop,.planBottom){background:white;border-color:var(--edge);color:var(--ink)}
+.live-light :is(#interrupt .edge,#interrupt h1){color:var(--red)}
+.live-light #interrupt{border-left:.5rem solid var(--red)}
+.live-light :is(#periods,#choices label,.times input,.times select,select,dialog button,#interrupt button,[data-step],#pauseOffice,.views label){background:#f3f6fa;border-color:#cbd8eb;color:var(--ink)}
+.live-light :is(#apply,#saveDaily,#resumeDaily,#interrupt [data-view]){background:var(--blue);color:white}
+.live-light :is(.views label:has(:checked),#mapViews button[aria-pressed=true],.tools #daily[aria-pressed=true]){background:var(--pale);color:var(--blue);border-color:var(--blue)}
+.live-light .diagram{background-color:#eff4fb;background-image:radial-gradient(#cad8eb 1px,transparent 1px)}
+.live-light :is(.zone,.stores,.aisle){color:var(--ink);background:#fff;border-color:#aebfd4}
+.live-light .zone i{background:#eaf1ff;color:var(--blue)}
+.live-light .zone[aria-pressed=true]{background:#e0f6f2;color:var(--ink);border-color:var(--sea)}
+.live-light .zone[aria-pressed=true] i{background:var(--sea);color:#fff}
+.live-light .layout1 .zone:not([aria-pressed=true]){box-shadow:0 1.3cqw #b6c8de,0 1.9cqw 1cqw #19273e21}
+.live-light .layout2 strong{color:var(--gold)}
+.live-light :is(a,button):is(:hover,:focus-visible){background:var(--pale);color:var(--blue)}
+.live-light .brand em,.live-light #clock{color:var(--blue)}
+.live-light .brand svg path{fill:var(--blue)}
+.live-light nav a[aria-current],.live-light .tools button[aria-pressed=true]{color:#205fee;background:#eaf1ff}
+.live-light :is(.tools,nav) :is(button,a):hover{background:#dbe8ff;color:#19273e}
+.live-light #notice,.live-light #flag,.live-light #memo{background:#fff1de;color:#853900}
 #overview{display:grid;grid-template-rows:auto 1.45fr 3.55fr 4fr;flex:1;min-height:0;gap:1.05vh;padding-top:.85vh;font-size:clamp(15px,1.93vh,50px);color:var(--ink)}
 #overview :is(button,a){color:var(--ink);min-height:0;font-size:.86em;padding:.37em .68em;line-height:1.2}
 #overview button{border-color:var(--edge);background:var(--panel)}
@@ -299,16 +319,16 @@ body.ov-light{color-scheme:light;--ink:#19273e;--sub:#526480;--sea:#007a68;--blu
 .ov-row>b{color:var(--blue)}.ov-bar b{min-width:3.6em;text-align:right}
 .ov-empty{margin:auto;text-align:center;color:var(--sub);padding:1em}
 @media(min-width:1051px) and (min-aspect-ratio:7/5) and (min-height:621px){
-  body.ov-mode{padding:0 1.55vw}
-  .ov-mode :is(header,.strip){min-height:0;flex:none;padding:.38vh 0;margin:0;gap:1vw}
-  .ov-mode .strip{height:auto}
-  .ov-mode header{min-height:6vh}
-  .ov-mode .tools>*{font-size:.81rem;min-height:2.18em}
-  .ov-mode nav a{font-size:.85rem;min-height:2.18em;padding:.35em .63em}
-  .ov-mode footer{min-height:4vh;font-size:.77rem}
-  .ov-mode .playState{font-size:.73rem}
-  .ov-light :is(header,.strip){margin-inline:-1.55vw;padding-inline:1.55vw}
-  .ov-mode #flag,.ov-mode #notice{font-size:.84rem;margin:.15em 0;padding:.26em}
+  body{padding:0 1.55vw}
+  :is(header,.strip){min-height:0;flex:none;padding:.38vh 0;margin:0;gap:1vw}
+  .strip{height:auto}
+  header{min-height:6vh}
+  .tools>*{font-size:.86rem;min-height:max(40px,2.18em)}
+  nav a{font-size:.85rem;min-height:max(40px,2.18em);padding:.35em .63em}
+  footer{min-height:4vh;font-size:.77rem}
+  .playState{font-size:.73rem}
+  .live-light :is(header,.strip){margin-inline:-1.55vw;padding-inline:1.55vw}
+  #flag,#notice{font-size:.84rem;margin:.15em 0;padding:.26em}
   .ov-mode:has(#flag:not([hidden]),#notice:not([hidden])) #overview{font-size:1.79vh}
 }
 @media(max-width:1050px),(max-aspect-ratio:7/5),(max-height:620px){
@@ -345,11 +365,10 @@ body.ov-light{color-scheme:light;--ink:#19273e;--sub:#526480;--sea:#007a68;--blu
   #overview .ov-trend{min-height:218px}
   .ov-chart text{font-size:19px}
 }
-.ov-light #priority[aria-pressed=true]{color:#006452;background:#dcf7ef;border-color:#94dbca}
-.ov-light .tools>*{border-color:var(--edge)}
-.ov-light .tools select{background:white;color:#19273e}
-.ov-mode .tools select{min-height:2.2em}
-.ov-light #ov-detail{color:var(--ink);background:#fff;--ink:#19273e;--sub:#526480;--edge:#dce4ef;color-scheme:light}
+.live-light #priority[aria-pressed=true]{color:#006452;background:#dcf7ef;border-color:#94dbca}
+.live-light .tools>*{border-color:var(--edge)}
+.live-light .tools select{background:white;color:#19273e}
+.tools select{min-height:2.2em}
 #ov-detail{max-height:90dvh;overflow-wrap:anywhere}
 #ov-detail dl{display:grid;grid-template-columns:2fr 3fr}
 #ov-detail :is(dt,dd){border-top:1px solid var(--edge);margin:0;padding:.4em 0}
@@ -359,9 +378,9 @@ body.ov-light{color-scheme:light;--ink:#19273e;--sub:#526480;--sea:#007a68;--blu
 #overview .ov-order{display:block;text-align:left;white-space:normal;overflow-wrap:anywhere;color:var(--blue);font-size:1em;border:0;padding:0}
 #overview .ov-order small{text-align:left;font-size:.9em}
 #ov-detail p{margin-block:.7em}
-.ov-light #ov-detail button:hover{background:#eaf1ff;color:#205fee}
-.ov-light #gate :is(a,button){color:#fff}
-.ov-light #ov-detail button{background:#eaf1ff;color:#154bc8;border-color:#bbd0f7}
+.live-light #ov-detail button:hover{background:#eaf1ff;color:#205fee}
+.live-light #gate :is(a,button){color:#fff}
+.live-light #ov-detail button{background:#eaf1ff;color:#154bc8;border-color:#bbd0f7}
 #ov-detail .edge{position:sticky;top:-.85rem;background:inherit;padding-block:.35rem;margin:0}
 @media(min-width:860px){
   #ov-detail{width:min(60rem,94vw);font-size:clamp(16px,2vh,36px)}
@@ -386,10 +405,7 @@ body.ov-light{color-scheme:light;--ink:#19273e;--sub:#526480;--sea:#007a68;--blu
   #overview .ov-row>*{justify-self:stretch}
   #overview .ov-track b{font-size:.9em}
   #overview .ov-line>b{justify-self:start}
-  .ov-mode .tools select{width:100%;height:42px}
-  .ov-mode .tools{grid-template-columns:repeat(3,minmax(0,1fr))}
-  .ov-mode .tools>*{font-size:.86rem}
-  .ov-mode .tools #priority{grid-column:auto}
+  .tools select{width:100%;height:42px}
   #overview .ov-table .ov-head button[data-act]{min-width:42px}
   #overview .ov-table .ov-head button[data-act=prev]{margin-left:auto}
 }
@@ -400,6 +416,9 @@ body.ov-light{color-scheme:light;--ink:#19273e;--sub:#526480;--sea:#007a68;--blu
 #overview .ov-three .ov-card:is(:hover,:focus-visible){border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
 #overview :is(.ov-line-title,.ov-line-value,.ov-current){display:flex;align-items:center;gap:.6em;justify-content:space-between}
 #overview .ov-line-title b{font-size:1.12em}
+body:not(.live-light) #overview .ov-three .ov-card{background:linear-gradient(105deg,color-mix(in srgb,var(--accent) 8%,var(--panel)),var(--panel) 88%);box-shadow:inset 0 .24em var(--accent)}
+body:not(.live-light) #overview .ov-kpi{background:linear-gradient(125deg,color-mix(in srgb,var(--tone) 7%,var(--panel)),var(--panel))}
+body:not(.live-light) #overview .ov-kpi:first-child strong{color:var(--sea)}
 #overview .ov-line-title .ov-risk{padding:.16em .5em;border-radius:.45em;font-size:.84em;font-weight:750;color:var(--red);background:color-mix(in srgb,var(--red) 10%,transparent)}
 #overview .ov-line-title{flex-wrap:wrap;row-gap:.2em}
 #overview .ov-three .ov-card .ov-line-title small{font-size:.82em}

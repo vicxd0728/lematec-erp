@@ -138,6 +138,10 @@ async function contract(browser){
     if(stats[0]>1||stats[3].length||width>=1366&&(stats[1]>1||stats[2]>1||stats[3].length))errors.push(name+' fit');
   };
   assert.deepEqual(await p.locator('.ov-kpi strong').allTextContents(),['1,040','614','59%','0']);
+  assert.equal(await p.locator('body.live-light').count(),0);
+  await shot('default-dark');
+  await p.locator('#theme').click();
+  assert.equal(await p.locator('body.live-light').count(),1);
   await shot('light');
   if(width===1366){
     await p.locator('#full').click();await p.waitForFunction(()=>!!document.fullscreenElement);await p.locator('#full').click();
@@ -178,16 +182,23 @@ async function contract(browser){
   await p.selectOption('#scenario','ok');await p.getByText('1,040',{exact:true}).first().waitFor();
   await p.locator('[data-act=layout]').click();await shot('hour');
   await p.locator('[data-range="7"]').click();await shot('week');
-  await p.locator('[data-act="theme"]').click();await shot('dark');
+  await p.locator('#theme').click();await shot('dark');
   await p.selectOption('#scenario','alert');await p.locator('#flag').waitFor();await shot('alert');
   await p.locator('[data-focus="late"]').click();assert.equal(await p.locator('.ov-row:not(.ov-label)').count(),1);
   await p.locator('[data-focus="all"]').click();
   if(width===1366){
+    await p.locator('#theme').click();
     await p.locator('#settings').click();
     await p.evaluate(()=>{for(const box of document.querySelectorAll('#choices input'))box.checked=['overview','line1'].includes(box.value)});
     await p.locator('#apply').click();await p.locator('#interrupt').waitFor();
+    assert.equal(await p.locator('body.live-light').count(),1);
     await p.evaluate(()=>{for(let i=0;i<10;i++)window.tasks[1000]()});
-    await p.locator('#overview').waitFor();await p.locator('#pin').click();
+    await p.locator('#overview').waitFor();
+    await p.evaluate(()=>{for(let i=0;i<65&&document.querySelector('#overview').hidden===false;i++)window.tasks[1000]()});
+    await p.locator('nav [data-view=line1][aria-current]').waitFor();
+    assert.equal(await p.locator('body.live-light').count(),1);
+    await p.locator('nav [data-view=overview]').click();
+    await p.locator('#theme').click();
   }
   assert.match(await p.locator('#overview').innerText(),/落後 35 分/);
   await p.selectOption('#scenario','handoff');await p.getByText('待送檢',{exact:true}).first().waitFor();
@@ -198,7 +209,34 @@ async function contract(browser){
   assert.deepEqual((await p.locator('.ov-kpi strong').allTextContents()).slice(0,3),['—','—','—']);
   await p.selectOption('#scenario','ok');await p.getByText('QA-2612-022',{exact:false}).first().waitFor();
   await p.locator('.ov-line').nth(1).click();await p.locator('nav [data-view=line2][aria-current]').waitFor();
+  await p.locator('#theme').click();
+  const header=()=>p.evaluate(()=>['header','nav','#theme'].map(s=>{
+    const {x,y,height}=document.querySelector(s).getBoundingClientRect();
+    return [x,y,height];
+  }));
+  const positions=await header();
+  for(const mode of ['general','overview','all','map','line1','line2','line3','shipping','supply','checks','office']){
+    await p.locator('nav [data-view='+mode+']').click();
+    await p.locator('nav [data-view='+mode+'][aria-current]').waitFor();
+    await p.waitForFunction(()=>document.querySelector('#connection').textContent==='已連線');
+    assert.equal(await p.locator('body.live-light').count(),1);
+    assert.deepEqual(await header(),positions,mode+' toolbar moved');
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),mode+' overflow');
+    if([1366,390,1180].includes(width))await p.screenshot({path:path.join(out,width+'-shared-'+mode+'.png'),fullPage:true});
+  }
+  if(width===1366){
+    await p.reload();await p.locator('.ov-line').first().waitFor();
+    assert.equal(await p.locator('body.live-light').count(),1);
+    await p.goto(require('node:url').pathToFileURL(file).href+'?screen=7&view=overview');
+    await p.locator('.ov-line').first().waitFor();
+    assert.equal(await p.locator('body.live-light').count(),0);
+    await p.goto(require('node:url').pathToFileURL(file).href+'?screen=6&view=overview');
+    await p.locator('.ov-line').first().waitFor();
+    assert.equal(await p.locator('body.live-light').count(),1);
+  }
+  await p.locator('#theme').click();
   await p.locator('nav [data-view=overview]').click();
+  assert.equal(await p.locator('body.live-light').count(),0);
   await p.selectOption('#scenario','deny');await p.locator('#login').waitFor();
   assert.equal(await p.locator('#overview').innerHTML(),'');
   console.log(width,'issues',errors);if(errors.length)process.exitCode=1;

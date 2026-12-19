@@ -538,11 +538,20 @@
   const ov=$('overview'),themeKey=key(screen)+':overviewTheme';
   const layoutKey=key(screen)+':overviewLayout';
   let showTrends=safeRead(layoutKey)==='trend';
-  let light=safeRead(themeKey)!=='dark',range='hour',focus='all',rendered='',currentRows=[];
+  // Reuse explicit V.6 preferences. Screens without a choice follow LIVE's dark default.
+  let light=safeRead(themeKey)==='light',range='hour',focus='all',rendered='',currentRows=[];
   function setTheme(){
     document.body.classList.toggle('ov-mode',mode==='overview'&&!locked);
-    document.body.classList.toggle('ov-light',mode==='overview'&&light&&!locked&&!breaking);
+    document.body.classList.toggle('live-light',light);
+    const label=light?'深色':'淺色';
+    $('theme').textContent=label;
+    $('theme').setAttribute('aria-label','所有看板切換為'+label);
   }
+  $('theme').onclick=()=>{
+    light=!light;
+    store(themeKey,light?'light':'dark');
+    setTheme();
+  };
   const pct=(n,d)=>Number.isFinite(n)&&d>0?fmt(Math.round(n/d*1000)/10)+'%':'—';
   const units=n=>Number.isFinite(n)?fmt(n)+' 件':'待核對';
   const hm=ms=>Number.isFinite(ms)&&ms>=0?Math.floor(ms/3600000)+'時'+String(Math.floor(ms/60000)%60).padStart(2,'0')+'分':'—';
@@ -647,7 +656,6 @@
   }
   detail.onclose=()=>{detail.replaceChildren();catchUp();};
   function drawOverview(){
-    setTheme();
     $('gate').hidden=true;ov.hidden=false;
     const d=production,orders=d.orders.filter(o=>!o.shared);
     const validQty=n=>Number.isSafeInteger(n)&&n>=0;
@@ -712,7 +720,7 @@
     const flagged=new Set(rows.filter(v=>v.rank<=4).map(v=>v.o)).size;
     const html=`<div class="ov-top"><h2>生產總覽</h2><span>${esc(d.day)}　未結 ${fmt(orders.length)} 單 · 待核對 ${needsCheck} 單 · 未分線 ${unknown} 批</span>
       <button data-act="layout">${showTrends?'三線總覽':'生產趨勢'}</button>
-      <button data-act="refresh">↻ 更新</button><button data-act="theme">${light?'深色':'淺色'}</button></div>
+      <button data-act="refresh">↻ 更新</button></div>
       <div class="ov-kpis">${card(0,'今日計畫產量',fmt(plan),ready.length+' 張 · 件','plan','blue')}
       ${card(1,'今日已報工',fmt(actual),incomplete?'有件數待核':'同範圍 · 件','plan','green')}
       ${card(2,'今日生產達成率',pct(actual,plan),incomplete?'暫不計算':ready.length?'實報 ÷ 目標':'資料累積中','plan','purple')}
@@ -738,7 +746,6 @@
     const {act,range:r,focus:f}=btn.dataset;
     if(btn.dataset.batch!=null)return showBatch(Number(btn.dataset.batch));
     if(act==='refresh')return refresh();
-    if(act==='theme'){light=!light;store(themeKey,light?'light':'dark');}
     if(r)range=r;
     if(f){focus=focus===f?'all':f;page=0;}
     if(act==='pause')autopage=!autopage;
@@ -872,6 +879,7 @@
   $('retry').onclick=refresh;
   window.addEventListener('storage',e=>{
     if(['lt','lr',null].includes(e.key)){blocked('登入已變更');location.reload();}
+    else if(e.key===themeKey&&!locked){light=safeRead(themeKey)==='light';setTheme();}
     else if(e.key===dailyKey(screen)||e.key===key(screen)){
       if(!editing()&&!locked){
         daily=dailyFor(screen);normal=profile(screen);priority=normal.priority;applyTime(true);

@@ -1,6 +1,10 @@
 # LEMATEC ERP Codex Handoff
 
-## LIVE V.6 生產總覽（本機候選，未部署）
+## LIVE V.6 主題同步修正（本機候選）
+
+基準 7e0878b 已上線，Worker #412、Pages #585。後續樣式修正尚未部署。11 種模式共用工具列及深淺色設定。沿用每台瀏覽器、角色與螢幕的 overviewTheme 儲存鍵，沒有偏好時採深色。保留原有時段、輪播、權限及資料來源。以 tests/live_browser.cjs 與 tests/live_overview_browser.cjs 驗收。
+
+## LIVE V.6 生產總覽（原交接紀錄）
 
 2026-12-20 · codex/live-overview-v2 · base e37c5fe（ERP V.584、LIVE V.5）。
 請先讀 [功能、資料、角色、測試與回退](LIVE_OVERVIEW_V2.md)。目標路徑 /live/?screen=6&view=overview。
