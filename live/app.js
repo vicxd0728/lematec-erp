@@ -536,6 +536,8 @@
     $('zoneItems').scrollTop=previous||0;
   }
   const ov=$('overview'),themeKey=key(screen)+':overviewTheme';
+  const layoutKey=key(screen)+':overviewLayout';
+  let showTrends=safeRead(layoutKey)==='trend';
   let light=safeRead(themeKey)!=='dark',range='hour',focus='all',rendered='',currentRows=[];
   function setTheme(){
     document.body.classList.toggle('ov-mode',mode==='overview'&&!locked);
@@ -558,7 +560,7 @@
     const values=Array.from({length:count},(_,i)=>{
       if(hourly)return {x:String(i).padStart(2,'0')+'時',q:complete&&(sum+=t.hours[i])>=0?sum:null,t:complete?planned:null};
       const day=new Date(Date.parse(d.day)+(i-count+1)*86400000).toISOString().slice(0,10);
-      const point=daily.get(day);
+      const point=day===d.day&&actual==null?null:daily.get(day);
       return {x:day.slice(5).replace('-','/'),q:point?.quantity,t:point?.target};
     });
     const known=values.filter(x=>Number.isFinite(x.q)&&Number.isFinite(x.t));
@@ -587,7 +589,7 @@
       <svg class="ov-chart" viewBox="0 0 610 174" role="img" aria-label="未結工單的目標與實報件數，缺日留空">${art}</svg>`;
   }
   function stateOf(o,b){
-    if(o.review||b?.state==='review'||o.dailyReview)return [0,'待核對','red'];
+    if(o.review||b?.state==='review'||o.dailyReview||o.today&&(!Number.isSafeInteger(o.today.quantity)||o.today.quantity<0))return [0,'待核對','red'];
     if(b?.reason==='待料')return [1,'待料停工','orange'];
     if(b?.reason==='設備處理')return [2,'設備暫停','orange'];
     if(b?.reworkLeft>0)return [3,'返工 '+fmt(b.reworkLeft)+' 件','red'];
@@ -604,7 +606,7 @@
   }
   // Only draw contiguous recorded days. No synthetic sparklines for missing history.
   function spark(d,i){
-    if(i===3)return '';
+    if(i===3||i>0&&d.orders.some(o=>!o.review&&!o.shared&&o.today&&(o.dailyReview||!Number.isSafeInteger(o.today.quantity)||o.today.quantity<0)))return '';
     const v=(d.trend?.days||[]).slice(-7);
     if(v.length<3||v.at(-1).day!==d.day||v.some((a,j)=>!Number.isFinite(a.quantity)||!(a.target>0)||j&&Date.parse(a.day)-Date.parse(v[j-1].day)!==86400000))return '';
     const data=v.map(p=>[p.target,p.quantity,p.quantity/p.target][i]),max=Math.max(...data,1);
@@ -648,21 +650,43 @@
     setTheme();
     $('gate').hidden=true;ov.hidden=false;
     const d=production,orders=d.orders.filter(o=>!o.shared);
-    const ready=orders.filter(o=>d.trend&&!o.review&&!o.dailyReview&&Number.isSafeInteger(o.today?.quantity)&&o.today.quantity>=0&&Number.isSafeInteger(o.today.target)&&o.today.target>0);
+    const validQty=n=>Number.isSafeInteger(n)&&n>=0;
+    const ready=orders.filter(o=>d.trend&&!o.review&&validQty(o.today?.target)&&o.today.target>0);
+    const pending=o=>o.dailyReview||!validQty(o.today?.quantity);
+    const incomplete=ready.some(pending);
+    const needsCheck=orders.filter(o=>o.review||o.dailyReview||o.today&&pending(o)||o.batches.some(b=>b.state==='review')).length;
     const sum=k=>ready.length?ready.reduce((n,o)=>n+o.today[k],0):null;
-    const plan=sum('target'),actual=sum('quantity');
-    const overdue=o=>o.due&&o.due.slice(0,10)<d.day;
+    const plan=sum('target'),actual=incomplete?null:sum('quantity');
+    const dated=o=>/^\d{4}-\d\d-\d\d/.test(o.due||'')&&Number.isFinite(Date.parse(o.due));
+    const overdue=o=>dated(o)&&o.due.slice(0,10)<d.day;
     const parts=o=>o.batches.length||o.otherBatches?.length?[...o.batches,...(o.otherBatches||[])]:[null];
     const rows=orders.flatMap(o=>parts(o).map(b=>{
       const [rank,status,tone]=stateOf(o,b);
       return {o,b,rank,status,tone,n:b?b.quantity:o.quantity,p:b?b.planned:o.planned};
     })).sort((a,b)=>a.rank-b.rank||Number(!!overdue(b.o))-Number(!!overdue(a.o))||(a.o.due||'9999').localeCompare(b.o.due||'9999'));
-    const undated=d.orders.filter(o=>!o.due).length;
-    const late=d.orders.filter(overdue).sort((a,b)=>a.due.localeCompare(b.due)),unknown=orders.flatMap(o=>o.batches).filter(b=>!titles[b.line]).length;
+    const undated=d.orders.filter(o=>!dated(o)).length;
+    const active=rows.filter(v=>v.b&&!v.o.review&&v.o.batches.includes(v.b));
+    const lineKeys=['line1','line2','line3'];
+    const late=d.orders.filter(overdue).sort((a,b)=>a.due.localeCompare(b.due)),unknown=active.filter(v=>!lineKeys.includes(v.b.line)).length;
     const card=(i,name,value,desc,filter,tone)=>`<button class="ov-kpi ${tone}" data-focus="${filter}" aria-pressed="${focus===filter}"><span>${icon(i)}${name}</span><strong>${value}</strong><small>${desc}</small>${spark(d,i)}</button>`;
     const tag=v=>`<span class="ov-tag ${v.tone}">${esc(v.status)}</span>`;
-    const lines=['line1','line2','line3'].map((line,i)=>{
-      const list=rows.filter(v=>v.b?.line===line&&v.o.batches.includes(v.b)),v=list[0];
+    const lines=lineKeys.map(line=>{
+      const list=active.filter(v=>v.b.line===line),v=list[turn%Math.max(1,list.length)];
+      if(!showTrends){
+        const risks=list.filter(x=>x.rank<=4);
+        const warning=risks.length&&list.length>1?'<span class="ov-risk">'+esc(risks[0].status)+(risks.length>1?' 等 '+risks.length+' 批':'')+'</span>':'';
+        const begin=`<a class="ov-line ov-card" href="${urlFor(screen,line)}" data-view="${line}"><div class="ov-line-title"><b>${titles[line]} ↗</b>${warning}<small>未交接 ${list.length} 批</small></div>`;
+        if(!v)return begin+'<div class="ov-empty">無已指定批次<small>等待開工</small></div></a>';
+        const mixed=list.some(x=>x.b.mixedLine);
+        const known=!mixed&&list.every(x=>x.b.state!=='review'&&validQty(x.n)&&validQty(x.p)&&x.p>0&&x.n<=x.p);
+        const total=k=>known?list.reduce((s,x)=>s+x[k],0):null;
+        const done=total('n'),goal=total('p');
+        return begin+`<div class="ov-line-value"><strong>${pct(done,goal)}</strong>
+          <span>${known?fmt(done)+' / '+fmt(goal)+' 件 · 餘 '+fmt(goal-done):mixed?'跨線批次不合計':'件數待核對'}</span></div>
+          ${meter(done,goal)||'<div class="ov-no-meter"></div>'}
+          <div class="ov-current"><b>${esc(v.o.sku||'料號待核')}</b>${tag(v)}</div>
+          <small>${esc(v.o.number||'單號待核')}　批 ${fmt(v.b.batch)} · ${fmt(v.n)} / ${fmt(v.p)} 件${v.b.crew?' · '+fmt(v.b.crew)+' 人':''}</small></a>`;
+      }
       const start=`<a class="ov-line" href="${urlFor(screen,line)}" data-view="${line}"><b>${titles[line]} <small>↗</small></b>`;
       if(!v)return start+'<span class="neutral">無已指定批次</span></a>';
       const {b,o,n,p}=v;
@@ -670,7 +694,7 @@
         ${meter(n,p)}<small>批 ${fmt(b.batch)}${b.mixedLine?' · 跨線':''}　${fmt(n)} / ${fmt(p)}　餘 ${units(Number.isFinite(n)&&p>=n?p-n:null)}　${b.crew?fmt(b.crew)+' 人':'— 人'}</small></div>
         <div class="ov-pct">${pct(n,p)}<small>${list.length>1?'另 '+(list.length-1)+' 批':'批次累計'}</small></div></a>`;
     }).join('');
-    const visible=focus==='plan'?ready.map(o=>({o,n:o.today.quantity,p:o.today.target,tone:'blue',status:'今日實報'})):
+    const visible=focus==='plan'?ready.map(o=>({o,n:pending(o)?null:o.today.quantity,p:o.today.target,tone:pending(o)?'orange':'blue',status:pending(o)?'待核對':'今日實報'})):
       focus==='late'?late.map(o=>({o,n:o.quantity,p:o.planned,status:o.shared?'關聯原單':o.erpStatus,tone:'red'})):
       rows.filter(v=>focus==='all'||v.rank<=4);
     currentRows=visible;
@@ -686,14 +710,15 @@
       <span class="${overdue(o)?'red':b?.gapMs>0?'orange':''}">${esc(o.due?.slice(5,10)||'—')}<small>${b?.scheduledEnd?gapText(b):overdue(o)?'交期已過':'訂單交期'}</small></span></div>`;
     }).join('');
     const flagged=new Set(rows.filter(v=>v.rank<=4).map(v=>v.o)).size;
-    const html=`<div class="ov-top"><h2>生產總覽</h2><span>${esc(d.day)}　未結工單 · ${fmt(orders.length)} 張${d.trend?.missing?'　目標待核 '+fmt(d.trend.missing)+' 張':''}</span>
+    const html=`<div class="ov-top"><h2>生產總覽</h2><span>${esc(d.day)}　未結 ${fmt(orders.length)} 單 · 待核對 ${needsCheck} 單 · 未分線 ${unknown} 批</span>
+      <button data-act="layout">${showTrends?'三線總覽':'生產趨勢'}</button>
       <button data-act="refresh">↻ 更新</button><button data-act="theme">${light?'深色':'淺色'}</button></div>
       <div class="ov-kpis">${card(0,'今日計畫產量',fmt(plan),ready.length+' 張 · 件','plan','blue')}
-      ${card(1,'今日實際完成',fmt(actual),'同範圍 · 件','plan','green')}
-      ${card(2,'今日生產達成率',pct(actual,plan),ready.length?'實報 ÷ 目標':'資料累積中','plan','purple')}
+      ${card(1,'今日已報工',fmt(actual),incomplete?'有件數待核':'同範圍 · 件','plan','green')}
+      ${card(2,'今日生產達成率',pct(actual,plan),incomplete?'暫不計算':ready.length?'實報 ÷ 目標':'資料累積中','plan','purple')}
       ${card(3,'逾期未結訂單',fmt(undated&&undated===d.orders.length?null:late.length),undated?'缺交期 '+fmt(undated)+' 張':'依訂單交期 · 張','late',late.length?'red':'orange')}</div>
-      <div class="ov-center"><div class="ov-box ov-trend">${makeTrend(d,plan,actual)}</div>
-      <div class="ov-box ov-lines"><div class="ov-head"><h3>${icon(5)}產線進度</h3><small>最近開工線 · 未指定 ${unknown} 批</small></div>${lines}</div></div>
+      ${showTrends?`<div class="ov-center"><div class="ov-box ov-trend">${makeTrend(d,plan,actual)}</div>
+      <div class="ov-box ov-lines"><div class="ov-head"><h3>${icon(5)}產線進度</h3><small>最近開工線 · 本批累計</small></div>${lines}</div></div>`:`<div class="ov-three">${lines}</div>`}
       <div class="ov-box ov-table"><div class="ov-head"><h3>工單進度</h3>
         <button data-focus="all" aria-pressed="${focus==='all'}">全部</button><button data-focus="attention" aria-pressed="${focus==='attention'}">需關注 ${flagged}</button>
         <span>${({all:'',attention:'',late:'逾期',plan:'今日計畫'})[focus]} ${page+1} / ${pages}</span>
@@ -717,7 +742,11 @@
     if(r)range=r;
     if(f){focus=focus===f?'all':f;page=0;}
     if(act==='pause')autopage=!autopage;
-    if(act==='prev'||act==='next')page=(page+(act==='next'?1:-1)+pages)%pages;
+    if(act==='layout'){showTrends=!showTrends;store(layoutKey,showTrends?'trend':'lines');}
+    if(act==='prev'||act==='next'){
+      page=(page+(act==='next'?1:-1)+pages)%pages;
+      turn=act==='next'?turn+1:Math.max(0,turn-1);
+    }
     dwell=0;draw();
   };
   function draw(){

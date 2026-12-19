@@ -4,7 +4,22 @@ const {chromium}=require(process.env.PLAYWRIGHT_CORE_PATH||'playwright-core');
 const out=process.env.QA_SHOTS||'../acceptance';
 fs.mkdirSync(out,{recursive:true});
 function fixture(mode){
- const day='2026-12-18',now=Date.parse(day+'T16:35:00+08:00'),readAt=new Date(now).toISOString();
+ const day='2026-12-19',now=Date.parse(day+'T16:35:00+08:00'),readAt=new Date(now).toISOString();
+ // Reproduce the Library handoff's ten-order arithmetic. Test-only, no invented hourly data.
+ if(['library','unknown'].includes(mode)){
+   const rows=[['AS118-2',1,500,420],['AR-01',2,400,280],['AI-304',3,300,135,'待料'],
+     ['AS121-3B',1,300,300],['AI-303',2,200,0,'設備處理'],['AS-203D',3,200,0],
+     ['AS118-9-2',1,200,100],['AR07',2,400,400],['AS-209',3,300,300],['AS121-3C',3,200,115]];
+   const orders=rows.map(([sku,l,planned,quantity,reason],i)=>({
+     number:'WO-1219-'+String(i+1).padStart(3,'0'),sku,erpStatus:'生產中',planned,quantity,due:reason?'2026-12-18':'2026-12-21',
+     today:{target:planned,quantity},batches:[{line:'line'+l,batch:1,state:reason?'paused':quantity===planned?'done':'running',planned,quantity,reason}]
+   }));
+   if(mode==='unknown'){
+     orders[0].today.quantity=null;orders[0].batches[0].quantity=null;
+     orders[1].batches[0].mixedLine=true;orders[2].batches[0].line='line4';
+   }
+   return {day,readAt,orders,trend:{days:[],hours:[]}};
+ }
  const make=(i,sku,line,planned,quantity,target,q,state='running')=>({
    number:'QA-2612-0'+(21+i),sku,planned,quantity,erpStatus:line?'生產中':'待排程',
    due:'2026-12-'+(21+i),shared:false,today:target?{target,quantity:q}:null,
@@ -27,7 +42,7 @@ function fixture(mode){
    orders[1].erpStatus='待檢驗';orders[1].otherBatches=[{...orders[1].batches.shift(),state:'handedOff',crew:null,startedAt:null,planned:280}];orders[1].planned=280;
  }
  const hours=[0,0,0,0,0,0,0,0,56,82,95,67,0,76,94,78,66,0,0,0,0,0,0,0];
- const days=[450,760,520,810,900,740,614].map((quantity,i)=>({day:'2026-12-'+(12+i),quantity,target:[720,880,760,930,980,840,mode==='alert'?920:1040][i]}));
+ const days=[450,760,520,810,900,740,614].map((quantity,i)=>({day:'2026-12-'+(13+i),quantity,target:[720,880,760,930,980,840,mode==='alert'?920:1040][i]}));
  if(mode==='handoff'){hours[16]+=80;days.at(-1).quantity+=80;}
  return mode==='empty'?{day,readAt,orders:[],trend:{hours:[],days:[]}}:{day,readAt,orders,trend:{hours,days}};
 }
@@ -42,6 +57,7 @@ function offline(fixture,app){
  const show=document.querySelector('.tools a');
  const selector=document.createElement('select');selector.id='scenario';selector.setAttribute('aria-label','合成情境');
  selector.innerHTML='<option value="ok">合成 · 正常</option><option value="alert">合成 · 異常</option><option value="handoff">合成 · 送檢</option><option value="empty">合成 · 空白</option><option value="offline">合成 · 斷線</option><option value="deny">合成 · 失效</option>';
+ selector.add(new Option('附件 · 十單','library'));selector.add(new Option('合成 · 缺值','unknown'));
  show.replaceWith(selector);
  const data=new Map([['lt','isolated'],['lr','vic']]);
  const storage={getItem:k=>data.get(k)??sessionStorage.getItem('live-qa-v6-'+k),setItem:(k,v)=>sessionStorage.setItem('live-qa-v6-'+k,v)};
@@ -79,6 +95,7 @@ async function contract(browser){
      assert.equal(req.headers()['x-erp-role'],'production');
      assert.equal(req.headers().authorization,'Bearer fixture');
      const snapshot=await demo.call(url,'production');
+     snapshot.orders.find(o=>o.today).sku='<img src=x>';
      if(stale)snapshot.readAt=new Date(Date.now()-72000).toISOString();
      return route.fulfill({headers:{'access-control-allow-origin':'*'},json:snapshot});
    });
@@ -88,6 +105,7 @@ async function contract(browser){
    await p.locator('.ov-kpi').first().waitFor();
    assert.deepEqual((await p.locator('.ov-kpi strong').allTextContents()).slice(0,3),['55','20','36.4%']);
    assert.equal(await p.locator('nav [data-view="office"]').count(),0);
+   assert.equal(await p.locator('#overview img').count(),0);assert.match(await p.locator('#overview').innerText(),/<img src=x>/);
    stale=true;await p.locator('[data-act=refresh]').click();await p.locator('#notice').waitFor();
    stale=false;await p.locator('[data-act=refresh]').click();await p.locator('#notice').waitFor({state:'hidden'});
    assert.ok(requests>=3);assert.equal(writes(),before);
@@ -142,6 +160,23 @@ async function contract(browser){
   await p.locator('.ov-order').first().click();await p.getByText('批次實報',{exact:true}).waitFor();
   await p.screenshot({path:path.join(out,width+'-detail.png')});await p.locator('#ov-detail button').click();
   await p.locator('.ov-kpi').first().click();assert.equal(await p.locator('.ov-order').count(),4);await p.locator('[data-focus="all"]').click();
+  await p.selectOption('#scenario','library');await p.locator('.ov-kpi strong').filter({hasText:'3,000'}).waitFor();
+  const ratios=()=>p.locator('.ov-line-value strong').allTextContents();
+  assert.deepEqual(await ratios(),['82%','68%','55%']);
+  assert.deepEqual(await p.locator('.ov-kpi strong').allTextContents(),['3,000','2,050','68.3%','2']);
+  await shot('library');
+  assert.equal(await p.locator('.ov-risk').count(),2);
+  const sku=await p.locator('.ov-current b').first().innerText();
+  await p.locator('[data-act=next]').click();assert.notEqual(await p.locator('.ov-current b').first().innerText(),sku);
+  assert.equal(await p.locator('.ov-risk').count(),2);
+  await p.locator('[data-act=prev]').click();assert.equal(await p.locator('.ov-current b').first().innerText(),sku);
+  await p.selectOption('#scenario','unknown');await p.getByText('暫不計算').waitFor();
+  assert.deepEqual(await ratios(),['—','—','59.3%']);
+  assert.deepEqual(await p.locator('.ov-kpi strong').allTextContents(),['3,000','—','—','2']);
+  assert.equal(await p.locator('#overview img').count(),0);
+  assert.match(await p.locator('.ov-order').first().innerText(),/WO-1219-001/);await shot('unknown');
+  await p.selectOption('#scenario','ok');await p.getByText('1,040',{exact:true}).first().waitFor();
+  await p.locator('[data-act=layout]').click();await shot('hour');
   await p.locator('[data-range="7"]').click();await shot('week');
   await p.locator('[data-act="theme"]').click();await shot('dark');
   await p.selectOption('#scenario','alert');await p.locator('#flag').waitFor();await shot('alert');

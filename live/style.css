@@ -393,3 +393,30 @@ body.ov-light{color-scheme:light;--ink:#19273e;--sub:#526480;--sea:#007a68;--blu
   #overview .ov-table .ov-head button[data-act]{min-width:42px}
   #overview .ov-table .ov-head button[data-act=prev]{margin-left:auto}
 }
+#overview .ov-three{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1vw;min-height:0}
+#overview .ov-three .ov-card{display:flex;flex-direction:column;align-items:stretch;justify-content:space-between;gap:.28em;padding:.8em 1.1em;min-width:0;font-size:1em;border:1px solid var(--edge);border-radius:.82em;background:var(--panel);margin:0;box-shadow:0 .13em .32em #17283f07;--accent:var(--blue)}
+#overview .ov-three .ov-card:nth-child(2){--accent:var(--ok)}
+#overview .ov-three .ov-card:nth-child(3){--accent:var(--lav)}
+#overview .ov-three .ov-card:is(:hover,:focus-visible){border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+#overview :is(.ov-line-title,.ov-line-value,.ov-current){display:flex;align-items:center;gap:.6em;justify-content:space-between}
+#overview .ov-line-title b{font-size:1.12em}
+#overview .ov-line-title .ov-risk{padding:.16em .5em;border-radius:.45em;font-size:.84em;font-weight:750;color:var(--red);background:color-mix(in srgb,var(--red) 10%,transparent)}
+#overview .ov-line-title{flex-wrap:wrap;row-gap:.2em}
+#overview .ov-three .ov-card .ov-line-title small{font-size:.82em}
+#overview .ov-line-value strong{font-size:1.85em;color:var(--accent)}
+#overview .ov-line-value span{font-weight:650;text-align:right}
+#overview .ov-three progress,#overview .ov-no-meter{width:100%;height:.6em;flex:none}
+#overview .ov-no-meter{border-block-start:1px dashed var(--edge)}
+#overview .ov-current b,#overview .ov-card small{overflow-wrap:anywhere;min-width:0}
+#overview .ov-card small{font-size:.93em}
+@media(max-width:1050px),(max-aspect-ratio:7/5),(max-height:620px){
+  #overview .ov-three{grid-template-columns:1fr;gap:10px}
+  #overview .ov-card{min-height:165px}
+}
+@media(max-width:540px){
+  #overview .ov-top{gap:.35em}
+  #overview .ov-top h2{font-size:1em}
+  #overview .ov-top button{padding:.3em .48em}
+  #overview .ov-top span{font-size:.78em}
+  #overview .ov-line-value span{font-size:.86em}
+}

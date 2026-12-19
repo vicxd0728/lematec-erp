@@ -6,7 +6,7 @@
 請先讀 [功能、資料、角色、測試與回退](LIVE_OVERVIEW_V2.md)。目標路徑 /live/?screen=6&view=overview。
 既有 GET /api/workstation/live?overview=1 只投影未結範圍，今日計畫與實報成對統計，關聯組立僅算一次。
 V.6 測試預覽由 tests/live_overview_browser.cjs 在發布目錄外產生，不得發布合成資料。
-附件本體待核。Vic 驗收前不要推送、部署、寫正式資料或變更權限。
+Library 原始 ZIP 已核對，V.5 補丁不可重套。整合後預設三線合計，可切換生產趨勢。Vic 驗收前不要推送、部署、寫正式資料或變更權限。
 
 ## Vic notification counts
 
