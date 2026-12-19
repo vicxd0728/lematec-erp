@@ -12,7 +12,7 @@
   const allowed={
     workstation:{},mes:{view:/^(overview|plan|actual|tasks)$/},
     manager:{view:/^tasks$/,case:/^[a-zA-Z0-9:_-]{1,128}$/,assign:/^[a-f0-9-]{36}$/i},
-    live:{view:/^(general|all|map|line[123]|shipping|supply|checks|office)$/,screen:/^[1-8]$/,rotate:/^1$/}
+    live:{view:/^(general|overview|all|map|line[123]|shipping|supply|checks|office)$/,screen:/^[1-8]$/,rotate:/^1$/}
   };
   for(const [k,re] of Object.entries(allowed[key])){
     const value=params.get(k);

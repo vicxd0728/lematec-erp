@@ -1,5 +1,13 @@
 # LEMATEC ERP Codex Handoff
 
+## LIVE V.6 生產總覽（本機候選，未部署）
+
+2026-12-20 · codex/live-overview-v2 · base e37c5fe（ERP V.584、LIVE V.5）。
+請先讀 [功能、資料、角色、測試與回退](LIVE_OVERVIEW_V2.md)。目標路徑 /live/?screen=6&view=overview。
+既有 GET /api/workstation/live?overview=1 只投影未結範圍，今日計畫與實報成對統計，關聯組立僅算一次。
+V.6 測試預覽由 tests/live_overview_browser.cjs 在發布目錄外產生，不得發布合成資料。
+附件本體待核。Vic 驗收前不要推送、部署、寫正式資料或變更權限。
+
 ## Vic notification counts
 
 The Wrangler entry module re-exports the existing default handler and ProductionScheduleGuard.

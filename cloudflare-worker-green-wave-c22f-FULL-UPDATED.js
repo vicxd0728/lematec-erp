@@ -1358,11 +1358,12 @@ async function erpWorkstation(request,env,cors,url,orderGuarded=false,reconcileO
       const [resolved,result]=await Promise.all([
         managerResolveOrderSkus(env,organization.id,orders),
         store.fetch('https://erp-internal/workstation',{method:'POST',body:JSON.stringify({kind:'live',actorRole,
+          overview:url.searchParams.get('overview')==='1',
           orders:orders.map(({id,productId,planned,erpStatus})=>({id,productId,planned,erpStatus}))})}),
       ]);
       const data=await result.json();
       if(!result.ok||data.rows?.length!==orders.length)throw Error('missing snapshot');
-      return reply({day:data.day,readAt:data.readAt,orders:resolved.map(({number,sku,erpStatus,planned,due},i)=>
+      return reply({day:data.day,readAt:data.readAt,...(data.trend?{trend:data.trend}:{}),orders:resolved.map(({number,sku,erpStatus,planned,due},i)=>
         ({number,sku,erpStatus,planned,due,...data.rows[i]}))});
     }catch{return reply({error:'暫時無法核對看板資料。'},503);}
   }

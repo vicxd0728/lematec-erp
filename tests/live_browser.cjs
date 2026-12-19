@@ -67,7 +67,8 @@ const testData=()=>{
      document.querySelector('#mainContent').innerHTML=renderOpsBoard();
    });
    const links=erp.locator('[data-live-board] a');
-   assert.equal(await links.count(),7);
+   assert.equal(await links.count(),8);
+   assert.equal(await erp.locator('[data-live-board] [href="https://live.lematec-erp.pages.dev/live/?screen=6&view=overview"]').count(),1);
    assert.equal(await erp.locator('[data-live-board] [href="https://live.lematec-erp.pages.dev/live/?view=map"]').count(),1);
    const [p]=await Promise.all([ctx.waitForEvent('page'),links.first().click()]);
    p.setDefaultTimeout(12000);p.on('pageerror',e=>errors.push(e.message));

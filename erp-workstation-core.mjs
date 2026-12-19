@@ -923,8 +923,23 @@ function changeOrderWork(sql,{source,command,actorRole},now,rows,linkedAssembly)
 
 // One projection of the existing ledger. Never run the clock, create a
 // checkpoint, or return staff notes, access codes or event payloads to a TV.
-function liveBoard(sql,orders,now){
+// Daily plans for orders still in the LIVE scope. Never treat this as a closed factory history.
+function overviewSeries(sql,orders,day){
+  const first=new Date(day.periods.am.from-29*86400000+28800000).toISOString().slice(0,10);
+  const allowed=new Set(orders.map(o=>o.id)),plans=new Map();
+  for(const row of sql.exec('SELECT order_id,day,body FROM floor_daily_plans WHERE day>=? AND day<=?',first,day.day)){
+    if(!allowed.has(row.order_id))continue;
+    if(!plans.has(row.order_id))plans.set(row.order_id,[]);
+    plans.get(row.order_id).push({day:row.day,...JSON.parse(row.body)});
+  }
+  return plans;
+}
+
+function liveBoard(sql,orders,now,overview=false){
   const day=reportPeriods(reportSettings(sql),now);
+  const plans=overview?overviewSeries(sql,orders,day):null;
+  const history=new Map(),hours=Array(24).fill(0);
+  let missing=0;
   const rows=orders.map(order=>{
     const {id,planned,productId,erpStatus}=order;
     const link=planningLink(sql,id);
@@ -934,32 +949,78 @@ function liveBoard(sql,orders,now){
     const snapshots=jobs.map(row=>({job:JSON.parse(row.job),events:readEvents(sql,row.id)}));
     const valid=productId&&Number.isSafeInteger(planned)&&planned>0&&
       snapshots.every(({job})=>job.orderId===execution&&job.productId===productId&&job.orderQuantity===planned);
-    const plan=sql.exec('SELECT body FROM floor_daily_plans WHERE order_id=? AND day=?',execution,day.day);
-    const record=[...plan][0];
-    const target=record&&JSON.parse(record.body);
+    const record=overview?null:[...sql.exec('SELECT body FROM floor_daily_plans WHERE order_id=? AND day=?',execution,day.day)][0];
+    const target=overview?plans.get(execution)?.find(p=>p.day===day.day):record&&JSON.parse(record.body);
     const {daily,total}=measureProduction(day,now,snapshots,target);
     const quantity=manual?.quantity??(jobs.length?total.quantity:null);
-    if(!valid||quantity>planned)return {review:true,quantity:null,batches:[]};
-    const batches=[];
+    const invalidBatch=overview&&(snapshots.some(({job})=>!Number.isSafeInteger(job.quantity)||job.quantity<1)||
+      snapshots.reduce((n,{job})=>n+job.quantity,0)>planned);
+    if(!valid||invalidBatch||quantity>planned||quantity<0){
+      if(overview&&!link&&target)missing++;
+      return {review:true,shared:!!link,quantity:null,batches:[]};
+    }
+    const matches=p=>p?.productId===productId&&p.orderQuantity===planned&&Number.isSafeInteger(p.target)&&p.target>0;
+    const reliable=overview&&!manual&&total.activeMs!==null&&snapshots.every(({events})=>events.length&&events.every(e=>
+      Number.isSafeInteger(e.quantityDelta)&&Date.parse(e.occurredAt)<=now&&(e.type!=='confirm_timeout'||Date.parse(e.actualEndAt)<=now)));
+    if(overview&&!link){
+      if(target&&(!matches(target)||!reliable||daily.quantity<0))missing++;
+      const planRows=plans.get(id)||[];
+      if(reliable&&planRows.length){
+        const actual=new Map(),bins=Array(24).fill(0);
+        for(const {events} of snapshots)for(const e of events){
+          if(!e.quantityDelta)continue;
+          const at=Date.parse(e.type==='confirm_timeout'?e.actualEndAt:e.occurredAt);
+          if(!Number.isFinite(at)||at>now)continue;
+          const local=new Date(at+28800000),key=local.toISOString().slice(0,10);
+          actual.set(key,(actual.get(key)||0)+e.quantityDelta);
+          if(key===day.day)bins[local.getUTCHours()]+=e.quantityDelta;
+        }
+        for(const plan of planRows){
+          if(!matches(plan))continue;
+          const qty=actual.get(plan.day)??0;
+          if(qty<0||plan.day===day.day&&qty!==daily.quantity)continue;
+          const point=history.get(plan.day)||{day:plan.day,count:0,quantity:0,target:0};
+          point.count++;point.quantity+=qty;point.target+=plan.target;
+          history.set(plan.day,point);
+          if(plan.day===day.day)bins.forEach((n,i)=>hours[i]+=n);
+        }
+      }
+    }
+    const batches=[],otherBatches=[];
     // Shared assembly is counted only at its actual execution order.
-    if(!link&&['待排程','生產中'].includes(erpStatus)){
+    const onFloor=['待排程','生產中'].includes(erpStatus);
+    if(!link&&(onFloor||overview)){
       for(const {job,events} of snapshots){
         const state=project(events,job);
-        if(!['running','paused','done','review'].includes(state.status))continue;
+        const visible=onFloor&&['running','paused','done','review'].includes(state.status);
+        if(!visible&&!overview)continue;
         const needsReview=state.timing.state==='invalid'||state.status==='review'||
           state.status==='running'&&now-state.runningSince>=sessionLimitMs;
-        batches.push({line:state.productionLine||null,batch:job.batch,quantity:state.quantity,planned:job.quantity,
+        const end=job.window?.to;
+        const scheduled=Number.isFinite(end)&&Number.isFinite(job.window.from)&&end>job.window.from;
+        const finish=Date.parse(state.timing.finishedAt);
+        const gap=scheduled&&!needsReview&&!state.timing.delayedEvents.length&&state.status!=='shortClosed'
+          ?Number.isFinite(finish)?finish-end:Math.max(0,now-end):null;
+        (visible?batches:otherBatches).push({line:state.productionLine||null,batch:job.batch,quantity:state.quantity,planned:job.quantity,
           state:needsReview?'review':state.status,reason:pauseReasons[state.pause?.reason]||null,
           pausedAt:state.pause?.startedAt||null,
           reworkLeft:state.rework?.remaining||0,
+          ...(overview?{activeMs:batchMetrics(state,now).activeMs,scheduledEnd:scheduled?end:null,
+            finishedAt:Number.isFinite(finish)&&state.status!=='shortClosed'?finish:null,gapMs:gap,
+            pausedMs:needsReview?null:activityAt(events,job,now).pausedMs,estimatePct:state.estimatePct,
+            mixedLine:new Set(events.filter(e=>['start','resume'].includes(e.type)).map(e=>e.productionLine)).size>1}:{}),
           crew:!needsReview?state.staffing.current:null,startedAt:state.status==='running'&&!needsReview?state.runningSince:null});
       }
     }
-    return {quantity,shared:!!link,batches,
+    return {quantity,shared:!!link,batches,...(overview?{
+      otherBatches,dailyReview:!!target&&(!reliable||!matches(target)||daily.quantity<0),
+      dailyNet:!link&&reliable&&daily.quantity>=0?daily.quantity:null,
+      planVersion:matches(target)?target.version:null}:{}),
       today:!link&&target?.productId===productId&&target.orderQuantity===planned&&target.target>0?
         {quantity:daily.quantity,target:target.target}:null};
   });
-  return {rows,day:day.day,readAt:new Date(now).toISOString()};
+  return {rows,day:day.day,readAt:new Date(now).toISOString(),...(overview?{
+    trend:{hours,days:[...history.values()].sort((a,b)=>a.day.localeCompare(b.day)),missing}}:{})};
 }
 
 function atomicWorkstation(sql,payload,now) {
@@ -983,7 +1044,7 @@ function atomicWorkstation(sql,payload,now) {
   sql.exec('CREATE TABLE IF NOT EXISTS floor_order_work (order_id TEXT PRIMARY KEY, body TEXT NOT NULL)');
   sql.exec('CREATE TABLE IF NOT EXISTS floor_order_work_events (request_id TEXT PRIMARY KEY,order_id TEXT NOT NULL,actor TEXT NOT NULL,body TEXT NOT NULL,at INTEGER NOT NULL)');
   const {kind,actorRole,source,command}=payload;
-  if(kind==='live')return liveBoard(sql,payload.orders,now);
+  if(kind==='live')return liveBoard(sql,payload.orders,now,payload.overview===true);
   if(kind==='instruction-origin'){
     if(!workstationId.test(source?.id)||!workstationId.test(source.productId))reject(409,'原單缺少有效產品。');
     if(planningLink(sql,source.id))reject(409,'這張單已關聯組立單，請由原組立單查看作業指導書。');

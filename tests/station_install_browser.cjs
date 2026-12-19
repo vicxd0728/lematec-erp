@@ -87,7 +87,7 @@ const origin='https://lematec-erp.pages.dev',entries={workstation:'erp-workstati
   console.log(key,'PASS install guide, app URL, 5 viewports',live?'production read only':'simulated prompt results');
   if(key!=='workstation'){
     const ids={manager:'sign-in-link',live:'login',mes:'mes-login'};
-    const extra={manager:'view=tasks&case=QA-007',mes:'order=12345678-abcd-4321-8102-abcdef012345&view=plan',live:'view=line3&screen=2&rotate=1'}[key];
+    const extra={manager:'view=tasks&case=QA-007',mes:'order=12345678-abcd-4321-8102-abcdef012345&view=plan',live:process.env.QA_OVERVIEW?'view=overview&screen=6':'view=line3&screen=2&rotate=1'}[key];
     const fr=p.frameLocator('iframe');
     await p.goto(url+'?'+extra+'&next=bad&role=vic');
     await fr.locator('#'+ids[key]).click();

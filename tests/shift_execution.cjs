@@ -3,6 +3,60 @@ const assert=require('node:assert/strict');
 const {randomUUID:id}=require('node:crypto');
 const scenario=require('./mes_projection.cjs');
 const floor='/api/workstation/events?view=floor';
+test('LIVE overview: authenticated read only, shared execution counted once, Taipei split, no notes',async t=>{
+  const f=await scenario();t.after(f.close);
+  const url='/api/workstation/live?overview=1',read=role=>f.call(url,role);
+  const day=(await f.call('/api/manager/today','manager')).day;
+  await f.call('/api/workstation/events?planning=1','manager',f.act('daily-plan',0,{target:55,day,planVersion:0}));
+  await f.call(url,'qc',null,403);
+  await f.call(url,'vic',{},405);
+  const count=()=>f.db.prepare('SELECT total_changes() n').get().n,at=count();
+  for(const role of ['manager','vic','production','purchase','warehouse','sales','viewer','ai']){
+    const data=await read(role);
+    assert.deepEqual(data.trend.days,[{day,count:1,target:55,quantity:20}]);
+    assert.equal(data.trend.hours.reduce((a,b)=>a+b),20);
+    assert.equal(data.orders.filter(r=>r.today).length,1);
+    assert.equal(data.orders.filter(r=>r.shared).length,1);
+    assert.equal(data.orders.filter(r=>r.batches[0]).length,1);
+    assert.ok(!JSON.stringify(data).includes(f.source.id));
+    assert.doesNotMatch(JSON.stringify(data),/PRIVATE|token|requestId|workNote|actorRole|customer|cost|price/i);
+  }
+  assert.equal(count(),at);
+  const start=Date.parse(day+'T00:00:00+08:00');
+  const events=f.db.prepare('SELECT * FROM floor_events ORDER BY sequence').all();
+  for(const [index,row] of events.entries()){
+    const e=JSON.parse(row.body);
+    e.occurredAt=e.receivedAt=new Date(start-(3-index)*60000).toISOString();
+    f.db.prepare('UPDATE floor_events SET body=? WHERE batch_id=? AND sequence=?').run(JSON.stringify(e),row.batch_id,row.sequence);
+  }
+  const now=start+20*60000;t.mock.method(Date,'now',()=>now);
+  await f.call(floor,'production',f.act('end_session',3,{occurredAt:new Date(now).toISOString(),quantityDelta:7,estimatePct:60}));
+  const cross=await read('vic'),order=cross.orders.find(o=>o.today);
+  assert.equal(order.today.quantity,7);assert.equal(order.quantity,27);assert.equal(cross.trend.hours[0],7);
+  assert.equal(order.batches[0].estimatePct,60);assert.equal(order.batches[0].activeMs,22*60000);
+  assert.equal(order.batches[0].state,'paused');
+  const batch=f.db.prepare('SELECT * FROM floor_batches').get(),unit=id();
+  const job={...JSON.parse(batch.job),workUnitId:unit,batch:2,quantity:10};
+  f.db.prepare('INSERT INTO floor_batches VALUES (?,?,?,?)').run(unit,batch.order_id,JSON.stringify(job),now);
+  for(const row of events){
+    const e={...JSON.parse(row.body),eventId:id(),workUnitId:unit,quantityDelta:JSON.parse(row.body).type==='report'?4:0};
+    e.occurredAt=e.receivedAt=new Date(now).toISOString();
+    f.db.prepare('INSERT INTO floor_events VALUES (?,?,?)').run(unit,row.sequence,JSON.stringify(e));
+  }
+  const overflow=await read('manager');
+  assert.equal(overflow.trend.missing,1);
+  assert.deepEqual(overflow.trend.days,[]);
+  f.db.prepare('UPDATE floor_batches SET job=? WHERE id=?').run(JSON.stringify({...JSON.parse(batch.job),quantity:90,window:{from:now-3600000,to:now-600000}}),batch.id);
+  const two=await read('manager');
+  assert.equal(two.orders.find(o=>o.today).batches.length,2);
+  assert.deepEqual(two.trend.days,[{day,count:1,target:55,quantity:11}]);
+  assert.equal(two.trend.hours[0],11);
+  const split=two.orders.find(o=>o.today).batches;
+  assert.equal(split.find(b=>b.batch===1).gapMs,600000);
+  assert.equal(split.find(b=>b.batch===2).gapMs,null);
+  const old=await f.call('/api/workstation/live','manager');
+  assert.equal(old.trend,undefined);assert.equal(old.orders.find(o=>o.today).batches[0].gapMs,undefined);
+});
 test('one order and linked assembly have the same effective time, crew, estimate and output',async t=>{
   const f=await scenario();t.after(f.close);
   const read=async path=>f.call(path,'manager');

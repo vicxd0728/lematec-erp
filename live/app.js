@@ -10,13 +10,13 @@
   const [token,role]=session();
   const floor=['vic','manager','purchase','warehouse','production','sales','viewer','ai'].includes(role);
   const desk=['vic','manager','purchase','warehouse','sales','viewer','qc'].includes(role);
-  const titles={general:'通用',all:'全廠',map:'工廠地圖',line1:'產線一',line2:'產線二',line3:'產線三',shipping:'出貨',supply:'採購',checks:'品管',office:'辦公室'};
+  const titles={general:'通用',overview:'生產總覽',all:'全廠',map:'工廠地圖',line1:'產線一',line2:'產線二',line3:'產線三',shipping:'出貨',supply:'採購',checks:'品管',office:'辦公室'};
   const factory=['all','map','line1','line2','line3'],business=['shipping','supply','checks','office'];
-  const available=Object.keys(titles).filter(k=>k==='general'?desk&&floor:factory.includes(k)?floor:desk);
+  const available=Object.keys(titles).filter(k=>k==='general'?desk&&floor:(k==='overview'||factory.includes(k))?floor:desk);
   const query=new URLSearchParams(location.search);
   const screen=/^[1-8]$/.test(query.get('screen'))?query.get('screen'):'1';
   const key=n=>'lematec-live-v3:'+role+':'+n;
-  const base=available.filter(k=>!['office','map','line1','line2','line3'].includes(k));
+  const base=available.filter(k=>!['overview','office','map','line1','line2','line3'].includes(k));
   const defaults=base.length>=2?base:available;
   const safeRead=k=>{try{return JSON.parse(localStorage.getItem(k))}catch{return null}};
   function store(k,data){
@@ -48,9 +48,12 @@
   const sources={live:{},office:{}};
   const officeMode=()=>business.includes(mode);
   const scope=()=>rotate?queue:[mode];
-  const uses=(what)=>scope().some(k=>k==='general'||(what==='live'?factory:business).includes(k));
+  const uses=(what)=>scope().some(k=>k==='general'||(k==='overview'&&what==='live')||(what==='live'?factory:business).includes(k));
   const needed=()=>Object.keys(sources).filter(uses);
-  const stale=type=>!navigator.onLine||!sources[type].last||sources[type].error||Date.now()-sources[type].last>65000;
+  const stale=type=>!navigator.onLine||!sources[type].last||sources[type].error||Date.now()-sources[type].last>65000||
+    (type==='live'&&scope().includes('overview')&&production&&
+      (!production.trend||Math.abs(Date.now()-Date.parse(production.readAt))>65000||
+       production.day!==new Date(Date.now()+28800000).toISOString().slice(0,10)));
   const relevant=k=>scope().some(v=>v==='general'||v==='office'||(v==='checks'&&['incoming','orders'].includes(k))||(v==='shipping'&&k==='orders')||v===k);
   const partial=()=>uses('office')&&sections.some(k=>relevant(k)&&officeData?.[k]==null);
   const unhealthy=()=>needed().some(stale)||partial();
@@ -80,7 +83,7 @@
     return {rows,enabled:d?.enabled===true&&!!rows.length,hold,invalid};
   }
   let normal=profile(screen),daily=dailyFor(screen),currentPeriod=null;
-  const planner=$('planner'),editing=()=>options.open||planner.open;
+  const planner=$('planner'),detail=$('ov-detail'),editing=()=>options.open||planner.open||detail.open;
   const scheduled=()=>daily.enabled&&!daily.hold;
   const canInterrupt=()=>rotate||!!currentPeriod;
   function matchPeriod(){
@@ -190,6 +193,7 @@
     for(const el of nav.children){
       if(el.dataset.view===mode)el.setAttribute('aria-current','page');else el.removeAttribute('aria-current');
     }
+    setTheme();
     document.title='LEMATEC LIVE｜'+(titles[mode]||'智慧看板');
     document.body.classList.toggle('single',['line1','line2','line3'].includes(mode));
     document.body.classList.toggle('detail',officeMode()&&mode!=='office');
@@ -217,7 +221,7 @@
     mode=next;autopage=true;left=seconds;dwell=0;
     if(manual)remember();
     menu();evaluateAlerts();draw();update();
-    if(needed().some(stale))refresh();
+    if(needed().some(stale)||scope().includes('overview')&&!production?.trend)refresh();
     if(manual)scrollTo(0,0);
   }
   function jump(e){
@@ -348,6 +352,10 @@
       ...(o?.checks||[]).map(r=>row(r.number,r.status==='品檢異常'?'訂單複檢':'訂單待檢驗',r.status==='品檢異常'?'risk':'blue')),
       ...(i||[]).map(r=>row(r.number||'入料單','入料待檢 '+(r.received?md(r.received):''),'warn'))];
     const active=s?.filter(r=>['待送出','加工中'].includes(r.status)).length;
+    const supplyStats=s&&mode==='supply'?
+      metric(s.filter(r=>r.status==='待送出').length,'待送出')+metric(s.filter(r=>r.status==='加工中').length,'加工中')+
+      metric(s.filter(r=>r.late).length,'追蹤逾期','risk')+metric(s.length-active,'後續待辦'):
+      s?metric(active,'進行中')+metric(s.filter(r=>r.late).length,'其中逾期','risk')+metric(s.length-active,'待處理'):fault;
     const jobs=s?.map(r=>row(r.sku||r.number,r.status+(r.due?' · '+(r.stage?'本關':'')+(r.late?'逾期 ': ' ')+md(r.due):''),r.late?'risk':r.due===day?'warn':''))||[];
     const outside=t?.expected.map(at=>{
       if(!at)return '<span class="eta">未填返廠時間</span>';
@@ -358,7 +366,7 @@
     $('office').innerHTML=[
       pane('shipping','今日出貨',o?metric(o.shipped,'今日已出貨','good')+metric(o.ready,'全部待出貨'):fault,
         shipping,!o?'訂單資料暫時無法讀取':!o.shipping?'此角色僅顯示統計':'今日尚無出貨或待出貨單'),
-      pane('supply','採購追蹤',s?metric(active,'進行中')+metric(s.filter(r=>r.late).length,'其中逾期','risk')+metric(s.length-active,'待處理'):fault,
+      pane('supply','採購追蹤',supplyStats,
         jobs,s?'供應鏈尚無待追蹤工作':'供應鏈資料暫時無法讀取'),
       pane('checks','品管待辦',(o?metric(o.checks.length,'訂單','blue'):'訂單 '+fault)+(i?metric(i.length,'入料','warn'):'入料 '+fault),
         checks,o&&i?'目前沒有待檢單':'尚無完整品管資料'),
@@ -390,7 +398,7 @@
     };
     for(const b of listBatches()){
       const view=['line1','line2','line3'].includes(b.line)?b.line:'all',name=view==='all'?'未指定產線':titles[view];
-      const shown=['general','all','map',view].some(k=>scopeNow.includes(k));
+      const shown=['general','overview','all','map',view].some(k=>scopeNow.includes(k));
       const ref=[b.number,b.sku,b.batch],detail=[b.number,b.sku,'批次 '+fmt(b.batch),'完成 '+fmt(b.quantity)+' / '+fmt(b.planned)+' 件'].filter(Boolean).join('　');
       if(b.state==='paused'&&['待料','設備處理'].includes(b.reason))
         add(fingerprint([...ref,b.reason,b.pausedAt]),view,name+' · '+b.reason+'暫停',detail,
@@ -527,10 +535,195 @@
       <div id="zoneItems" tabindex="0">${body||'<p>此區目前沒有符合條件的紀錄</p>'}</div>`;
     $('zoneItems').scrollTop=previous||0;
   }
+  const ov=$('overview'),themeKey=key(screen)+':overviewTheme';
+  let light=safeRead(themeKey)!=='dark',range='hour',focus='all',rendered='',currentRows=[];
+  function setTheme(){
+    document.body.classList.toggle('ov-mode',mode==='overview'&&!locked);
+    document.body.classList.toggle('ov-light',mode==='overview'&&light&&!locked&&!breaking);
+  }
+  const pct=(n,d)=>Number.isFinite(n)&&d>0?fmt(Math.round(n/d*1000)/10)+'%':'—';
+  const units=n=>Number.isFinite(n)?fmt(n)+' 件':'待核對';
+  const hm=ms=>Number.isFinite(ms)&&ms>=0?Math.floor(ms/3600000)+'時'+String(Math.floor(ms/60000)%60).padStart(2,'0')+'分':'—';
+  function icon(i){
+    const paths=['M5 5h14v16H5zM9 3h6v4H9zM9 12h6M9 16h5','M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10','M21 12a9 9 0 1 1-9-9M17 12a5 5 0 1 1-5-5M12 12l9-9M17 3v4h4','M12 3L2 21h20L12 3zm0 6v5m0 3v.3','M3 4v16h18M6 14l5-6 4 3 6-7','M3 21V8l6 4V8l6 4V3h5l1 18zM7 17h1m4 0h1m4 0h1'];
+    return `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round"><path d="${paths[i]}"/></svg>`;
+  }
+  function makeTrend(d,planned,actual){
+    const hourly=range==='hour',t=d.trend;
+    const count=hourly?Number(clock.format(new Date(d.readAt)).slice(0,2))+1:Number(range);
+    const daily=new Map((t?.days||[]).map(x=>[x.day,x]));
+    const matched=daily.get(d.day);
+    const complete=matched&&matched.quantity===actual&&matched.target===planned&&t.hours.length===24&&t.hours.every(Number.isSafeInteger)&&t.hours.reduce((n,q)=>n+q,0)===actual;
+    let sum=0;
+    const values=Array.from({length:count},(_,i)=>{
+      if(hourly)return {x:String(i).padStart(2,'0')+'時',q:complete&&(sum+=t.hours[i])>=0?sum:null,t:complete?planned:null};
+      const day=new Date(Date.parse(d.day)+(i-count+1)*86400000).toISOString().slice(0,10);
+      const point=daily.get(day);
+      return {x:day.slice(5).replace('-','/'),q:point?.quantity,t:point?.target};
+    });
+    const known=values.filter(x=>Number.isFinite(x.q)&&Number.isFinite(x.t));
+    const title=`<div class="ov-head"><h3>${icon(4)}${hourly?'今日累計報工':'未結工單趨勢'}</h3><div class="ov-range">${['hour','7','14','30'].map(r=>`<button data-range="${r}" aria-pressed="${r===range}">${r==='hour'?'今日':r+' 天'}</button>`).join('')}</div></div>`;
+    if(!known.length)return title+'<div class="ov-empty">資料累積中<small>缺少同範圍的目標與可核對報工</small></div>';
+    const cap=Math.max(...known.flatMap(v=>[v.t,v.q]),1),step=Math.pow(10,Math.max(0,Math.floor(Math.log10(cap))-1));
+    const max=Math.ceil(cap/step/3)*step*3;
+    const x=i=>68+510*i/Math.max(1,count-1),y=n=>143-121*n/max;
+    let art='<defs><linearGradient id="ov-grad" x2="0" y2="1"><stop stop-color="currentColor" stop-opacity=".23"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs>';
+    for(let i=0;i<=3;i++){
+      const v=i*max/3;
+      art+=`<path class="ov-grid" d="M68 ${y(v)}H578"/><text x="60" y="${y(v)+5}" text-anchor="end">${fmt(v)}</text>`;
+    }
+    for(const [i,v] of values.entries()){
+      if(i===count-1||i%Math.ceil(count/7)===0&&i<count-Math.ceil(count/9))art+=`<text x="${x(i)}" y="166" text-anchor="middle">${v.x}</text>`;
+      if(!Number.isFinite(v.q)||!Number.isFinite(v.t))continue;
+      const a=values[i-1];
+      if(a&&Number.isFinite(a.q)&&Number.isFinite(a.t)){
+        art+=`<path class="ov-goal" d="M${x(i-1)} ${y(a.t)}L${x(i)} ${y(v.t)}"/>
+        <path fill="url(#ov-grad)" d="M${x(i-1)} 143V${y(a.q)}L${x(i)} ${y(v.q)}V143Z"/>
+        <path class="ov-real" d="M${x(i-1)} ${y(a.q)}L${x(i)} ${y(v.q)}"/>`;
+      }
+      art+=`<circle cx="${x(i)}" cy="${y(v.t)}" r="3" fill="var(--sub)"/><circle cx="${x(i)}" cy="${y(v.q)}" r="4" class="ov-dot"><title>${v.x}　報工 ${fmt(v.q)} 件　目標 ${fmt(v.t)} 件</title></circle>`;
+    }
+    return title+`<div class="ov-legend"><span>━ 實報</span>　┄ ${hourly?'今日總目標':'當日目標'}　·　${hourly?'00 時至 '+clock.format(new Date(d.readAt)).slice(0,5):known[0].x+' – '+known.at(-1).x+' · '+known.length+'/'+count+' 天有資料'}</div>
+      <svg class="ov-chart" viewBox="0 0 610 174" role="img" aria-label="未結工單的目標與實報件數，缺日留空">${art}</svg>`;
+  }
+  function stateOf(o,b){
+    if(o.review||b?.state==='review'||o.dailyReview)return [0,'待核對','red'];
+    if(b?.reason==='待料')return [1,'待料停工','orange'];
+    if(b?.reason==='設備處理')return [2,'設備暫停','orange'];
+    if(b?.reworkLeft>0)return [3,'返工 '+fmt(b.reworkLeft)+' 件','red'];
+    if(b?.state==='shortClosed')return [4,'部分結束','orange'];
+    if(b?.state==='handedOff')return [7,'已送檢','purple'];
+    if(b?.gapMs>0&&!b.finishedAt)return [4,'排程落後','orange'];
+    if(b?.state==='ready')return [8,'已派工','neutral'];
+    if(b?.state==='done')return [5,'待送檢','purple'];
+    if(b?.state==='paused')return [4,b.reason||'已停表','orange'];
+    if(b?.state==='running')return [6,'生產中','blue'];
+    if(o.erpStatus==='生產中')return [4,'未見計時','orange'];
+    if(o.erpStatus==='待檢驗')return [7,'待檢驗','purple'];
+    return [8,o.erpStatus,o.erpStatus==='待出貨'?'green':'neutral'];
+  }
+  // Only draw contiguous recorded days. No synthetic sparklines for missing history.
+  function spark(d,i){
+    if(i===3)return '';
+    const v=(d.trend?.days||[]).slice(-7);
+    if(v.length<3||v.at(-1).day!==d.day||v.some((a,j)=>!Number.isFinite(a.quantity)||!(a.target>0)||j&&Date.parse(a.day)-Date.parse(v[j-1].day)!==86400000))return '';
+    const data=v.map(p=>[p.target,p.quantity,p.quantity/p.target][i]),max=Math.max(...data,1);
+    const pts=data.map((n,j)=>(j*90/(v.length-1))+','+(30-26*n/max)).join(' ');
+    return '<svg class="ov-spark" viewBox="0 0 90 34" aria-hidden="true"><polygon points="0,34 '+pts+' 90,34" fill="currentColor" opacity=".09"/><polyline points="'+pts+'" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round" fill="none"/></svg>';
+  }
+  const stamp=t=>Number.isFinite(t)?new Date(t+28800000).toISOString().slice(5,16).replace('T',' '):'—';
+  const gapText=b=>!b?.scheduledEnd?'未排時段':!Number.isFinite(b.gapMs)?'待核對':b.gapMs===0?(b.finishedAt?'準時':'未逾時'):
+    (b.gapMs<0?'提前 ':b.finishedAt?'晚完工 ':'落後 ')+fmt(Math.ceil(Math.abs(b.gapMs)/60000))+' 分';
+  function showBatch(i){
+    const v=currentRows[i];if(!v||locked)return;
+    const {o,b,status}=v;
+    const lines={
+      '管理狀態':status,'工單累計':units(o.quantity)+' / '+units(o.planned),
+      '今日實報':o.dailyReview?'待核對':units(o.today?.quantity??o.dailyNet),'今日目標':o.today?units(o.today.target)+(o.planVersion?' · 第 '+o.planVersion+' 版':''):'未取得',
+      '訂單交期':o.due?.slice(0,10)||'未填','原單狀態':o.erpStatus,'預計完工':'需回 MES 核對樣本與領料',
+      ...(b?{'排定結束':stamp(b.scheduledEnd),'實際完成':stamp(b.finishedAt),'排程落差':gapText(b),'批次':fmt(b.batch)+' · '+(titles[b.line]||'未指定')+(b.mixedLine?'（曾跨線）':''),
+        '批次實報':units(b.quantity)+' / '+units(b.planned),'人工估計':b.estimatePct==null?'未填':fmt(b.estimatePct)+'%',
+        '本段開工':b.startedAt?clock.format(b.startedAt):'未計時','目前人數':b.crew?fmt(b.crew)+' 人':'—',
+        '累計有效作業':hm(b.activeMs),'累計暫停':hm(b.pausedMs),'待返工':units(b.reworkLeft)}:{})
+    };
+    detail.innerHTML='<div class="edge"><h2>'+esc(o.number)+' · '+esc(o.sku||'料號待核')+'</h2><button>關閉</button></div><dl>'+
+      Object.entries(lines).map(([k,v])=>'<dt>'+esc(k)+'</dt><dd>'+esc(v)+'</dd>').join('')+
+      '</dl><p>來源　ERP 原單與現場批次事件 · '+esc(production.day)+' '+clock.format(Date.parse(production.readAt))+' 快照</p>';
+    const guide=b?.reason==='待料'?['supply','倉管先核對領料與補料，廠長或採購再查供應工作單。相同料號不代表這張單已安排。']:
+      b?.reason==='設備處理'?['map','通知廠長確認設備與替代產線。']:
+      b?.reworkLeft||['done','handedOff'].includes(b?.state)||o.erpStatus==='待檢驗'?['checks','現場核對送檢批次，品管確認檢驗或複驗。']:
+      o.erpStatus==='待出貨'?['shipping','業務核對出貨安排。']:null;
+    if(guide){
+      const note=document.createElement('p');note.textContent=guide[1];detail.append(note);
+      if(available.includes(guide[0])){
+        const go=document.createElement('button');go.textContent='查看'+titles[guide[0]]+'看板';
+        go.onclick=()=>{detail.close();switchTo(guide[0],true);};detail.append(go);
+      }
+    }
+    detail.querySelector('button').onclick=()=>detail.close();
+    detail.showModal();
+  }
+  detail.onclose=()=>{detail.replaceChildren();catchUp();};
+  function drawOverview(){
+    setTheme();
+    $('gate').hidden=true;ov.hidden=false;
+    const d=production,orders=d.orders.filter(o=>!o.shared);
+    const ready=orders.filter(o=>d.trend&&!o.review&&!o.dailyReview&&Number.isSafeInteger(o.today?.quantity)&&o.today.quantity>=0&&Number.isSafeInteger(o.today.target)&&o.today.target>0);
+    const sum=k=>ready.length?ready.reduce((n,o)=>n+o.today[k],0):null;
+    const plan=sum('target'),actual=sum('quantity');
+    const overdue=o=>o.due&&o.due.slice(0,10)<d.day;
+    const parts=o=>o.batches.length||o.otherBatches?.length?[...o.batches,...(o.otherBatches||[])]:[null];
+    const rows=orders.flatMap(o=>parts(o).map(b=>{
+      const [rank,status,tone]=stateOf(o,b);
+      return {o,b,rank,status,tone,n:b?b.quantity:o.quantity,p:b?b.planned:o.planned};
+    })).sort((a,b)=>a.rank-b.rank||Number(!!overdue(b.o))-Number(!!overdue(a.o))||(a.o.due||'9999').localeCompare(b.o.due||'9999'));
+    const undated=d.orders.filter(o=>!o.due).length;
+    const late=d.orders.filter(overdue).sort((a,b)=>a.due.localeCompare(b.due)),unknown=orders.flatMap(o=>o.batches).filter(b=>!titles[b.line]).length;
+    const card=(i,name,value,desc,filter,tone)=>`<button class="ov-kpi ${tone}" data-focus="${filter}" aria-pressed="${focus===filter}"><span>${icon(i)}${name}</span><strong>${value}</strong><small>${desc}</small>${spark(d,i)}</button>`;
+    const tag=v=>`<span class="ov-tag ${v.tone}">${esc(v.status)}</span>`;
+    const lines=['line1','line2','line3'].map((line,i)=>{
+      const list=rows.filter(v=>v.b?.line===line&&v.o.batches.includes(v.b)),v=list[0];
+      const start=`<a class="ov-line" href="${urlFor(screen,line)}" data-view="${line}"><b>${titles[line]} <small>↗</small></b>`;
+      if(!v)return start+'<span class="neutral">無已指定批次</span></a>';
+      const {b,o,n,p}=v;
+      return start+`<div class="ov-track"><div><b>${esc(o.number)}　${esc(o.sku||'料號待核')}</b>${tag(v)}</div>
+        ${meter(n,p)}<small>批 ${fmt(b.batch)}${b.mixedLine?' · 跨線':''}　${fmt(n)} / ${fmt(p)}　餘 ${units(Number.isFinite(n)&&p>=n?p-n:null)}　${b.crew?fmt(b.crew)+' 人':'— 人'}</small></div>
+        <div class="ov-pct">${pct(n,p)}<small>${list.length>1?'另 '+(list.length-1)+' 批':'批次累計'}</small></div></a>`;
+    }).join('');
+    const visible=focus==='plan'?ready.map(o=>({o,n:o.today.quantity,p:o.today.target,tone:'blue',status:'今日實報'})):
+      focus==='late'?late.map(o=>({o,n:o.quantity,p:o.planned,status:o.shared?'關聯原單':o.erpStatus,tone:'red'})):
+      rows.filter(v=>focus==='all'||v.rank<=4);
+    currentRows=visible;
+    const size=innerWidth<760?5:innerHeight>=920?5:4;
+    pages=Math.max(1,Math.ceil(visible.length/size));page%=pages;
+    const table=visible.slice(page*size,page*size+size).map((v,index)=>{
+      const {b,o,n,p}=v;
+      return `<div class="ov-row"><button class="ov-order" data-batch="${page*size+index}">${esc(o.number||'單號待核')}<small>${esc(o.sku||'料號待核')}</small></button>
+      <span>${b?titles[b.line]||'未指定':'—'}${b?' · '+fmt(b.batch):''}<small>${b?.crew?fmt(b.crew)+' 人　':''}${b?.startedAt?clock.format(b.startedAt).slice(0,5)+' 開始':b?.mixedLine?'曾跨線':''}</small></span>
+      <span>${fmt(n)} / ${fmt(p)}<small>${focus==='plan'?'今日計畫':b?'本批累計':'全單累計'}${b?.estimatePct!=null?' · 估 '+fmt(b.estimatePct)+'%':''}</small></span>
+      <span class="ov-bar">${meter(n,p)}<b>${pct(n,p)}</b></span>
+      <span>${tag(v)}</span><span>${hm(b?.activeMs)}<small>暫停 ${hm(b?.pausedMs)}</small></span>
+      <span class="${overdue(o)?'red':b?.gapMs>0?'orange':''}">${esc(o.due?.slice(5,10)||'—')}<small>${b?.scheduledEnd?gapText(b):overdue(o)?'交期已過':'訂單交期'}</small></span></div>`;
+    }).join('');
+    const flagged=new Set(rows.filter(v=>v.rank<=4).map(v=>v.o)).size;
+    const html=`<div class="ov-top"><h2>生產總覽</h2><span>${esc(d.day)}　未結工單 · ${fmt(orders.length)} 張${d.trend?.missing?'　目標待核 '+fmt(d.trend.missing)+' 張':''}</span>
+      <button data-act="refresh">↻ 更新</button><button data-act="theme">${light?'深色':'淺色'}</button></div>
+      <div class="ov-kpis">${card(0,'今日計畫產量',fmt(plan),ready.length+' 張 · 件','plan','blue')}
+      ${card(1,'今日實際完成',fmt(actual),'同範圍 · 件','plan','green')}
+      ${card(2,'今日生產達成率',pct(actual,plan),ready.length?'實報 ÷ 目標':'資料累積中','plan','purple')}
+      ${card(3,'逾期未結訂單',fmt(undated&&undated===d.orders.length?null:late.length),undated?'缺交期 '+fmt(undated)+' 張':'依訂單交期 · 張','late',late.length?'red':'orange')}</div>
+      <div class="ov-center"><div class="ov-box ov-trend">${makeTrend(d,plan,actual)}</div>
+      <div class="ov-box ov-lines"><div class="ov-head"><h3>${icon(5)}產線進度</h3><small>最近開工線 · 未指定 ${unknown} 批</small></div>${lines}</div></div>
+      <div class="ov-box ov-table"><div class="ov-head"><h3>工單進度</h3>
+        <button data-focus="all" aria-pressed="${focus==='all'}">全部</button><button data-focus="attention" aria-pressed="${focus==='attention'}">需關注 ${flagged}</button>
+        <span>${({all:'',attention:'',late:'逾期',plan:'今日計畫'})[focus]} ${page+1} / ${pages}</span>
+        <button data-act="prev" aria-label="上一頁">‹</button><button data-act="pause">${autopage?'暫停翻頁':'自動翻頁'}</button><button data-act="next" aria-label="下一頁">›</button></div>
+        <div class="ov-row ov-label"><span>工單 / 料號</span><span>產線 · 批次</span><span>實報 / ${focus==='plan'?'今日目標':'需求'}</span><span>件數進度</span><span>狀態</span><span>有效工時</span><span>交期 / 落差</span></div>
+        ${table||'<div class="ov-empty">此範圍沒有工單</div>'}</div>`;
+    if(rendered!==html||!ov.childElementCount){
+      const old=ov.contains(document.activeElement)?document.activeElement:null;
+      const index=old?[...ov.querySelectorAll('button,a')].indexOf(old):-1;
+      ov.innerHTML=html;rendered=html;
+      if(index>=0)ov.querySelectorAll('button,a')[index]?.focus({preventScroll:true});
+    }
+  }
+  ov.onclick=e=>{
+    const btn=e.target.closest('button');
+    if(!btn)return jump(e);
+    const {act,range:r,focus:f}=btn.dataset;
+    if(btn.dataset.batch!=null)return showBatch(Number(btn.dataset.batch));
+    if(act==='refresh')return refresh();
+    if(act==='theme'){light=!light;store(themeKey,light?'light':'dark');}
+    if(r)range=r;
+    if(f){focus=focus===f?'all':f;page=0;}
+    if(act==='pause')autopage=!autopage;
+    if(act==='prev'||act==='next')page=(page+(act==='next'?1:-1)+pages)%pages;
+    dwell=0;draw();
+  };
   function draw(){
     if(locked)return;
     main.hidden=true;
-    for(const id of ['office','general','plant'])$(id).hidden=true;
+    for(const id of ['overview','office','general','plant'])$(id).hidden=true;
     displayAlert();
     if(breaking){$('gate').hidden=true;return;}
     if(mode==='general'&&(production||officeData)){$('gate').hidden=true;general();return;}
@@ -542,6 +735,7 @@
       $('retry').hidden=busy;return;
     }
     if(officeMode())return drawOffice();
+    if(mode==='overview')return drawOverview();
     if(mode==='map')return drawPlant();
     const {orders,day}=snapshot;
     const batches=orders.flatMap(o=>o.batches.map(b=>({...b,sku:o.sku||'',number:o.number,due:o.due})));
@@ -574,11 +768,12 @@
   }
   function blocked(message){
     locked=true;production=officeData=snapshot=null;breaking=null;incidents=[];
+    currentRows=[];rendered='';if(detail.open)detail.close();detail.replaceChildren();setTheme();
     if(options.open)options.close();
     if(planner.open)planner.close();
     $('resumeDaily').hidden=true;
     main.hidden=true;
-    for(const id of ['office','general','plant','flag','interrupt','notice','memo']){$(id).hidden=true;$(id).replaceChildren();}
+    for(const id of ['overview','office','general','plant','flag','interrupt','notice','memo']){$(id).hidden=true;$(id).replaceChildren();}
     for(const id of ['metrics','lines','rows','scope','caption','sync','playback'])$(id).replaceChildren();
     $('gate').hidden=false;$('gate').querySelector('h1').textContent=message;
     $('gate').querySelector('p').textContent='請登入有此看板權限的 ERP 角色。';
@@ -592,10 +787,12 @@
     const issue=missing.length||partial();
     const suspended=!!missing.length;
     if(issue&&breaking){breaking=null;draw();}
+    if(issue&&detail.open)detail.close();
     if(issue)$('flag').hidden=true;
     $('notice').hidden=!issue||(!production&&!officeData&&busy);
     $('notice').textContent=missing.length?missing.map(k=>k==='live'?'生產':'辦公室').join('、')+'連線或更新異常，暫停切換。畫面若有資料為上次快照。':'部分資料待更新，暫停異常插播。';
     $('connection').textContent=issue?(partial()&&!missing.length?'部分資料待更新':'資料待更新'):'已連線';
+    document.body.classList.toggle('delayed',!!issue);
     $('connection').className=issue?'warn':'good';
     $('sync').textContent=needed().map(k=>{
       const src=k==='live'?production:officeData;
@@ -616,12 +813,14 @@
   async function load(type){
     const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),18000);
     try{
-      const res=await fetch('https://green-wave-c22f.vic-e93.workers.dev/api/workstation/'+type,{
+      const overviewRequested=type==='live'&&scope().includes('overview');
+      const res=await fetch('https://green-wave-c22f.vic-e93.workers.dev/api/workstation/'+type+(overviewRequested?'?overview=1':''),{
         cache:'no-store',headers:{Authorization:'Bearer '+token,'X-ERP-Role':role},signal:abort.signal});
       if(res.status===401||res.status===403)return blocked(res.status===401?'登入已失效':'無法查看此看板');
       if(!res.ok)throw Error();
       const d=await res.json();
-      if(!valid(type,d))throw Error();
+      if(!valid(type,d)||overviewRequested&&
+        (Math.abs(Date.now()-Date.parse(d.readAt))>65000||!Array.isArray(d.trend?.days)||!Array.isArray(d.trend?.hours)))throw Error();
       if(locked)return;
       if(type==='live')production=d;else officeData=d;
       sources[type]={last:Date.now()};
@@ -639,7 +838,7 @@
     const [t,r]=session();
     if(t!==token||r!==role){blocked('登入已變更');location.reload();return;}
     catchUp();evaluateAlerts();draw();update();
-    if(needed().some(k=>!batch.includes(k)))refresh();
+    if(needed().some(k=>!batch.includes(k))||scope().includes('overview')&&production&&!production.trend&&!sources.live.error)refresh();
   }
   $('retry').onclick=refresh;
   window.addEventListener('storage',e=>{

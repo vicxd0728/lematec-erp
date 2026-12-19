@@ -8014,7 +8014,7 @@ function stationLoginRequest(){
   if(tasks)params.set('view','tasks');
   const valid=station==='mes'?{order:uuid,view:/^(overview|plan|tasks|actual)$/}:
     station==='manager'?{case:/^[a-zA-Z0-9:_-]{1,128}$/,assign:uuid}:
-    {view:/^(general|map|all|line[123]|shipping|supply|checks|office)$/,screen:/^[1-8]$/,rotate:/^1$/};
+    {view:/^(general|overview|map|all|line[123]|shipping|supply|checks|office)$/,screen:/^[1-8]$/,rotate:/^1$/};
   for(const [k,re] of Object.entries(valid))if(q.has(k)&&re.test(q.get(k)))params.set(k,q.get(k));
   return {roles,target:'/'+station+'/'+(params.size?'?'+params:'')};
 }
@@ -10531,8 +10531,9 @@ function renderOpsBoard(){
   const boardState=!complete?'部分資料待確認':totalAction===0?'運作穩定':totalAction<=20?'需留意':'需優先處理';
   return `<div class="ops-board">
     <div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:0 0 12px" data-live-board>
-      <a class="btn btn-blue" style="min-height:46px;display:inline-flex;align-items:center;gap:9px" href="https://live.lematec-erp.pages.dev/live/" target="_blank" rel="noopener">開啟智慧看板 V.5 ↗</a>
+      <a class="btn btn-blue" style="min-height:46px;display:inline-flex;align-items:center;gap:9px" href="https://live.lematec-erp.pages.dev/live/" target="_blank" rel="noopener">開啟智慧看板 V.6 ↗</a>
       ${ROLE==='qc'?'':`
+      <a class="btn btn-ghost" style="min-height:46px;display:inline-flex;align-items:center" href="https://live.lematec-erp.pages.dev/live/?screen=6&amp;view=overview" target="_blank" rel="noopener">生產總覽 ↗</a>
       <a class="btn btn-ghost" style="min-height:46px;display:inline-flex;align-items:center" href="https://live.lematec-erp.pages.dev/live/?view=all" target="_blank" rel="noopener">全廠生產 ↗</a>
       <a class="btn btn-ghost" style="min-height:46px;display:inline-flex;align-items:center" href="https://live.lematec-erp.pages.dev/live/?view=map" target="_blank" rel="noopener">工廠即時地圖 ↗</a>
       <a class="btn btn-ghost" style="min-height:46px;display:inline-flex;align-items:center" href="https://live.lematec-erp.pages.dev/live/?view=line1" target="_blank" rel="noopener">產線一 ↗</a>
