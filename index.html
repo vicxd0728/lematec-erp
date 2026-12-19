@@ -2242,7 +2242,8 @@ html[data-theme="warm"] #themePanel{
   <h1>製造管理系統</h1>
   <div class="card">
     <div class="field"><label>Notion Integration Token</label>
-      <div class="token-wrap"><input class="inp" type="text" id="tokenInput" placeholder="ntn_xxxxxxxxxxxxxxxx" autocomplete="off" spellcheck="false"><button class="show-btn" onclick="document.getElementById('tokenInput').value=''">清除</button></div>
+      <div class="token-wrap"><input class="inp" type="password" id="tokenInput" placeholder="ntn_xxxxxxxxxxxxxxxx" autocomplete="off" spellcheck="false" autocapitalize="none" aria-label="Notion Integration Token"><button class="show-btn" onclick="useSavedLogin(false);document.getElementById('tokenInput').focus()">清除</button></div>
+      <div class="hint" id="rememberHint">登入成功後這台裝置會記住金鑰。共用裝置使用完請登出。</div>
       <div class="hint">前往 <a href="https://notion.so/profile/integrations" target="_blank">notion.so/profile/integrations</a> 取得</div>
     </div>
     <div class="field"><label>角色</label>
@@ -8023,8 +8024,31 @@ else if(managerTaskLoginRequested()){
   const role=new URLSearchParams(location.search).get('department');
   suggestLoginRole(MANAGER_TASK_ROLES.includes(role)?role:'warehouse');
 }
+function useSavedLogin(saved){
+  const input=document.getElementById('tokenInput');
+  input.value='';
+  input.dataset.saved=saved?'1':'';
+  input.placeholder=saved?'已記住金鑰，無須再輸入':'ntn_xxxxxxxxxxxxxxxx';
+  document.getElementById('rememberHint').textContent=saved?
+    '使用此瀏覽器已保存的 ERP 金鑰。更換時可直接貼上新金鑰。':
+    '登入成功後這台裝置會記住金鑰。共用裝置使用完請登出。';
+}
+function savedLogin(){
+  try{return [localStorage.getItem('lt'),localStorage.getItem('lr')];}
+  catch{showLoginErr('無法讀取登入資料。請允許儲存網站資料後重新開啟。');return [];}
+}
+function canResumeLive(station,t,r){
+  return t&&station?.target.startsWith('/live/')&&station.roles.includes(r)&&
+    new URLSearchParams(location.search).get('reauth')!=='1';
+}
+function suggestStationRole(station,taskEntry,managerEntry,r){
+  const roles=station?.roles||(taskEntry?MANAGER_TASK_ROLES:managerEntry?['manager','vic']:['vic','manager','production','purchase','warehouse']);
+  if(station&&!managerEntry&&!taskEntry)suggestLoginRole('production');
+  if(roles.includes(r))suggestLoginRole(r);
+}
 async function login(){
-  const t=document.getElementById('tokenInput').value.trim().replace(/\s+/g,'');
+  const input=document.getElementById('tokenInput');
+  const t=input.value.trim().replace(/\s+/g,'')||(input.dataset.saved==='1'?savedLogin()[0]:'');
   const r=document.getElementById('roleSelect').value;
   document.getElementById('loginAlert').classList.remove('show');
   if(!t){showLoginErr('請填入 Token');return;}
@@ -8053,7 +8077,15 @@ async function login(){
     const data=await notionAPI('GET',`databases/${DB.materials}`);
     if(data.id||data.object==='database'){
       syncPendingAdminRolePin();
-      localStorage.setItem('lt',t);localStorage.setItem('lr',r);
+      try{
+        if(localStorage.getItem('lr')!==r)localStorage.removeItem('lr');
+        localStorage.setItem('lt',t);localStorage.setItem('lr',r);
+        if(localStorage.getItem('lt')!==t||localStorage.getItem('lr')!==r)throw Error();
+      }catch{
+        TOKEN='';ROLE='';btn.disabled=false;btn.textContent='⚡ 進入系統';
+        showLoginErr('無法儲存此裝置的登入資料。請允許儲存網站資料或清出空間，再登入一次。');return;
+      }
+      useSavedLogin(true);
       if(target){location.replace(target);return;}
       startApp();
     }else if(data.status===401||data.code==='unauthorized'){showLoginErr('Token 無效 (401)');}
@@ -8062,7 +8094,7 @@ async function login(){
   btn.disabled=false;btn.textContent='⚡ 進入系統';
 }
 function showLoginErr(msg){const el=document.getElementById('loginAlert');el.innerHTML=msg;el.className='alert alert-err show';}
-async function logout(){await finalizeLoginActivity();stopAutoSync();resetRoleSessionRefreshState();if(_onlineTimer){clearInterval(_onlineTimer);_onlineTimer=null;}stopLiveClock();localStorage.removeItem('lt');localStorage.removeItem('lr');localStorage.removeItem('ldn');sessionStorage.removeItem('lm_online_session');clearAdminRolePinSessions();TOKEN='';ROLE='';_loginLogPageId='';_loginLogSession='';_loginStartedAt=0;_loginVisibleMs=0;_loginTimeTick=0;_loginWasVisible=false;document.getElementById('loginScreen').style.display='flex';document.getElementById('app').style.display='none';}
+async function logout(){await finalizeLoginActivity();stopAutoSync();resetRoleSessionRefreshState();if(_onlineTimer){clearInterval(_onlineTimer);_onlineTimer=null;}stopLiveClock();localStorage.removeItem('lt');localStorage.removeItem('lr');localStorage.removeItem('ldn');sessionStorage.removeItem('lm_online_session');clearAdminRolePinSessions();useSavedLogin(false);TOKEN='';ROLE='';_loginLogPageId='';_loginLogSession='';_loginStartedAt=0;_loginVisibleMs=0;_loginTimeTick=0;_loginWasVisible=false;document.getElementById('loginScreen').style.display='flex';document.getElementById('app').style.display='none';}
 
 // ═══════════════════════════════════════════════
 // APP START
@@ -31003,25 +31035,23 @@ async function completeShopeeOrder(orderId, orderNo, skuCode, qty){
 }
 
 window.onload=async ()=>{
-  const t=localStorage.getItem('lt');const r=localStorage.getItem('lr');
+  const [t,r]=savedLogin();
+  if(t&&!document.getElementById('tokenInput').value)useSavedLogin(true);
   const managerEntry=managerWorkstationLoginRequested(),taskEntry=!managerEntry&&managerTaskLoginRequested();
   const station=stationLoginRequest();
-  if(managerEntry||taskEntry||workstationLoginTarget()||station){
-    const input=document.getElementById('tokenInput');
-    if(t&&!input.value)input.value=t;
-    const roles=station?.roles||(taskEntry?MANAGER_TASK_ROLES:managerEntry?['manager','vic']:['vic','manager','production','purchase','warehouse']);
-    if(station&&!managerEntry&&!taskEntry)suggestLoginRole('production');
-    if(roles.includes(r))suggestLoginRole(r);
+  const resume=canResumeLive(station,t,r);
+  if(!resume&&(managerEntry||taskEntry||workstationLoginTarget()||station)){
+    suggestStationRole(station,taskEntry,managerEntry,r);
     return;
   }
   if(t&&r){
-    document.getElementById('tokenInput').value=t;
     document.getElementById('roleSelect').value=r;
     TOKEN=t;
     if(needsAdminRolePin(r)&&sessionStorage.getItem(adminRolePinSessionKey(r))!=='1'){
       await syncPermissionPinsFromNotion([r],{render:false});
     }
     if(!(await verifyAdminRolePin(r,{allowSessionReuse:true}))){TOKEN='';return;}
+    if(resume){location.replace(station.target);return;}
     ROLE=r;
     await startApp();
   }

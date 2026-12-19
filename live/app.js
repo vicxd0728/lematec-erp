@@ -6,7 +6,8 @@
   const clock=new Intl.DateTimeFormat('zh-TW',{timeZone:'Asia/Taipei',hourCycle:'h23',hour:'2-digit',minute:'2-digit',second:'2-digit'});
   const stages=['生產中','待排程','待領料','待檢驗','待出貨'];
   const sections=['orders','incoming','supply','outings','announcements'];
-  function session(){try{return [localStorage.getItem('lt')||'',localStorage.getItem('lr')||''];}catch{return ['',''];}}
+  let storageBlocked=false;
+  function session(){try{return [localStorage.getItem('lt')||'',localStorage.getItem('lr')||''];}catch{storageBlocked=true;return ['',''];}}
   const [token,role]=session();
   const floor=['vic','manager','purchase','warehouse','production','sales','viewer','ai'].includes(role);
   const desk=['vic','manager','purchase','warehouse','sales','viewer','qc'].includes(role);
@@ -812,7 +813,16 @@
     for(const id of ['overview','office','general','plant','flag','interrupt','notice','memo']){$(id).hidden=true;$(id).replaceChildren();}
     for(const id of ['metrics','lines','rows','scope','caption','sync','playback'])$(id).replaceChildren();
     $('gate').hidden=false;$('gate').querySelector('h1').textContent=message;
-    $('gate').querySelector('p').textContent='請登入有此看板權限的 ERP 角色。';
+    const resume=new URLSearchParams({station:'live'});
+    if(Object.hasOwn(titles,direct))resume.set('view',direct);
+    if(query.has('screen'))resume.set('screen',screen);
+    if(query.get('rotate')==='1')resume.set('rotate','1');
+    // Do not bounce a rejected credential straight back into the same failed request.
+    if(token&&role)resume.set('reauth','1');
+    $('login').href='/?'+resume;
+    $('gate').querySelector('p').textContent=storageBlocked?'瀏覽器無法讀取登入資料。請允許儲存網站資料，再重新開啟看板。':
+      !token?'請在這台裝置登入 ERP 一次。下次用相同瀏覽器開啟會自動連線。':
+      message==='登入已失效'?'請更新 ERP 金鑰後重新登入。':'請選用有此看板權限的 ERP 角色。';
     $('login').hidden=false;$('retry').hidden=true;$('connection').textContent='尚未連線';
     for(const id of ['pin','rotate','priority','settings','daily'])$(id).disabled=true;
   }

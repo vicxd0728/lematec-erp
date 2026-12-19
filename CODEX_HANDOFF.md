@@ -1,5 +1,9 @@
 # LEMATEC ERP Codex Handoff
 
+## LIVE 登入記憶（本機候選，尚未部署）
+
+沿用原 ERP 瀏覽器登入資料。LIVE 直接入口及獨立安裝入口都只傳合法的看板參數，外層不保存金鑰。已記住的金鑰不回填輸入欄。權限拒絕或登入失效時，重新登入頁禁止自動跳回。主動登出仍清除登入資料，管理角色保留密碼檢查。測試 tests/live_saved_login.cjs 以獨立 Chrome 測試設定檔及合成金鑰驗收關閉重開、原頁返回及登出。
+
 ## LIVE V.6 主題同步修正（本機候選）
 
 基準 7e0878b 已上線，Worker #412、Pages #585。後續樣式修正尚未部署。11 種模式共用工具列及深淺色設定。沿用每台瀏覽器、角色與螢幕的 overviewTheme 儲存鍵，沒有偏好時採深色。保留原有時段、輪播、權限及資料來源。以 tests/live_browser.cjs 與 tests/live_overview_browser.cjs 驗收。

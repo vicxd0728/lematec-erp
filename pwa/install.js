@@ -24,6 +24,7 @@
       const url=new URL(a.href);
       if(url.origin!==erp)return;
       if(['login','mes-login','sign-in-link','floor-login-link'].includes(a.id)){
+        if(key==='live'&&url.pathname==='/'&&url.searchParams.get('station')==='live')return;
         if(key!=='workstation'){
           const login=new URL('/',erp);
           login.searchParams.set('station',key);
