@@ -493,13 +493,49 @@ html[data-hud]{
 .ws-stopped-report input{min-height:50px;font-size:1.16rem}
 .ws-actions summary,.ws-statistics>summary{min-height:44px;padding-block:11px;cursor:pointer}
 .ws-statistics{margin-block:10px}
+.ws-modes{display:flex;gap:4px;border:1px solid var(--line);padding:3px;border-radius:14px}
+#erp-workstation .ws-modes button{min-width:78px;border:0;border-radius:10px;font-size:1rem;padding:6px 12px}
+#erp-workstation .ws-modes button[aria-pressed=true]{background:#006954;color:white}
+[data-hud] #erp-workstation .ws-modes button[aria-pressed=true]{background:#67e7fa;color:#052136}
+.ws-live-crew{display:grid;grid-template-columns:var(--tap-size) minmax(0,1fr) var(--tap-size);align-items:center;gap:8px;max-width:740px;margin:0 0 12px;text-align:center}
+#erp-workstation .ws-actions .ws-live-crew button{min-height:var(--tap-size)!important;touch-action:manipulation;padding:0;font-size:2rem;border-radius:16px}
+.ws-live-crew strong{display:block;font-size:2rem;line-height:1.15;font-variant-numeric:tabular-nums}
+.ws-latest,.ws-other{margin-top:8px;overflow-wrap:anywhere;min-width:0}
+.ws-latest summary,.ws-other>summary{font-weight:700;cursor:pointer;min-height:48px;padding:12px 4px}
+.ws-latest form{display:grid;max-width:100%!important}
+.ws-latest :is(select,textarea,input){min-width:0;width:100%}
+.ws-latest details:last-child summary{color:#ae301c}
+[data-hud] .ws-latest details:last-child summary{color:#ffab96}
+#erp-workstation[data-mode=simple] .ws-toolbar{display:grid;grid-template-columns:minmax(0,1fr);position:static}
+#erp-workstation[data-mode=simple] :is(.ws-queue,.ws-report-surface,.ws-extra,.ws-shortcuts,.ws-quick-stop:not([data-editing]) .ws-during,.ws-batch-title p:last-child:not(:only-of-type)){display:none}
+#erp-workstation[data-mode=simple] .ws-other>summary{border-top:1px solid var(--line)}
+#erp-workstation[data-mode=normal] .ws-other>summary{display:none}
+#erp-workstation[data-mode=simple] .ws-latest>summary{font-size:1rem}
+#erp-workstation[data-mode=simple] .ws-actions .ws-live-crew button{font-weight:700}
+#erp-workstation[data-mode=simple] .ws-actions .ws-live-crew button:last-child{background:#006954;color:white;border-color:#006954}
+#erp-workstation[data-mode=simple] .ws-identity-meta>p:not(:first-child):not(.info-warn){display:none}
+#erp-workstation[data-mode=simple] .ws-set-crew:not(:has([data-editing])){display:none}
+#erp-workstation[data-mode=simple] .ws-toolbar input[type=search]{min-height:60px;font-size:1.2rem}
+#erp-workstation[data-mode=simple] .ws-row>button{min-height:64px!important;font-size:1.12rem}
+#erp-workstation[data-mode=simple] .ws-row .ws-order-id{font-size:1.25rem}
+#erp-workstation[data-mode=simple] .ws-quick-stop>button[type=submit]{background:#a93226;color:white;border-color:#8e251b}
+#erp-workstation[data-mode=simple] .ws-actions form.ws-quick-stop{grid-template-columns:minmax(0,1fr)}
+#erp-workstation[data-mode=simple] .ws-batch-head .ws-clock{display:grid;grid-template-columns:1fr}
+#erp-workstation[data-mode=simple] .ws-clock>span:last-child{display:none}
+#erp-workstation[data-mode=simple] .ws-clock strong{font-size:clamp(1.9rem,7vw,2.6rem)}
+@media(max-width:700px){
+  #erp-workstation .ws-heading{gap:6px;margin-bottom:8px}
+  #erp-workstation .ws-modes{flex:1 0 100%;box-sizing:border-box}
+  #erp-workstation .ws-modes button{flex:1}
+  #erp-workstation .ws-heading h2{font-size:1.2rem}
+}
 </style>
 <script defer src="/erp-workstation-floor.js"></script>
 <script defer src="/erp-instructions.js"></script>
 <script defer src="/erp-workstation.js"></script>
 </head>
 <body>
-<header><div class="header"><div class="brand"><strong>LEMATEC · 生管工作站</strong><span class="version"><span data-floor-version>V.22</span> · <span data-floor-build>ERP V.LOCAL</span></span></div>
+<header><div class="header"><div class="brand"><strong>LEMATEC · 生管工作站</strong><span class="version"><span data-floor-version>V.23</span> · <span data-floor-build>ERP V.LOCAL</span></span></div>
   <div class="session"><button type="button" id="hud-mode" aria-pressed="false" title="切換戰術儀表與原版介面">科技風</button><a class="erp-home-link" href="/">返回 ERP</a><span id="floor-person" hidden></span><button id="floor-logout" type="button" hidden>登出工作站</button></div></div></header>
 <main>
   <section id="floor-signin" class="card">

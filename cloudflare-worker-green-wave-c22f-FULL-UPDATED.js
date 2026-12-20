@@ -1423,8 +1423,9 @@ async function erpWorkstation(request,env,cors,url,orderGuarded=false,reconcileO
   }
   const transfer=write&&command?.type==='handoff';
   if(transfer&&!['manager','vic'].includes(actorRole)&&(floorView||!['purchase','warehouse'].includes(actorRole)))return reply({error:'請由廠長或 Vic 確認送檢。'},403);
-  if(write&&command?.type==='void_time'&&!['vic','manager'].includes(actorRole))return reply({error:'僅限廠長或 Vic 作廢指定工時。'},403);
-  if(write&&floorView&&command?.type!=='void_time'&&!orderWork&&!staffing&&!planningCommand&&!markStarted&&!markIssued&&!transfer&&!floorActions.includes(command?.type))return reply({error:'此操作須由主管在 ERP 處理。'},403);
+  const supervisorEdit=['void_time','void_session','correct_crew'].includes(command?.type)||(floorView&&command?.type==='correct');
+  if(write&&supervisorEdit&&!['vic','manager'].includes(actorRole))return reply({error:'僅限廠長或 Vic 更正或作廢報工。'},403);
+  if(write&&floorView&&!supervisorEdit&&!orderWork&&!staffing&&!planningCommand&&!markStarted&&!markIssued&&!transfer&&!floorActions.includes(command?.type))return reply({error:'此操作須由主管在 ERP 處理。'},403);
   const lookup=instructions&&request.method==='GET'&&url.searchParams.get('feedback')==='all'?cleanText(url.searchParams.get('lookup')):'';
   let id=cleanText(write?command?.orderId:url.searchParams.get('id')).toLowerCase();
   if((summary||read||write)&&!lookup&&!workstationId.test(id))return reply({error:'缺少有效的原訂單 ID。'},400);

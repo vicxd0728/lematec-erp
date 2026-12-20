@@ -1,5 +1,13 @@
 # LEMATEC ERP Codex Handoff
 
+## 現場工作站 V.23 雙模式報工
+
+基準 3d1940e。現場與生管預設簡易版，其他角色預設正常版。切換沿用同一份表單與批次，裝置依角色記住模式。開工中加減人數使用既有 crew_change，最後一人離開確認後以 pause 暫停。每段人數乘有效時間加總為人時，已停表且人數完整才顯示本批時間加權平均人數。百分比不換算成件數。
+
+廠長和 Vic 可於最近工作紀錄更正最近已停表時段的人數或件數。void_session 由 Worker 按原批次、起始事件、預期版本及件數逐一比對，單一回執抵銷本段工時、人時、進度與件數，保留原事件和 ERP 生產狀態。跨日計算排除原報工和抵銷，不列為今天負產量。已有時段確認、品檢或特殊流程須另核。原 void_time 仍僅作廢工時與該段計時中估計，保留實報件數。未改庫存、BOM 或發料流程。
+
+合成驗收見 tests/shift_execution.cjs、tests/floor_app_browser.cjs、tests/shift_execution_browser.cjs、tests/production_lines_browser.cjs、tests/workstation_sync_browser.cjs 及 tests/mes_workspace_browser.cjs。正式站只做靜態讀回，實際發版以 Actions 和 /api/version 為準。若需回退，先回退前端，已產生新事件時須保留支援新事件投影的 Worker，避免舊版誤讀。
+
 ## LIVE 登入記憶（本機候選，尚未部署）
 
 沿用原 ERP 瀏覽器登入資料。LIVE 直接入口及獨立安裝入口都只傳合法的看板參數，外層不保存金鑰。已記住的金鑰不回填輸入欄。權限拒絕或登入失效時，重新登入頁禁止自動跳回。主動登出仍清除登入資料，管理角色保留密碼檢查。測試 tests/live_saved_login.cjs 以獨立 Chrome 測試設定檔及合成金鑰驗收關閉重開、原頁返回及登出。

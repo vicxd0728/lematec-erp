@@ -80,7 +80,8 @@ require('node:child_process').execFileSync(process.execPath,['scripts/build_floo
    };
    const title=fr.locator('.ws-order-title');
    await title.waitFor();
-   assert.equal(await fr.locator('[data-floor-version]').innerText(),'V.22');
+   assert.equal(await fr.locator('[data-floor-version]').innerText(),'V.23');
+   assert.equal(await btn('簡易版').getAttribute('aria-pressed'),'true');
    assert.ok((await title.innerText()).includes(f.source.number));
    assert.ok((await title.innerText()).includes(f.parent.sku));
    const crew=fr.getByLabel('本次工作人數',{exact:true});
@@ -90,6 +91,12 @@ require('node:child_process').execFileSync(process.execPath,['scripts/build_floo
    if([820,1180].includes(width))await p.setViewportSize({width:width===820?1180:820,height:width});
    assert.equal(await crew.inputValue(),'3');
    await tap(btn('開始生產'));await big(btn('停止計時'));
+   await big(btn('現場減少一人'));await big(btn('現場增加一人'));
+   for(const [name,n] of [['現場減少一人',2],['現場增加一人',3]]){
+     await tap(btn(name));await fr.locator('.ws-live-crew strong').filter({hasText:n+' 人'}).waitFor();
+   }
+   await tap(btn('正常版'));await fr.locator('.ws-during').waitFor();
+   await tap(btn('簡易版'));await fr.locator('.ws-during').waitFor({state:'hidden'});
    if(process.env.QA_SHOTS)await p.screenshot({path:path.join(process.env.QA_SHOTS,'running-'+width+'.png')});
    assert.equal(await fr.locator('.ws-during').evaluate(el=>el.open),false);
    await tap(btn('停止計時'));await big(btn('儲存回報'));
@@ -110,9 +117,21 @@ require('node:child_process').execFileSync(process.execPath,['scripts/build_floo
    await fr.getByText('已回報，計時已停止',{exact:true}).waitFor();
    await p.reload();await logout.waitFor();
    await fr.getByText(/本批估計 35% · 實報 7 件/).waitFor();
-   assert.deepEqual(events.map(e=>e.type),['start','end_session','report']);
+   assert.deepEqual(events.map(e=>e.type),['start','crew_change','crew_change','end_session','report']);
+   assert.deepEqual(events.slice(0,3).map(e=>e.crewSize),[3,2,3]);
+   await fr.locator('.ws-latest').getByText(/最近工作紀錄.*7 件/).waitFor();
    assert.equal(events[0].crewSize,3);
    assert.ok(events.every(e=>e.orderId===f.source.id));
+   await tap(fr.getByRole('button',{name:/^(返回清單|全部清單)$/}));await btn('最近工作紀錄 · '+f.source.number+' · '+f.parent.sku).waitFor();
+   await fr.locator('.ws-row button').first().click();
+   await crew.fill('1');await tap(btn('開始生產'));
+   p.once('dialog',d=>d.accept());
+   await tap(btn('現場減少一人'));await btn('開始生產').waitFor();
+   assert.equal(events.at(-1).type,'pause');
+   await crew.fill('2');await tap(btn('開始生產'));await big(btn('停止計時'));
+   await p.goto(app+'/workstation/');await big(btn('停止計時'));
+   assert.equal(orders.at(-1),f.source.id);
+   assert.equal(events.filter(e=>e.type==='start').length,1);
    console.log(width,'PASS 64px controls, 3 staff, start, stop, reload 7 pcs and 35%');
    await other.locator('#floor-logout').click();await login.waitFor();
    await p.reload();await login.waitFor();

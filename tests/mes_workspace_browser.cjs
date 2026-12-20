@@ -366,6 +366,7 @@ const csp=read('_headers').split('/mes/*')[1].split('Content-Security-Policy: ')
    await btn('開始生產').click();
    const stop=btn('停止計時');
    await p.getByText(/順位 1.*QA組/).first().waitFor();
+   await btn('正常版').click();
    await p.locator('.ws-during>summary').click();
    await p.locator('[data-estimate]').fill('60');
    await stop.locator('..').locator('input[type=number]').fill('7');

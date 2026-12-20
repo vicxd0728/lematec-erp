@@ -95,6 +95,7 @@ async function check(browser,width){
     assert.deepEqual(writes[0],writes[1]);
     await page.reload();await see('目前作業 · 產線一');
     await tap(page.locator('#hud-mode'));
+    await tap(button('正常版'));
     const nav=page.locator('.ws-shortcuts');
     assert.equal(await nav.isVisible(),touch);
     if(touch){

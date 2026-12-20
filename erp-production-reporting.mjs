@@ -116,7 +116,7 @@ export function captureCheckpoint({sql,command,row,events,now,role,actorId,allow
   const workNotes=[...new Set(included.map(event=>event.workNote).filter(Boolean))];
   // Include work started before this period, but never count a paused interval as production.
   const lines=new Set();
-  const voided=new Set(events.filter(e=>e.type==='void_time').map(e=>e.startId));
+  const voided=new Set(events.filter(e=>['void_time','void_session'].includes(e.type)).map(e=>e.startId));
   let session;
   for(const event of events){
     if(['start','resume'].includes(event.type))session=voided.has(event.eventId)?null:event;

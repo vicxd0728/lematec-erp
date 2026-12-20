@@ -123,6 +123,29 @@ const scenario=require('./mes_projection.cjs');
     },{id,summary});
     await verify(check.locator('[data-batch-metrics]'),'erp',/實報 27 件/);
     await check.close();
+    await btn('簡易版').click();
+    await btn('開始生產').click();
+    await btn('停止計時').click();
+    await p.locator('.ws-stopped-report input[type=number]').fill('5');
+    await btn('儲存回報').click();
+    await p.getByText(/最近工作紀錄.*5 件/).waitFor();
+    const latest=p.locator('.ws-latest');
+    for(const [title,confirm,field,amount,status] of [
+      ['更正本段人數','確認更正人數','正確人數','4','已更正人數，已重算人時'],
+      ['更正本段件數','確認更正件數','正確件數','4','已更正件數'],
+      ['整段報工作廢','確認整段作廢',null,null,'已作廢本段工時、進度及件數，保留原回執']
+    ]){
+      await latest.locator(':scope > summary').click();
+      const group=latest.locator('details').filter({hasText:title});
+      await group.locator('summary').click();
+      if(field)await group.getByLabel(field).fill(amount);
+      await group.getByLabel('原因').fill('QA-重複操作');
+      p.once('dialog',d=>d.accept());await btn(confirm).click();
+      await p.getByText(status,{exact:true}).waitFor();
+    }
+    await p.reload();await p.getByText(/最近工作紀錄.*整段已作廢/).waitFor();
+    assert.equal(await btn('簡易版').getAttribute('aria-pressed'),'true');
+    assert.equal((await f.call('/api/workstation/order-summary?id='+id,'manager')).total.quantity,27);
     console.log(width,id,'all views',clock,'100% / 27 pcs');
     await btn('開始生產').click();
     await btn('停止計時').click();

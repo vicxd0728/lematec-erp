@@ -108,6 +108,7 @@ fs.mkdirSync(process.env.QA_SHOTS,{recursive:true});
  const selectedQueue=page=>page.locator('[data-queue][aria-pressed=true]').getAttribute('data-queue');
  assert.equal(await selectedQueue(erp),'production');
  assert.equal(await selectedQueue(p),'production');
+ await p.getByRole('button',{name:'正常版',exact:true}).click();
  for(const key of ['production','today','issue','arrange','all','production']){
    for(const page of [erp,p])await page.locator('[data-queue="'+key+'"]').click();
    assert.deepEqual(await ids(erp),await ids(p),key);
@@ -220,6 +221,7 @@ fs.mkdirSync(process.env.QA_SHOTS,{recursive:true});
  await button('儲存回報').click();
  await button('開始生產').waitFor();
  await readERP('ERP after 40',40);
+ await p.bringToFront();
  await button('開始生產').click();await button('停止計時').waitFor();
  await stop(60);await readERP('ERP after 100',100);await snap('complete');
  await tally.getByText('累計完成 100／100 件').waitFor();

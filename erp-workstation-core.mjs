@@ -20,7 +20,7 @@ const transitions = {
   unassigned: {dispatch:'ready'},
   ready: {start: 'running'},
   running: {void_time:'paused',estimate:'running',pause: 'paused', crew_change:'running', report: 'running', finish: 'done',timeout:'review',end_session:'paused',correct:'running',short_close:'shortClosed',rework_open:'running',rework_done:'running'},
-  paused: {void_time:'paused',estimate:'paused',resume: 'running',report:'paused',finish:'done',correct:'paused',short_close:'shortClosed',rework_open:'paused'},
+  paused: {void_session:'paused',correct_crew:'paused',void_time:'paused',estimate:'paused',resume: 'running',report:'paused',finish:'done',correct:'paused',short_close:'shortClosed',rework_open:'paused'},
   done: {},
   review: {confirm_timeout:'paused'},
   shortClosed: {reopen:'paused'},
@@ -33,7 +33,14 @@ function nextStatus(job,status,type,completed=false) {
   return completed&&['end_session','confirm_timeout'].includes(type)?'done':options[type];
 }
 
-function project(events,job,voided=new Set(events.filter(e=>e.type==='void_time').map(e=>e.startId))) {
+const timeVoids=events=>new Set(events.filter(e=>['void_time','void_session'].includes(e.type)).map(e=>e.startId));
+// Keep original events for audit. Remove both sides of a reversal from dated output.
+function reversedEvents(events){
+  return new Set(events.filter(e=>e.type==='void_session').flatMap(e=>[e.eventId,...e.reversedIds]));
+}
+function project(events,job,voided=timeVoids(events)) {
+  const removed=reversedEvents(events);
+  const correctedCrew=new Map(events.filter(e=>e.type==='correct_crew').map(e=>[e.crewEventId,e.correctedCrew]));
   let excludedMs=0,excluded=false,estimatePct=null;
   let status = job.source ? 'unassigned' : 'ready';
   let quantity = job.openingQuantity??0, runningSince = null;
@@ -58,7 +65,7 @@ function project(events,job,voided=new Set(events.filter(e=>e.type==='void_time'
     const sessionEnd=['end_session','confirm_timeout'].includes(event.type);
     const stopVoid=event.type==='void_time'&&status==='running';
     if(event.type==='start'||event.type==='resume')excluded=voided.has(event.eventId);
-    if((!excluded||status==='paused')&&event.estimatePct!==undefined)estimatePct=event.estimatePct;
+    if(!removed.has(event.eventId)&&(!excluded||status==='paused')&&event.estimatePct!==undefined)estimatePct=event.estimatePct;
     const next = nextStatus(job,status,event.type,sessionEnd&&quantity+event.quantityDelta===job.quantity&&!rework);
     if (!next || event.workUnitId !== job.workUnitId || event.from !== status || event.to !== next ||
         !Number.isFinite(time) || !Number.isFinite(received) || time < previousTime) invalidTimeline = true;
@@ -116,12 +123,12 @@ function project(events,job,voided=new Set(events.filter(e=>e.type==='void_time'
       openSegment = {kind:'work',time,event};
       runningSince = time;
       crewFrom=time;
-      crewSize=validCrew(event.crewSize)?event.crewSize:null;
+      crewSize=correctedCrew.get(event.eventId)??(validCrew(event.crewSize)?event.crewSize:null);
       if(!excluded)lastCrewSize=crewSize;
     } else if(event.type==='crew_change') {
       closeCrew(time);
       crewFrom=time;
-      crewSize=event.crewSize;
+      crewSize=correctedCrew.get(event.eventId)??event.crewSize;
       if(!excluded)lastCrewSize=crewSize;
     } else if (event.type === 'pause') {
       openSegment = {kind:'pause',time,event,reason:event.pauseReason??null,note:event.pauseNote??''};
@@ -211,7 +218,12 @@ export function openLedger(events, append, job) {
     const pauseReason = command.pauseReason ?? null;
     const pauseNote = typeof command.pauseNote === 'string' ? command.pauseNote.trim() : '';
     const workNote=typeof command.workNote==='string'?command.workNote.trim():'';
-    const voiding=type==='void_time',pct=command.estimatePct;
+    const whole=type==='void_session',fixCrew=type==='correct_crew';
+    const voiding=type==='void_time'||whole,pct=command.estimatePct;
+    if(fixCrew){
+      if(!['manager','vic'].includes(actorRole)||actorAccess)reject(403,'請由廠長或 Vic 更正人數。');
+      if(!reason||reason.length>160||!validCrew(command.correctedCrew)||inputDelta!==0)reject(400,'請填正確人數和更正原因。');
+    }
     if(voiding&&(!['manager','vic'].includes(actorRole)||actorAccess))reject(403,'僅限廠長或 Vic 作廢指定工時。');
     if(voiding&&(!reason||reason.length>160||inputDelta!==0||typeof command.startId!=='string'))reject(400,'請指定開工紀錄並填 160 字以內的作廢原因。');
     if((pct!==undefined&&(!['report','end_session','confirm_timeout','estimate'].includes(type)||
@@ -248,7 +260,8 @@ export function openLedger(events, append, job) {
     }
     const prior = events.find(event => event.requestId === requestId);
     if (prior) {
-      const sameDetails = correction
+      const sameDetails = whole ? prior.removedQuantity===command.removedQuantity :
+        fixCrew ? prior.crewEventId===command.crewEventId&&prior.correctedCrew===command.correctedCrew&&prior.reason===reason : correction
         ? inputDelta === 0 && prior.correctsEventId === correctsEventId &&
           prior.correctedQuantity === correctedQuantity && prior.reason === reason
         : prior.quantityDelta === inputDelta && (type!=='confirm_timeout'||prior.actualEndAt===actualEndAt) && (!(partialClose||reopen)||prior.reason===reason) &&
@@ -280,6 +293,28 @@ export function openLedger(events, append, job) {
       reject(400, '裝置時間早於前一筆操作或明顯超前。請核對裝置時間。');
     }
     let details = {};
+    if(fixCrew||whole){
+      const start=events.findLastIndex(e=>['start','resume'].includes(e.type));
+      const run=events.slice(start);
+      const ids=new Set(run.map(e=>e.eventId));
+      if(start<0||state.rework||state.reworkReport.registered||
+        run.some(e=>!['start','resume','crew_change','pause','end_session','estimate','report','correct','correct_crew'].includes(e.type)||
+          (e.type==='correct'&&!ids.has(e.correctsEventId)))){
+        reject(409,'限最近一次已停表且未作廢、無返工或跨段更正的報工。請核對原回執。');
+      }
+      if(fixCrew){
+        const target=run.find(e=>e.eventId===command.crewEventId&&['start','resume','crew_change'].includes(e.type));
+        if(!target)reject(409,'請選擇本次作業的人數紀錄。');
+        const oldCrew=run.findLast(e=>e.crewEventId===target.eventId)?.correctedCrew??target.crewSize;
+        if(oldCrew===command.correctedCrew)reject(400,'人數未變更。');
+        details={crewEventId:target.eventId,oldCrew,correctedCrew:command.correctedCrew,reason};
+      }else{
+        const removedQuantity=run.reduce((n,e)=>n+e.quantityDelta,0);
+        if(command.startId!==run[0].eventId||command.removedQuantity!==removedQuantity||removedQuantity<0||removedQuantity>state.quantity)
+          reject(409,'報工時段或件數已變動，請重新核對。');
+        details={reversedIds:[...ids],removedQuantity};
+      }
+    }
     if(voiding){
       const start=events.find(e=>e.eventId===command.startId&&['start','resume'].includes(e.type));
       const segment=state.timing.segments.find(seg=>seg.kind==='work'&&seg.startEventId===command.startId);
@@ -288,7 +323,7 @@ export function openLedger(events, append, job) {
          (current&&now-state.runningSince>=sessionLimitMs)){
         reject(409,'時段已異動、作廢或待核對，請先確認本批狀態。');
       }
-      details={startId:start.eventId,voidFrom:start.occurredAt,voidTo:segment?.endAt||occurredAt,reason};
+      details={...details,startId:start.eventId,voidFrom:start.occurredAt,voidTo:segment?.endAt||occurredAt,reason};
     }
     if(type==='timeout'){
       if(actorRole!=='workstation-clock')reject(403,'超時停表由伺服器處理。');
@@ -314,7 +349,9 @@ export function openLedger(events, append, job) {
       details = {pauseReason,pauseNote};
     }
     if (correction) {
-      const target = events.find(event => event.eventId === correctsEventId && event.type === 'report');
+      const target = events.find(event => event.eventId === correctsEventId &&
+        (event.type==='report'||(event.type==='end_session'&&event.quantityDelta>0&&['manager','vic'].includes(actorRole))));
+      if(reversedEvents(events).has(correctsEventId))reject(409,'此報工已整段作廢，不能再次更正。');
       if (!target || inputDelta !== 0 || !Number.isSafeInteger(correctedQuantity) ||
           correctedQuantity < 0 || !reason || reason.length > 200) {
         reject(400, '請選原回報、填入非負整數及更正原因（最多 200 字）。');
@@ -384,6 +421,7 @@ export function openLedger(events, append, job) {
       details={reason,reopensEventId};
     }
 
+    if(whole)quantityDelta=-details.removedQuantity;
     const recordedLine=opening?line:state.productionLine;
     const event = {
       ...(recordedLine?{productionLine:recordedLine}:{}),
@@ -472,8 +510,10 @@ function activityAt(events,job,cutoff){
     return Date.parse(event.occurredAt)<=cutoff;
   });
   // Exclude the same interval on both sides of a day or shift boundary.
-  const voided=new Set(events.filter(e=>e.type==='void_time').map(e=>e.startId));
+  const voided=timeVoids(events);
   const view=project(included,job,voided);
+  const reversed=reversedEvents(events);
+  for(const e of included)if(reversed.has(e.eventId))view.quantity-=e.quantityDelta;
   const excluded=voided.has(included.findLast(e=>['start','resume'].includes(e.type))?.eventId);
   const {activeMs,pausedMs}=view.timing;
   return {status:view.status,quantity:view.quantity,activeMs:activeMs===null?null:activeMs+(view.runningSince!==null&&!excluded?Math.min(sessionLimitMs,cutoff-view.runningSince):0),
@@ -967,13 +1007,16 @@ function liveBoard(sql,orders,now,overview=false){
       const planRows=plans.get(id)||[];
       if(reliable&&planRows.length){
         const actual=new Map(),bins=Array(24).fill(0);
-        for(const {events} of snapshots)for(const e of events){
-          if(!e.quantityDelta)continue;
-          const at=Date.parse(e.type==='confirm_timeout'?e.actualEndAt:e.occurredAt);
-          if(!Number.isFinite(at)||at>now)continue;
-          const local=new Date(at+28800000),key=local.toISOString().slice(0,10);
-          actual.set(key,(actual.get(key)||0)+e.quantityDelta);
-          if(key===day.day)bins[local.getUTCHours()]+=e.quantityDelta;
+        for(const {events} of snapshots){
+          const reversed=reversedEvents(events);
+          for(const e of events){
+            if(!e.quantityDelta||reversed.has(e.eventId))continue;
+            const at=Date.parse(e.type==='confirm_timeout'?e.actualEndAt:e.occurredAt);
+            if(!Number.isFinite(at)||at>now)continue;
+            const local=new Date(at+28800000),key=local.toISOString().slice(0,10);
+            actual.set(key,(actual.get(key)||0)+e.quantityDelta);
+            if(key===day.day)bins[local.getUTCHours()]+=e.quantityDelta;
+          }
         }
         for(const plan of planRows){
           if(!matches(plan))continue;
@@ -1325,7 +1368,7 @@ function atomicWorkstation(sql,payload,now) {
   }
   const firstStart=(floorMode||payload.erpPlanning||payload.includeOrderWork)&&command.type==='start'&&command.expectedVersion===0&&command.workUnitId===command.requestId;
   const autoCreate=firstStart&&!rows.length;
-  const supervisorTransfer=['handoff','void_time'].includes(command.type)&&['vic','manager'].includes(actorRole)&&!actorAccess;
+  const supervisorTransfer=['handoff','void_time','void_session','correct_crew','correct'].includes(command.type)&&['vic','manager'].includes(actorRole)&&!actorAccess;
   if(floorMode&&!supervisorTransfer&&!floorActions.includes(command.type))reject(403,'此角色不可操作這項生產功能。');
   if(firstStart&&!row&&!autoCreate)reject(409,'這張工單已有批次，請重新讀取後選取該批次。');
   const existingEvents=row?readEvents(sql,row.id):[];
@@ -1377,8 +1420,19 @@ function atomicWorkstation(sql,payload,now) {
       occurredAt:command.occurredAt,quantityDelta:0},now,actorRole,actorAccess,true);
   }
   const acceptedCommand=firstStart&&existingEvents[0]?.automatic?{...command,expectedVersion:1}:command;
-  if(command.type==='void_time'&&!prior){
-    const start=existingEvents.find(e=>e.eventId===command.startId);
+  const floorCorrection=floorMode&&command.type==='correct';
+  if((['void_time','void_session','correct_crew'].includes(command.type)||floorCorrection)&&!prior){
+    const start=command.type==='void_time'?existingEvents.find(e=>e.eventId===command.startId):
+      existingEvents.findLast(e=>['start','resume'].includes(e.type));
+    if(command.type!=='void_time'){
+      if(floorCorrection){
+        const run=existingEvents.slice(existingEvents.indexOf(start));
+        if(!start||ledger.state().status!=='paused'||!run.some(e=>e.eventId===command.correctsEventId)||
+           run.some(e=>['void_time','void_session','timeout','rework_open','rework_done'].includes(e.type)))
+          reject(409,'請先核對最近一次已停表的報工。');
+      }
+      if(qcTaskRows(sql,source.id).some(t=>t.batchId===row.id))reject(409,'本批已有品檢紀錄，請主管先核對原單。');
+    }
     if(start&&getBatchCheckpoints(sql,row.id).some(c=>(Number.isFinite(c.cutoff)?c.cutoff:Date.parse(c.confirmedAt))>=Date.parse(start.occurredAt))){
       reject(409,'這段工時已有時段回報，請先核對已確認的回執，原工時已保留。');
     }
