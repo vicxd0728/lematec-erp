@@ -1621,6 +1621,14 @@
     history.append(list);panel.append(history);main.append(panel);
     if(floor&&batch.events.length)recentSession(panel,batch);
   }
+  function hasConfirmedShift(batch,event){
+    return batch.checkpoints?.some(c=>
+      (Number.isFinite(c.cutoff)?c.cutoff:Date.parse(c.confirmedAt))>=Date.parse(event.occurredAt));
+  }
+  function awaitingOutput(batch){
+    return batch.status==='paused'&&!batch.rework&&batch.quantity<batch.job.quantity&&
+      batch.events.findLast(e=>!['correct_crew','correct'].includes(e.type))?.quantityDeferred===true;
+  }
   function recentSession(panel,batch){
     const events=batch.events;
     const index=events.findLastIndex(e=>['start','resume'].includes(e.type));
@@ -1634,7 +1642,7 @@
     const ids=new Set(run.map(e=>e.eventId));
     const count=run.reduce((total,e)=>total+(e.type==='correct'&&!ids.has(e.correctsEventId)?0:e.quantityDelta),0);
     rows.append(element('summary','最近工作紀錄 · '+(whole?'整段已作廢':ignored?'工時已作廢':batch.status==='running'?'計時中':batch.status==='review'?'待核對':'已停表')+
-      (whole?'':' · '+count+' 件')));
+      (whole?'':awaitingOutput(batch)&&!count?' · 待填進度或件數':' · '+count+' 件')));
     rows.append(element('p',clock(first)+' → '+(end?clock(end):batch.status==='review'?'待確認':'現在')+' · '+lineName(first.productionLine)));
     const people=run.filter(e=>['start','resume','crew_change'].includes(e.type));
     const actual=e=>run.findLast(c=>c.crewEventId===e.eventId)?.correctedCrew??e.crewSize??'未知';
@@ -1648,6 +1656,9 @@
     if(whole||!action||batch.status!=='paused'||batch.rework||batch.reworkReport?.registered)return;
     if(!['manager','vic'].includes(activeRole())){
       rows.append(element('p','需要更正或作廢時，請提供單號、批次和開始時間給廠長或 Vic。'));return;
+    }
+    if(hasConfirmedShift(batch,first)){
+      rows.append(element('p','本段已有時段回報，請核對原回執。'));return;
     }
     if(ignored||run.some(e=>!['start','resume','crew_change','pause','end_session','report','estimate','correct','correct_crew'].includes(e.type)||
       (e.type==='correct'&&!ids.has(e.correctsEventId)))){
@@ -1721,8 +1732,8 @@
     };
     let endSessionForm,peopleForm;
     if(batch.status==='ready')startForm(panel,batch);
-    const deferred=floor&&batch.status==='paused'&&!batch.rework&&batch.quantity<batch.job.quantity&&
-      batch.events.at(-1)?.quantityDeferred===true;
+    const deferred=floor&&awaitingOutput(batch);
+    const voidedRun=batch.status==='paused'&&batch.events.findLast(e=>['start','resume','void_session'].includes(e.type))?.type==='void_session';
     if(deferred)stoppedReport(panel,batch,send);
     else if(batch.status==='paused'&&(!floor||batch.rework||batch.quantity<batch.job.quantity))startForm(panel,batch,'resume');
     if(batch.status==='review'){
@@ -1802,7 +1813,7 @@
         }));
       }
     }
-    if(batch.status==='paused'&&!batch.rework&&!deferred){
+    if(batch.status==='paused'&&!batch.rework&&!deferred&&!voidedRun){
       const remaining=batch.job.quantity-batch.quantity;
       if(remaining){
         const qty=number(remaining);
@@ -1817,7 +1828,7 @@
         }else form.append(steps);
       }else panel.append(control(actions.finish,()=>{if(confirm('確認本批全數組裝完成？'))send('finish');},true));
     }
-    if(batch.status==='paused'&&!batch.rework&&!deferred&&batch.quantity<batch.job.quantity){
+    if(batch.status==='paused'&&!batch.rework&&!deferred&&!voidedRun&&batch.quantity<batch.job.quantity){
       const more=element('details'),pct=estimateInput();pct.required=true;
       more.append(element('summary','更新本批估計進度'));
       const f=formAction(more,'儲存估計進度',[],()=>send('estimate',0,{estimatePct:Number(pct.value)}));
@@ -1900,7 +1911,11 @@
       formAction(tools,actions.rework_open,[['返工件數',qty],['原因',reason]],()=>send('rework_open',0,{
         reworkQuantity:Number(qty.value),reason:reason.value,
       }));
-      const reports=batch.events.filter(event=>event.type==='report');
+      const removed=new Set(batch.events.filter(e=>e.type==='void_session').flatMap(e=>e.reversedIds));
+      const reports=batch.events.filter(event=>event.type==='report'&&!removed.has(event.eventId)&&!hasConfirmedShift(batch,event));
+      if(!reports.length&&batch.events.some(e=>e.type==='report')){
+        tools.append(element('p','原報工已確認或已作廢，請核對回執。'));
+      }
       if(reports.length){
         const target=element('select');
         for(const event of [...reports].reverse()){

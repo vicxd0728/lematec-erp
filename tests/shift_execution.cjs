@@ -3,6 +3,71 @@ const assert=require('node:assert/strict');
 const {randomUUID:id}=require('node:crypto');
 const scenario=require('./mes_projection.cjs');
 const floor='/api/workstation/events?view=floor';
+test('voided session cannot receive a late count or estimate until the batch resumes',async t=>{
+  const f=await scenario();t.after(f.close);
+  const ended=await f.call(floor,'production',f.act('end_session',3,{quantityDeferred:true}));
+  const startId=ended.batches[0].events[1].eventId;
+  await f.call(floor,'manager',f.act('void_session',4,{startId,reason:'QA',removedQuantity:20}));
+  await f.call(floor,'production',f.act('report',5,{quantityDelta:1}),409);
+  await f.call(floor,'production',f.act('estimate',5,{estimatePct:50}),409);
+  await f.call(floor,'production',f.act('resume',5,{crewSize:2,productionLine:'line2'}));
+  const saved=await f.call(floor,'production',f.act('report',6,{quantityDelta:1}));
+  assert.equal(saved.batches[0].quantity,1);
+});
+test('floor correction of yesterday’s 20 to 12 is not negative output today',async t=>{
+  const f=await scenario();t.after(f.close);
+  const day=(await f.call('/api/manager/today','manager')).day;
+  await f.call('/api/workstation/events?planning=1','manager',f.act('daily-plan',0,{target:55,day,planVersion:0}));
+  const midnight=Date.parse(day+'T00:00:00+08:00');
+  const rows=f.db.prepare('SELECT * FROM floor_events ORDER BY sequence').all();
+  for(const [index,row] of rows.entries()){
+    const e=JSON.parse(row.body);
+    e.occurredAt=e.receivedAt=new Date(midnight-(4-index)*60000).toISOString();
+    f.db.prepare('UPDATE floor_events SET body=? WHERE batch_id=? AND sequence=?').run(JSON.stringify(e),row.batch_id,row.sequence);
+  }
+  const now=midnight+900000;t.mock.method(Date,'now',()=>now);
+  const occurredAt=new Date(now).toISOString();
+  await f.call(floor,'production',f.act('end_session',3,{occurredAt,quantityDeferred:true}));
+  const correctsEventId=JSON.parse(rows[2].body).eventId;
+  const fix=f.act('correct',4,{occurredAt,correctsEventId,correctedQuantity:12,reason:'QA'});
+  await f.call(floor,'manager',fix);
+  assert.ok((await f.call(floor,'manager',fix)).duplicate);
+  const read=async()=>{
+    const s=await f.call('/api/workstation/order-summary?id='+f.source.id,'manager');
+    const live=await f.call('/api/workstation/live?overview=1','manager');
+    return {total:s.total.quantity,today:s.daily.quantity,trend:live.trend.days[0]?.quantity,hour:live.trend.hours[0]};
+  };
+  assert.deepEqual(await read(),{total:12,today:0,trend:0,hour:0});
+  await f.call(floor,'manager',f.act('correct',5,{occurredAt,correctsEventId,correctedQuantity:14,reason:'QA'}));
+  await f.call(floor,'production',f.act('report',6,{occurredAt,quantityDelta:5}));
+  assert.deepEqual(await read(),{total:19,today:5,trend:5,hour:5});
+  await f.call(floor,'manager',f.act('void_session',7,{occurredAt,startId:JSON.parse(rows[1].body).eventId,removedQuantity:19,reason:'QA'}));
+  assert.deepEqual(await read(),{total:0,today:0,trend:0,hour:0});
+});
+test('checkpoint after full reversal keeps only the replacement line, notes and report IDs',async t=>{
+  const f=await scenario();t.after(f.close);
+  const send=(type,v,fields={},role='production')=>f.call(floor,role,f.act(type,v,fields));
+  const first=(await send('end_session',3,{quantityDeferred:true})).batches[0];
+  await send('void_session',4,{startId:first.events[1].eventId,removedQuantity:20,reason:'QA'},'manager');
+  await send('resume',5,{productionLine:'line2',crewSize:2});
+  const report=await send('report',6,{quantityDelta:6,workNote:'QA-VALID'});
+  const {day,slot}=report.reportPeriod;
+  const result=await send('checkpoint',7,{day,slot,reportStatus:'working'});
+  const c=result.batches[0].checkpoints[0];
+  assert.deepEqual([c.quantity,c.productionLines,c.workNotes,c.reportIds],[6,['line2'],['QA-VALID'],[report.event.eventId]]);
+  assert.equal(result.batches[0].events[1].workNote,'PRIVATE-NOTE');
+  await f.call('/api/workstation/events?planning=1','manager',f.act('correct',7,{
+    correctsEventId:report.event.eventId,correctedQuantity:2,reason:'QA'}),409);
+  const later=c.cutoff+1000;t.mock.method(Date,'now',()=>later);
+  const occurredAt=new Date(later).toISOString();
+  const fresh=await send('report',7,{quantityDelta:3,occurredAt});
+  const fix=f.act('correct',8,{correctsEventId:fresh.event.eventId,correctedQuantity:2,reason:'QA',occurredAt});
+  const edit=()=>f.call('/api/workstation/events?planning=1','manager',fix);
+  const updated=(await edit()).batches[0];
+  assert.equal(updated.quantity,8);
+  assert.equal(updated.checkpoints[0].quantity,6);
+  assert.equal((await edit()).duplicate,true);
+});
 test('overnight full reversal removes output in original hours without a negative today',async t=>{
   const f=await scenario();t.after(f.close);
   const day=(await f.call('/api/manager/today','manager')).day;

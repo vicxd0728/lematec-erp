@@ -1,5 +1,5 @@
 import {productionTables,reportSettings,saveReportSettings,reportPeriods,checkpointReportDays,getBatchCheckpoints,captureCheckpoint,
-  checkpointWindowAllowsBatch,checkpointBatchFinishedBeforePeriod,
+  checkpointWindowAllowsBatch,checkpointBatchFinishedBeforePeriod,reversedEvents,
   qcRules,saveQcRule,qcTaskRows,drawQcTask,completeQcTask} from './erp-production-reporting.mjs';
 
 export const pauseReasons = {
@@ -34,9 +34,15 @@ function nextStatus(job,status,type,completed=false) {
 }
 
 const timeVoids=events=>new Set(events.filter(e=>['void_time','void_session'].includes(e.type)).map(e=>e.startId));
-// Keep original events for audit. Remove both sides of a reversal from dated output.
-function reversedEvents(events){
-  return new Set(events.filter(e=>e.type==='void_session').flatMap(e=>[e.eventId,...e.reversedIds]));
+// Corrections change the original output, never the correction day's production.
+// Replaying the unmodified events is still required for status and receipt validation.
+function productionAmounts(events){
+  const removed=reversedEvents(events);
+  const revisions=new Map();
+  for(const e of events){
+    if(e.type==='correct'&&!removed.has(e.eventId))revisions.set(e.correctsEventId,e.correctedQuantity);
+  }
+  return e=>removed.has(e.eventId)||e.type==='correct'?0:(revisions.get(e.eventId)??e.quantityDelta);
 }
 function project(events,job,voided=timeVoids(events)) {
   const removed=reversedEvents(events);
@@ -283,6 +289,10 @@ export function openLedger(events, append, job) {
     const state = project(events,job);
     if (state.timing.state === 'invalid') reject(409, '工時紀錄順序異常，請先由主管核對原始事件。');
     if (expectedVersion !== state.version) reject(409, '工單已由另一個畫面更新。請核對最新狀態後再操作。');
+    if(state.status==='paused'&&['report','estimate'].includes(type)&&
+       events.findLast(e=>['start','resume','void_session'].includes(e.type))?.type==='void_session'){
+      reject(409,'上次報工已整段作廢，請先開始新的作業再回報。');
+    }
     const next = nextStatus(job,state.status,type,sessionEnd&&state.quantity+inputDelta===job.quantity&&!state.rework);
     if (!next) {
       reject(409, '目前狀態無法執行這個動作。');
@@ -512,8 +522,8 @@ function activityAt(events,job,cutoff){
   // Exclude the same interval on both sides of a day or shift boundary.
   const voided=timeVoids(events);
   const view=project(included,job,voided);
-  const reversed=reversedEvents(events);
-  for(const e of included)if(reversed.has(e.eventId))view.quantity-=e.quantityDelta;
+  const amount=productionAmounts(events);
+  view.quantity=included.reduce((n,e)=>n+amount(e),job.openingQuantity??0);
   const excluded=voided.has(included.findLast(e=>['start','resume'].includes(e.type))?.eventId);
   const {activeMs,pausedMs}=view.timing;
   return {status:view.status,quantity:view.quantity,activeMs:activeMs===null?null:activeMs+(view.runningSince!==null&&!excluded?Math.min(sessionLimitMs,cutoff-view.runningSince):0),
@@ -1008,14 +1018,15 @@ function liveBoard(sql,orders,now,overview=false){
       if(reliable&&planRows.length){
         const actual=new Map(),bins=Array(24).fill(0);
         for(const {events} of snapshots){
-          const reversed=reversedEvents(events);
+          const amount=productionAmounts(events);
           for(const e of events){
-            if(!e.quantityDelta||reversed.has(e.eventId))continue;
+            const quantity=amount(e);
+            if(!quantity)continue;
             const at=Date.parse(e.type==='confirm_timeout'?e.actualEndAt:e.occurredAt);
             if(!Number.isFinite(at)||at>now)continue;
             const local=new Date(at+28800000),key=local.toISOString().slice(0,10);
-            actual.set(key,(actual.get(key)||0)+e.quantityDelta);
-            if(key===day.day)bins[local.getUTCHours()]+=e.quantityDelta;
+            actual.set(key,(actual.get(key)||0)+quantity);
+            if(key===day.day)bins[local.getUTCHours()]+=quantity;
           }
         }
         for(const plan of planRows){
@@ -1421,6 +1432,14 @@ function atomicWorkstation(sql,payload,now) {
   }
   const acceptedCommand=firstStart&&existingEvents[0]?.automatic?{...command,expectedVersion:1}:command;
   const floorCorrection=floorMode&&command.type==='correct';
+  // ERP may edit older reports. Protect the actual target, even after another run starts.
+  if(!floorMode&&command.type==='correct'&&!prior){
+    const target=existingEvents.find(e=>e.eventId===command.correctsEventId);
+    if(target&&getBatchCheckpoints(sql,row.id).some(c=>
+      (Number.isFinite(c.cutoff)?c.cutoff:Date.parse(c.confirmedAt))>=Date.parse(target.occurredAt))){
+      reject(409,'這筆件數已有時段回報，請核對原回執。已確認的件數未變更。');
+    }
+  }
   if((['void_time','void_session','correct_crew'].includes(command.type)||floorCorrection)&&!prior){
     const start=command.type==='void_time'?existingEvents.find(e=>e.eventId===command.startId):
       existingEvents.findLast(e=>['start','resume'].includes(e.type));

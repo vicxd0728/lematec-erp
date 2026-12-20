@@ -126,6 +126,18 @@ const scenario=require('./mes_projection.cjs');
     await btn('簡易版').click();
     await btn('開始生產').click();
     await btn('停止計時').click();
+    await btn('儲存回報').waitFor();
+    const openCrew=p.locator('.ws-latest');
+    await openCrew.locator(':scope > summary').click();
+    const crewFix=openCrew.locator('details').filter({hasText:'更正本段人數'});
+    await crewFix.locator('summary').click();
+    await crewFix.getByLabel('正確人數').fill('5');
+    await crewFix.getByLabel('原因').fill('QA-先核對人數');
+    p.once('dialog',d=>d.accept());await btn('確認更正人數').click();
+    await p.getByText('已更正人數，已重算人時',{exact:true}).waitFor();
+    assert.ok(await btn('儲存回報').isVisible(),'crew correction must preserve deferred output entry');
+    await p.reload();await btn('儲存回報').waitFor();
+    assert.equal((await f.call('/api/workstation/order-summary?id='+id,'manager')).total.quantity,27);
     await p.locator('.ws-stopped-report input[type=number]').fill('5');
     await btn('儲存回報').click();
     await p.getByText(/最近工作紀錄.*5 件/).waitFor();
@@ -144,6 +156,9 @@ const scenario=require('./mes_projection.cjs');
       await p.getByText(status,{exact:true}).waitFor();
     }
     await p.reload();await p.getByText(/最近工作紀錄.*整段已作廢/).waitFor();
+    for(const label of ['補登上次完成件數','更新本批估計進度']){
+      assert.equal(await p.getByText(label,{exact:true}).count(),0);
+    }
     assert.equal(await btn('簡易版').getAttribute('aria-pressed'),'true');
     assert.equal((await f.call('/api/workstation/order-summary?id='+id,'manager')).total.quantity,27);
     console.log(width,id,'all views',clock,'100% / 27 pcs');

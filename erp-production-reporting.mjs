@@ -63,6 +63,11 @@ export function checkpointBatchFinishedBeforePeriod(events,period,cutoff,summari
     !events.some(event=>event.type==='reopen'&&Date.parse(event.occurredAt)>=period.from&&Date.parse(event.occurredAt)<=cutoff);
 }
 
+// Filter whole-session reversals for reporting only. Time-only voids preserve piece counts.
+export function reversedEvents(events){
+  return new Set(events.filter(e=>e.type==='void_session').flatMap(e=>[e.eventId,...e.reversedIds]));
+}
+
 export function captureCheckpoint({sql,command,row,events,now,role,actorId,allowExtra,orderStatus,summarize,appendReport}){
   const {slot,day,requestId,quantityDelta,expectedVersion}=command;
   const note=typeof command.workNote==='string'?command.workNote.trim():'';
@@ -109,7 +114,9 @@ export function captureCheckpoint({sql,command,row,events,now,role,actorId,allow
     appendReport({requestId,workUnitId:row.id,type:'report',expectedVersion,occurredAt:stamp(now),quantityDelta,workNote:note});
     view=summarize(events,cutoff);
   }
+  const removed=reversedEvents(events);
   const included=events.filter((event,index)=>{
+    if(removed.has(event.eventId))return false;
     const when=Date.parse(event.occurredAt);
     return when<=cutoff&&(baseline?.ledgerVersion!==undefined?index>=baseline.ledgerVersion:when>=(baseline?from+1:from));
   });
@@ -127,7 +134,7 @@ export function captureCheckpoint({sql,command,row,events,now,role,actorId,allow
     }
   }
   if(session&&Date.parse(session.occurredAt)<=cutoff)lines.add(session.productionLine||'unknown');
-  for(const event of included)if(event.quantityDelta&&event.productionLine)lines.add(event.productionLine);
+  for(const event of included)if(event.type!=='correct'&&event.quantityDelta&&event.productionLine)lines.add(event.productionLine);
   const productionLines=[...lines];
   const saved={id:requestId,batchId:row.id,day,slot,status,note,addedQuantity:quantityDelta,actor:role,actorId,
     ...(productionLines.some(l=>l!=='unknown')?{productionLines}:{}),
