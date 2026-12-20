@@ -80,7 +80,7 @@ require('node:child_process').execFileSync(process.execPath,['scripts/build_floo
    };
    const title=fr.locator('.ws-order-title');
    await title.waitFor();
-   assert.equal(await fr.locator('[data-floor-version]').innerText(),'V.23');
+   assert.equal(await fr.locator('[data-floor-version]').innerText(),'V.24');
    assert.equal(await btn('簡易版').getAttribute('aria-pressed'),'true');
    assert.ok((await title.innerText()).includes(f.source.number));
    assert.ok((await title.innerText()).includes(f.parent.sku));

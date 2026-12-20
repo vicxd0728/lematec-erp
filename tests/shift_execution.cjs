@@ -3,6 +3,31 @@ const assert=require('node:assert/strict');
 const {randomUUID:id}=require('node:crypto');
 const scenario=require('./mes_projection.cjs');
 const floor='/api/workstation/events?view=floor';
+test('two devices changing the same crew version and retrying one output count',async t=>{
+  const f=await scenario();t.after(f.close);
+  const post=cmd=>f.send(new Request('https://erp.invalid'+floor,{
+    method:'POST',headers:{'X-ERP-Role':'production',Authorization:'Bearer fixture','Content-Type':'application/json'},
+    body:JSON.stringify(cmd)
+  }));
+  const commands=[4,2].map(crewSize=>f.act('crew_change',3,{crewSize}));
+  const results=await Promise.all(commands.map(post));
+  assert.deepEqual(results.map(r=>r.status).sort(),[200,409]);
+  const winner=commands[results.findIndex(r=>r.ok)];
+  const retry=await f.call(floor,'production',winner);
+  assert.equal(retry.duplicate,true);
+  assert.equal(retry.batches[0].staffing.current,winner.crewSize);
+  assert.equal(retry.batches[0].events.filter(e=>e.type==='crew_change').length,1);
+  const stop=f.act('end_session',4,{quantityDeferred:true});
+  await f.call(floor,'production',stop);
+  assert.equal((await f.call(floor,'production',stop)).duplicate,true);
+  const report=f.act('report',5,{quantityDelta:7});
+  const counts=await Promise.all([post(report),post(report)]);
+  assert.ok(counts.every(r=>r.ok));
+  const saved=await Promise.all(counts.map(r=>r.json()));
+  assert.equal(saved.filter(r=>r.duplicate).length,1);
+  for(const r of saved)assert.equal(r.batches[0].quantity,27);
+  await f.call(floor,'production',{...report,quantityDelta:8},409);
+});
 test('voided session cannot receive a late count or estimate until the batch resumes',async t=>{
   const f=await scenario();t.after(f.close);
   const ended=await f.call(floor,'production',f.act('end_session',3,{quantityDeferred:true}));
