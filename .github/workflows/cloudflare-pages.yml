@@ -57,6 +57,10 @@ jobs:
           cp erp-action-receipts.js _publish/erp-action-receipts.js
           cp erp-purchase-ledger.js _publish/erp-purchase-ledger.js
           cp erp-instructions.js _publish/erp-instructions.js
+          cp erp-ess.js erp-ess-qr.svg _publish/
+          mkdir -p _app_ess
+          cp ess/{index.html,style.css,app.js,manifest.webmanifest,sw.js,_headers} _app_ess/
+          cp icons/{icon-192.png,icon-512.png} _app_ess/
           cp erp-workstation.js _publish/erp-workstation.js
           cp erp-mes.js _publish/erp-mes.js
           mkdir -p _publish/workstation
@@ -210,6 +214,8 @@ jobs:
             npx wrangler@latest pages deploy "$output" --project-name=lematec-erp --branch="$alias"
             node scripts/verify_station_alias.cjs "$output" "$station" "$alias"
           done
+          npx wrangler@latest pages deploy _app_ess --project-name=lematec-erp --branch=ess
+          node scripts/verify_station_alias.cjs _app_ess ess ess
           npx wrangler@latest pages deploy _publish --project-name=lematec-erp --branch=main
 
       - name: Verify production workstation entries and versions

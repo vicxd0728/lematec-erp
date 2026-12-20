@@ -148,7 +148,8 @@ const fs=require('node:fs'), path=require('node:path'), assert=require('node:ass
               assert.match(await loc('[data-outing-eta]').innerText(),/已逾時/);
               assert.equal(await loc('[type=datetime-local]').inputValue(),'');
             }else assert.equal(await loc('[data-outing-eta]').count(),0);
-            assert.ok(await loc('.staff-outing-form option[value="測試同事"]').isDisabled());
+            // Check the native option, not just the disabled state of its parent select.
+            assert.ok(await loc('.staff-outing-form option[value="測試同事"]').evaluate(o=>o.disabled&&o.matches(':disabled')));
             assert.ok(await loc('[data-outing-active]').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
             if(dir&&role==='warehouse')await page.screenshot({path:path.join(dir,width+'-return.png')});
             if(role==='warehouse'){
@@ -194,7 +195,7 @@ const fs=require('node:fs'), path=require('node:path'), assert=require('node:ass
           }
           if(role!=='production'){
             await page.evaluate(()=>{window._coreLoaded=false;showTab('ops');});
-            assert.match(await loc('.ops-total-label').innerText(),/部分/);
+            assert.match(await loc('.ops-total-label').filter({hasText:'待辦項次'}).innerText(),/部分/);
             assert.equal(await loc('.ops-card').filter({hasText:'庫存警示'}).locator('.ops-count').innerText(),'—');
             assert.doesNotMatch(await loc('.ops-board').innerText(),/運作穩定/);
             await page.evaluate(()=>{window._coreLoaded=true;renderTab('ops');});

@@ -405,6 +405,10 @@ async function wiInternal(env,org,op){
   if(!res.ok)fail(res.status,data.error);
   return data;
 }
+export async function verifyAdminTicket(request,env,org,role){
+  if(!['manager','vic'].includes(role)||!request.headers.get('X-WI-Session'))return false;
+  try{await checkRoleProof(request,env,org,role,false);return true;}catch{return false;}
+}
 async function checkRoleProof(request,env,org,role,login){
   const user=await digest([org,role,request.headers.get('Authorization')]);
   const key=s=>digest([user,s]);

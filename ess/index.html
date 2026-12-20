@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>LEMATEC 員工服務</title>
+<meta name="theme-color" content="#0b2533">
+<link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/icon-192.png">
+<link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script>
+</head>
+<body>
+<header>LEMATEC <span>員工服務</span></header>
+<main>
+<form id="activate" hidden>
+<small>首次使用</small><h1>啟用這台裝置</h1>
+<p>請用個人手機。要當成 App 使用，請先將本頁加入主畫面，再從桌面開啟並輸入主管提供的啟用碼。</p>
+<label>個人啟用碼<input id="code" autocomplete="one-time-code" required placeholder="XXXX-XXXX-XXXX-XXXX" maxlength="24" autocapitalize="characters" spellcheck="false"></label>
+<button>啟用並記住此裝置</button>
+</form>
+<section id="home" hidden>
+<div class="row"><div><small id="today"></small><h1 id="name"></h1></div><button id="refresh" class="quiet">更新</button></div>
+<p id="state"></p>
+<div class="actions">
+<button id="out"><svg viewBox="0 0 24 24"><path d="M11 4H4v16h7m-1-8h11m-5-5 5 5-5 5"/></svg><span>外出登記</span></button>
+<button id="leave"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M4 10h16m-12 5 3 3 5-5"/></svg>請假申請</button>
+</div>
+<form id="trip" hidden>
+<label>去向<input id="destination" maxlength="80" required placeholder="例如送貨、取貨" list="places"></label>
+<datalist id="places"><option>送貨</option><option>取貨</option><option>銀行</option><option>拜訪</option></datalist>
+<label>預計返回（選填）<input type="datetime-local" id="eta"></label>
+<button>確認外出</button></form>
+<form id="request" hidden>
+<label>請假日期<input id="day" type="date" required></label>
+<div class="pair">
+<label>假別<select id="type"><option>事假</option><option>病假</option><option>特休</option><option>年假</option><option>其他</option></select></label>
+<label>時間<select id="mode"><option value="day">全天</option><option value="time">時段</option></select></label></div>
+<div id="times" class="pair" hidden><label>開始<input type="time" id="from" value="08:00"></label><label>結束<input type="time" id="to" value="17:00"></label></div>
+<p id="duration"></p>
+<label>職務代理人<input id="proxy" maxlength="80"></label>
+<label>請假原因<input id="reason" maxlength="300"></label>
+<button>送出申請</button></form>
+<section id="recent" hidden><h2>我的近期請假</h2><div id="rows"></div></section>
+</section>
+<p id="notice" role="status" aria-live="polite">確認裝置中…</p>
+<button id="retry" class="quiet" hidden>重新讀取</button>
+</main>
+</body></html>

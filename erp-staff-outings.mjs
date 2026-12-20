@@ -98,7 +98,7 @@ export async function staffOutingsStorage(request, storage) {
         sql.exec('INSERT INTO staff_outing_eta (id, expected_at) VALUES (?, ?)', command.id, command.expected_at);
       }
     } else {
-      if (!existing) return Response.json({error: '找不到這筆外出紀錄，請重新整理。'}, {status: 404});
+      if (!existing || (command.role==='ess' && existing.employee!==command.employee)) return Response.json({error: '找不到這筆外出紀錄，請重新整理。'}, {status: 404});
       if (existing.returned_at == null) {
         sql.exec('UPDATE staff_outings SET returned_at = ?, returned_role = ? WHERE id = ?',
           Math.max(now, existing.started_at), command.role, command.id);

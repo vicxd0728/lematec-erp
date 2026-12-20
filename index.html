@@ -2298,6 +2298,7 @@ html[data-theme="warm"] #themePanel{
 <script src="./erp-action-receipts.js"></script>
 <script src="./erp-purchase-ledger.js"></script>
 <script src="./erp-instructions.js"></script>
+<script src="./erp-ess.js"></script>
 <script src="./erp-workstation.js"></script>
 <script src="./erp-mes.js"></script>
 <style>
@@ -10135,7 +10136,7 @@ function renderStaffOutingsPage(container,tab){
   }
   const panel=staffOutingsPanels[tab]??=createStaffOutingsPanel(tab);
   if(panel.parentElement!==container){
-    container.innerHTML=!onBoard&&ROLE!=='production'?renderLeaveModuleTabs('outings'):'';
+    container.innerHTML=onBoard?'':ROLE==='production'?employeeServiceEntry():renderLeaveModuleTabs('outings');
     container.append(panel);
     panel.refresh(true);
   }
@@ -22517,7 +22518,7 @@ function renderLeaveModuleTabs(active){
   const options=[['record','📋 請假紀錄']];
   if(canOpenStaffOutings())options.push(['outings','🚪 人員外出']);
   options.push(['calendar','📅 月曆'],['stats','📊 請假統計']);
-  return `<div class="module-tabs${options.length===4?' leave-with-outings':''}">
+  return employeeServiceEntry()+`<div class="module-tabs${options.length===4?' leave-with-outings':''}">
     ${options.map(([key,label])=>`
     <button class="module-tab${active===key?' active':''}" onclick="window._LEAVE_SUB='${key}';renderTab('leave')">${label}</button>`).join('')}
   </div>`;

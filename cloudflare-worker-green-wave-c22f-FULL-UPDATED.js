@@ -3,7 +3,8 @@ import {outingWriters, outingReaders, outingEmployeeNames, outingDayBounds, outi
 import {createManagerPilot,managerPilotStaffRoles} from './erp-manager-pilot.mjs';
 import {buildOrderReadiness, fillMissingOrderSkus} from './erp-order-readiness.mjs';
 import {OrderGate} from './erp-order-gate.mjs';
-import {instructionRequest,instructionDriveStorage,instructionStorage,instructionFeedbackStorage,repairInstructionDrive} from './erp-instructions.mjs';
+import {instructionRequest,instructionDriveStorage,instructionStorage,instructionFeedbackStorage,repairInstructionDrive,verifyAdminTicket} from './erp-instructions.mjs';
+import {employeeRoute,employeeStorage} from './erp-employee-service.mjs';
 
 // Module-local dependencies for the private notification entrypoint only.
 export {getSupabaseInventoryContext, supabaseAll, erpNoteHistoryPolicy, historyNoteGroup};
@@ -24,6 +25,13 @@ export default {
       'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-ERP-Role, X-WI-Session',
     };
     const url = new URL(request.url);
+    if(url.pathname==='/api/ess'||url.pathname==='/api/ess/admin'){
+      return employeeRoute(request,env,BOARD_DB.leaveStats,async role=>{
+        if(!(await erpClientAuthorized(request)))return false;
+        const {organization}=await getSupabaseInventoryContext(env);
+        return verifyAdminTicket(request,env,organization.id,role);
+      });
+    }
     if(url.pathname.startsWith('/api/manager/'))return erpManagerWorkspace(request,env,cors,url);
     if(url.pathname.startsWith('/api/manager-pilot/'))return erpManagerPilot(request,env,cors,url);
     if(url.pathname==='/api/orders/readiness'&&request.method==='GET')return erpOrderReadiness(request,env,cors);
@@ -629,6 +637,8 @@ export class ProductionScheduleGuard {
     if(url.pathname==='/instructions')return instructionStorage(request,this.storage);
     if(url.pathname==='/instruction-feedback')return instructionFeedbackStorage(request,this.storage);
     if(url.pathname==='/staff-outings')return staffOutingsStorage(request,this.storage);
+    if(url.pathname==='/ess')return employeeStorage(request,this.storage,BOARD_DB,
+      this.env.NOTION_TOKEN||this.env.ERP_NOTION_TOKEN||this.env.WORKSTATION_NOTION_TOKEN,notionQueryAll);
     if(url.pathname==='/manager'){
       this.managerWorkspace??=createManagerPilot({sql:this.storage.sql,
         transactionSync:callback=>this.storage.transactionSync(callback)},{formal:true});
