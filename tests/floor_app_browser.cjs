@@ -80,7 +80,7 @@ require('node:child_process').execFileSync(process.execPath,['scripts/build_floo
    };
    const title=fr.locator('.ws-order-title');
    await title.waitFor();
-   assert.equal(await fr.locator('[data-floor-version]').innerText(),'V.24');
+   assert.equal(await fr.locator('[data-floor-version]').innerText(),'V.25');
    assert.equal(await btn('簡易版').getAttribute('aria-pressed'),'true');
    assert.ok((await title.innerText()).includes(f.source.number));
    assert.ok((await title.innerText()).includes(f.parent.sku));
@@ -91,11 +91,15 @@ require('node:child_process').execFileSync(process.execPath,['scripts/build_floo
    if([820,1180].includes(width))await p.setViewportSize({width:width===820?1180:820,height:width});
    assert.equal(await crew.inputValue(),'3');
    await tap(btn('開始生產'));await big(btn('停止計時'));
+   const clock=fr.locator('.ws-clock');
+   for(const label of ['今日組裝','本批累計'])assert.ok(await clock.getByText(label,{exact:true}).isVisible());
+   assert.equal(await clock.getByText('累計暫停',{exact:true}).isVisible(),false);
    await big(btn('現場減少一人'));await big(btn('現場增加一人'));
    for(const [name,n] of [['現場減少一人',2],['現場增加一人',3]]){
      await tap(btn(name));await fr.locator('.ws-live-crew strong').filter({hasText:n+' 人'}).waitFor();
    }
    await tap(btn('正常版'));await fr.locator('.ws-during').waitFor();
+   assert.ok(await clock.getByText('累計暫停',{exact:true}).isVisible());
    await tap(btn('簡易版'));await fr.locator('.ws-during').waitFor({state:'hidden'});
    if(process.env.QA_SHOTS)await p.screenshot({path:path.join(process.env.QA_SHOTS,'running-'+width+'.png')});
    assert.equal(await fr.locator('.ws-during').evaluate(el=>el.open),false);

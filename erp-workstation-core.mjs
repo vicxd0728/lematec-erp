@@ -19,7 +19,7 @@ const validCrew=value=>Number.isSafeInteger(value)&&value>=1&&value<=999;
 const transitions = {
   unassigned: {dispatch:'ready'},
   ready: {start: 'running'},
-  running: {void_time:'paused',estimate:'running',pause: 'paused', crew_change:'running', report: 'running', finish: 'done',timeout:'review',end_session:'paused',correct:'running',short_close:'shortClosed',rework_open:'running',rework_done:'running'},
+  running: {void_session:'paused',void_time:'paused',estimate:'running',pause: 'paused', crew_change:'running', report: 'running', finish: 'done',timeout:'review',end_session:'paused',correct:'running',short_close:'shortClosed',rework_open:'running',rework_done:'running'},
   paused: {void_session:'paused',correct_crew:'paused',void_time:'paused',estimate:'paused',resume: 'running',report:'paused',finish:'done',correct:'paused',short_close:'shortClosed',rework_open:'paused'},
   done: {},
   review: {confirm_timeout:'paused'},
@@ -56,7 +56,7 @@ function project(events,job,voided=timeVoids(events)) {
   let activeMs = 0, pausedMs = 0, closedMs = 0, invalidTimeline = false;
   let crewSize=null,lastCrewSize=null,crewFrom=null,personMs=0,untrackedMs=0;
   // lineId identifies an order item. A physical line belongs to one timed work interval.
-  let productionLine=null;
+  let productionLine=null,lastValidLine=null;
   const closeCrew=time=>{
     if(excluded)return;
     const duration=time-crewFrom;
@@ -69,9 +69,10 @@ function project(events,job,voided=timeVoids(events)) {
     const time = Date.parse(event.occurredAt);
     const received = Date.parse(event.receivedAt);
     const sessionEnd=['end_session','confirm_timeout'].includes(event.type);
-    const stopVoid=event.type==='void_time'&&status==='running';
+    const stopVoid=['void_time','void_session'].includes(event.type)&&status==='running';
     if(event.type==='start'||event.type==='resume')excluded=voided.has(event.eventId);
-    if(!removed.has(event.eventId)&&(!excluded||status==='paused')&&event.estimatePct!==undefined)estimatePct=event.estimatePct;
+    // Deferred output after a stop still belongs to the same run until resume.
+    if(!removed.has(event.eventId)&&!excluded&&event.estimatePct!==undefined)estimatePct=event.estimatePct;
     const next = nextStatus(job,status,event.type,sessionEnd&&quantity+event.quantityDelta===job.quantity&&!rework);
     if (!next || event.workUnitId !== job.workUnitId || event.from !== status || event.to !== next ||
         !Number.isFinite(time) || !Number.isFinite(received) || time < previousTime) invalidTimeline = true;
@@ -127,6 +128,7 @@ function project(events,job,voided=timeVoids(events)) {
     if (event.type === 'start' || event.type === 'resume') {
       productionLine=event.productionLine??null;
       openSegment = {kind:'work',time,event};
+      if(!removed.has(event.eventId))lastValidLine=productionLine;
       runningSince = time;
       crewFrom=time;
       crewSize=correctedCrew.get(event.eventId)??(validCrew(event.crewSize)?event.crewSize:null);
@@ -207,7 +209,7 @@ function project(events,job,voided=timeVoids(events)) {
   const staffing={current:status==='running'?crewSize:null,last:lastCrewSize,
     personMs:invalidTimeline?null:personMs,untrackedMs:invalidTimeline?null:untrackedMs};
   return {job, status, estimatePct, version: events.length, quantity, activeMs:timing.activeMs, runningSince, timing, staffing, pause, shortClose,timeout,
-    ...(productionLine?{productionLine}:{}),
+    ...(lastValidLine?{productionLine:lastValidLine}:{}),
     rework:activeRework,reworkReport,events,...(job.source?{dispatch,handoff,finishEventId:finishEvent?.eventId??null}:{})};
 }
 
@@ -290,8 +292,8 @@ export function openLedger(events, append, job) {
     if (state.timing.state === 'invalid') reject(409, '工時紀錄順序異常，請先由主管核對原始事件。');
     if (expectedVersion !== state.version) reject(409, '工單已由另一個畫面更新。請核對最新狀態後再操作。');
     if(state.status==='paused'&&['report','estimate'].includes(type)&&
-       events.findLast(e=>['start','resume','void_session'].includes(e.type))?.type==='void_session'){
-      reject(409,'上次報工已整段作廢，請先開始新的作業再回報。');
+       timeVoids(events).has(events.findLast(e=>['start','resume'].includes(e.type))?.eventId)){
+      reject(409,'上次作業時間已作廢，請先開始新的作業再回報。');
     }
     const next = nextStatus(job,state.status,type,sessionEnd&&state.quantity+inputDelta===job.quantity&&!state.rework);
     if (!next) {
@@ -307,10 +309,11 @@ export function openLedger(events, append, job) {
       const start=events.findLastIndex(e=>['start','resume'].includes(e.type));
       const run=events.slice(start);
       const ids=new Set(run.map(e=>e.eventId));
+      const allowedRunEvent=e=>['start','resume','crew_change','pause','end_session','estimate','report','correct','correct_crew'].includes(e.type)||
+        (whole&&e.type==='void_time'&&e.startId===run[0].eventId);
       if(start<0||state.rework||state.reworkReport.registered||
-        run.some(e=>!['start','resume','crew_change','pause','end_session','estimate','report','correct','correct_crew'].includes(e.type)||
-          (e.type==='correct'&&!ids.has(e.correctsEventId)))){
-        reject(409,'限最近一次已停表且未作廢、無返工或跨段更正的報工。請核對原回執。');
+        run.some(e=>!allowedRunEvent(e)||(e.type==='correct'&&!ids.has(e.correctsEventId)))){
+        reject(409,'限最近一次未整段作廢、無返工或跨段更正的報工。請核對原回執。');
       }
       if(fixCrew){
         const target=run.find(e=>e.eventId===command.crewEventId&&['start','resume','crew_change'].includes(e.type));
@@ -329,7 +332,7 @@ export function openLedger(events, append, job) {
       const start=events.find(e=>e.eventId===command.startId&&['start','resume'].includes(e.type));
       const segment=state.timing.segments.find(seg=>seg.kind==='work'&&seg.startEventId===command.startId);
       const current=state.status==='running'&&events.findLast(e=>['start','resume'].includes(e.type))===start;
-      if(!start||state.rework||(!current&&(!segment||segment.voided||state.status!=='paused'))||
+      if(!start||state.rework||(!current&&(!segment||(segment.voided&&!whole)||state.status!=='paused'))||
          (current&&now-state.runningSince>=sessionLimitMs)){
         reject(409,'時段已異動、作廢或待核對，請先確認本批狀態。');
       }
@@ -1048,6 +1051,7 @@ function liveBoard(sql,orders,now,overview=false){
         const state=project(events,job);
         const visible=onFloor&&['running','paused','done','review'].includes(state.status);
         if(!visible&&!overview)continue;
+        const removed=overview?reversedEvents(events):null;
         const needsReview=state.timing.state==='invalid'||state.status==='review'||
           state.status==='running'&&now-state.runningSince>=sessionLimitMs;
         const end=job.window?.to;
@@ -1062,7 +1066,7 @@ function liveBoard(sql,orders,now,overview=false){
           ...(overview?{activeMs:batchMetrics(state,now).activeMs,scheduledEnd:scheduled?end:null,
             finishedAt:Number.isFinite(finish)&&state.status!=='shortClosed'?finish:null,gapMs:gap,
             pausedMs:needsReview?null:activityAt(events,job,now).pausedMs,estimatePct:state.estimatePct,
-            mixedLine:new Set(events.filter(e=>['start','resume'].includes(e.type)).map(e=>e.productionLine)).size>1}:{}),
+            mixedLine:new Set(events.filter(e=>['start','resume'].includes(e.type)&&!removed.has(e.eventId)).map(e=>e.productionLine)).size>1}:{}),
           crew:!needsReview?state.staffing.current:null,startedAt:state.status==='running'&&!needsReview?state.runningSince:null});
       }
     }

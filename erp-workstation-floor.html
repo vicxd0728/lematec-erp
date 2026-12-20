@@ -520,9 +520,18 @@ html[data-hud]{
 #erp-workstation[data-mode=simple] .ws-row .ws-order-id{font-size:1.25rem}
 #erp-workstation[data-mode=simple] .ws-quick-stop>button[type=submit]{background:#a93226;color:white;border-color:#8e251b}
 #erp-workstation[data-mode=simple] .ws-actions form.ws-quick-stop{grid-template-columns:minmax(0,1fr)}
-#erp-workstation[data-mode=simple] .ws-batch-head .ws-clock{display:grid;grid-template-columns:1fr}
+.ws-batch-head .ws-clock{container-type:inline-size;align-items:center}
+.ws-clock>span:last-child{grid-column:1/-1;display:flex;gap:12px;align-items:center;padding-block:5px;border-inline-start:none;border-top:1px solid #536265}
+.ws-clock>span:last-child strong{font-size:1rem}
+.ws-clock>span:nth-child(2) strong{font-size:clamp(1rem,6cqi,1.8rem)}
+.ws-clock>span:first-child strong{font-size:clamp(1.05rem,7.9cqi,2.6rem)}
 #erp-workstation[data-mode=simple] .ws-clock>span:last-child{display:none}
-#erp-workstation[data-mode=simple] .ws-clock strong{font-size:clamp(1.9rem,7vw,2.6rem)}
+@media(max-width:700px) and (max-height:775px){
+  #erp-workstation:has(.ws-clock) .ws-shortcuts{position:static;margin-block:8px}
+  #erp-workstation:has(.ws-clock) .ws-identity{margin-block:6px;padding-block:6px;gap:2px}
+  #erp-workstation .ws-batch{gap:6px;padding-block:6px}
+  #erp-workstation .ws-actions{padding-block:5px}
+}
 @media(max-width:700px){
   #erp-workstation .ws-heading{gap:6px;margin-bottom:8px}
   #erp-workstation .ws-modes{flex:1 0 100%;box-sizing:border-box}
@@ -535,7 +544,7 @@ html[data-hud]{
 <script defer src="/erp-workstation.js"></script>
 </head>
 <body>
-<header><div class="header"><div class="brand"><strong>LEMATEC · 生管工作站</strong><span class="version"><span data-floor-version>V.24</span> · <span data-floor-build>ERP V.LOCAL</span></span></div>
+<header><div class="header"><div class="brand"><strong>LEMATEC · 生管工作站</strong><span class="version"><span data-floor-version>V.25</span> · <span data-floor-build>ERP V.LOCAL</span></span></div>
   <div class="session"><button type="button" id="hud-mode" aria-pressed="false" title="切換戰術儀表與原版介面">科技風</button><a class="erp-home-link" href="/">返回 ERP</a><span id="floor-person" hidden></span><button id="floor-logout" type="button" hidden>登出工作站</button></div></div></header>
 <main>
   <section id="floor-signin" class="card">

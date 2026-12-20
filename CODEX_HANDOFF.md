@@ -1,5 +1,15 @@
 # LEMATEC ERP Codex Handoff
 
+## 現場工作站 V.25 今日組裝與整段作廢（基準 25d67dc）
+
+簡易版、正常版及 ERP 批次明細並列本批今日組裝與本批跨日累計。今日按台北午夜切分有效組裝區間，排除暫停與作廢，人數變化不重置時間。計時超過 12 小時待核對。異常時間或無法核對時段時不以零替代。
+
+廠長及 Vic 可從最近工作紀錄把當前誤開工停表並整段作廢，或於最近停表後作廢該段。作廢依工單、批次、開始事件、版本、移除件數及請求編號核對，排除該段人時、工時、進度、件數及 LIVE 跨線判斷，不刪回執、不動庫存或 ERP 原單狀態。已確認時段、已品檢、返工、超時及跨段更正仍需另核。
+
+停表後補登的百分比歸屬到下一次續工前的同段。既有 void_time 保留件數，排除該段估計，停止後的現場進階入口標明保留件數。若最近一段先前只排除時間，主管可另行核對後執行一次 void_session。舊資料不批次改寫。
+
+合成驗收見 tests/floor_clock_browser.cjs、tests/shift_execution.cjs、tests/shift_execution_browser.cjs、tests/floor_app_browser.cjs、tests/production_lines_browser.cjs、tests/workstation_sync_browser.cjs。版本以正式站、獨立入口與 Worker SHA 讀回為準。
+
 ## 現場工作站 V.24 報工更正與作廢（基準 82bfb3a）
 
 合成工單重現五處問題。現場停表後更正人數仍保留待填件數／進度。整段作廢後須再次開工才能補登件數或估計，時段摘要排除被作廢的產線、備註與報工 ID。原始事件及回執保留。僅作廢工時不會抵銷件數。

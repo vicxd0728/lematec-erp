@@ -54,16 +54,24 @@ const scenario=require('./mes_projection.cjs');
     await p.locator('.ws-during>summary').click();
     await btn('75%').click();await btn('中途回報（繼續計時）').click();
     await p.getByText(/本批估計 75% · 實報 20 件/).waitFor();
-    await p.getByText('誤開工 · 停表並作廢',{exact:true}).click();
-    await p.getByLabel('作廢原因').fill('QA-錯單');p.once('dialog',d=>d.accept());
-    await btn('確認作廢工時').click();
+    await p.locator('.ws-latest > summary').click();
+    await p.getByText('誤開工 · 停表並整段作廢',{exact:true}).click();
+    await p.locator('.ws-latest').getByLabel('原因').fill('QA-錯單');
+    p.once('dialog',d=>d.dismiss());await btn('確認整段作廢').click();
+    assert.equal(writes.length,3);
+    p.once('dialog',d=>d.accept());await btn('確認整段作廢').click();
     await btn('開始生產').waitFor();
     await p.reload();await btn('開始生產').waitFor();
     assert.equal(await p.getByText(/本批估計 75%/).count(),0);
     const b=(await f.call('/api/workstation/order?view=floor&id='+f.source.id,'manager')).batches[0];
-    assert.equal(b.activeMs,0);assert.equal(b.quantity,20);assert.equal(b.status,'paused');
+    assert.equal(b.activeMs,0);assert.equal(b.quantity,0);assert.equal(b.status,'paused');
     assert.equal(b.events.at(-1).reason,'QA-錯單');
-    assert.deepEqual(writes,['daily-plan','handover-save','estimate','void_time']);
+    assert.deepEqual(writes,['daily-plan','handover-save','estimate','void_session']);
+    await p.locator('input[name=productionLine][value=line1]').check();
+    await p.getByLabel('本次工作人數',{exact:true}).fill('3');
+    await btn('開始生產').click();await btn('停止計時').click();
+    await p.locator('.ws-stopped-report input[type=number]').fill('20');
+    await btn('儲存回報').click();await btn('開始生產').waitFor();
     for(const [field,value,count] of [['本批累計進度 %','100',20],['本次新增件數','7',27]]){
       await p.locator('input[name=productionLine][value=line1]').check();
       await p.getByLabel('本次工作人數',{exact:true}).fill('3');
@@ -87,10 +95,11 @@ const scenario=require('./mes_projection.cjs');
       const saved=(await f.call('/api/workstation/order?view=floor&id='+f.source.id,'manager')).batches[0];
       assert.equal(saved.status,'paused');assert.equal(saved.quantity,count);
       assert.equal(saved.estimatePct,100);
+      if(count===20)await p.locator('.ws-latest>summary').filter({hasText:'本批估計 100%'}).waitFor();
       assert.equal(saved.events.at(-2).quantityDeferred,true);
       if(count===27)await p.getByText('已回報，計時已停止',{exact:true}).waitFor();
     }
-    assert.deepEqual(writes.slice(4),['resume','end_session','estimate','resume','end_session','report']);
+    assert.deepEqual(writes.slice(4),['resume','end_session','report','resume','end_session','estimate','resume','end_session','report']);
     const id=f.source.id;
     const floor=(await f.call('/api/workstation/order?view=floor&id='+id,'manager')).batches[0];
     const seconds=Math.floor(floor.activeMs/1000);
@@ -156,6 +165,8 @@ const scenario=require('./mes_projection.cjs');
       await p.getByText(status,{exact:true}).waitFor();
     }
     await p.reload();await p.getByText(/最近工作紀錄.*整段已作廢/).waitFor();
+    assert.ok(await p.locator('.ws-history li').filter({hasText:'【已作廢】'}).count()>=2);
+    await p.getByText(/本批估計 100% · 實報 27 件/).waitFor();
     for(const label of ['補登上次完成件數','更新本批估計進度']){
       assert.equal(await p.getByText(label,{exact:true}).count(),0);
     }

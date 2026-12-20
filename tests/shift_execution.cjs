@@ -3,6 +3,47 @@ const assert=require('node:assert/strict');
 const {randomUUID:id}=require('node:crypto');
 const scenario=require('./mes_projection.cjs');
 const floor='/api/workstation/events?view=floor';
+test('late estimate after stopping belongs to its run, including a legacy time cancellation',async t=>{
+  const f=await scenario();t.after(f.close);
+  const send=(type,v,data)=>f.call(floor,'manager',f.act(type,v,data));
+  await send('end_session',3,{quantityDeferred:true});
+  await send('estimate',4,{estimatePct:30});
+  const run=await send('resume',5,{crewSize:2,productionLine:'line2'});
+  const startId=run.event.eventId;
+  await send('end_session',6,{quantityDeferred:true});
+  await send('report',7,{quantityDelta:7,estimatePct:80});
+  const old=await send('void_time',8,{startId,reason:'QA'});
+  assert.equal(old.batches[0].estimatePct,30);
+  assert.equal(old.batches[0].quantity,27);
+  await f.call(floor,'production',f.act('estimate',9,{estimatePct:90}),409);
+  const undo=f.act('void_session',9,{startId,removedQuantity:7,reason:'QA'});
+  const updated=(await f.call(floor,'manager',undo)).batches[0];
+  assert.deepEqual([updated.quantity,updated.estimatePct,updated.staffing.last,updated.productionLine],[20,30,3,'line1']);
+  const live=await f.call('/api/workstation/live?overview=1','manager');
+  const line=live.orders.flatMap(o=>o.batches)[0];
+  assert.deepEqual([line.line,line.mixedLine,line.quantity,line.estimatePct],['line1',false,20,30]);
+  const manager=(await f.call('/api/manager/today','manager')).orders.find(o=>o.id===f.source.id).batches[0];
+  assert.deepEqual([manager.quantity,manager.estimatePct],[20,30]);
+  assert.equal((await f.call('/api/workstation/order-summary?id='+f.source.id,'manager')).total.quantity,20);
+  assert.equal((await f.call(floor,'manager',undo)).duplicate,true);
+  assert.equal(updated.activeMs,run.batches[0].activeMs);
+  await f.call(floor,'manager',{...undo,requestId:id(),expectedVersion:10},409);
+});
+test('void the currently running session once, including count and estimate, then resume',async t=>{
+  const f=await scenario();t.after(f.close);
+  const send=(c,role='manager',status=200)=>f.call(floor,role,c,status);
+  const b=(await send(f.act('estimate',3,{estimatePct:75}))).batches[0];
+  const undo=f.act('void_session',4,{startId:b.events[1].eventId,removedQuantity:20,reason:'QA'});
+  await send(undo,'production',403);
+  await send({...undo,removedQuantity:19},'manager',409);
+  const result=(await send(undo)).batches[0];
+  assert.deepEqual([result.status,result.quantity,result.estimatePct,result.activeMs,result.staffing.personMs,result.runningSince],['paused',0,null,0,0,null]);
+  assert.equal((await send(undo)).duplicate,true);
+  assert.equal((await f.call('/api/workstation/order-summary?id='+f.source.id,'manager')).total.quantity,0);
+  await send(f.act('resume',5,{crewSize:3,productionLine:'line1'}),'production');
+  const saved=await send(f.act('report',6,{quantityDelta:3,estimatePct:15}),'production');
+  assert.deepEqual([saved.batches[0].quantity,saved.batches[0].estimatePct],[3,15]);
+});
 test('two devices changing the same crew version and retrying one output count',async t=>{
   const f=await scenario();t.after(f.close);
   const post=cmd=>f.send(new Request('https://erp.invalid'+floor,{
