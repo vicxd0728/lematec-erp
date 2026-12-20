@@ -2260,6 +2260,7 @@ html[data-theme="warm"] #themePanel{
       </select>
     </div>
     <button class="btn-login" id="loginBtn" onclick="login()">⚡ 進入系統</button>
+    <button type="button" id="forgetLoginBtn" class="btn btn-ghost" style="width:100%;margin-top:10px;display:none" onclick="logout()">登出並清除已記住的金鑰</button>
     <div class="alert alert-err" id="loginAlert"></div>
   </div>
 </div>
@@ -2273,7 +2274,7 @@ html[data-theme="warm"] #themePanel{
     <div class="topbar-right">
       <span id="liveClock" title="即時時間">--:--:--</span>
       <span id="syncStatus" style="font-size:10px;color:var(--text3)"></span>
-      <span class="role-badge" id="roleBadge"></span>
+      <button class="btn btn-ghost btn-sm" type="button" id="switchRoleBtn" style="flex:none;white-space:nowrap;min-height:40px" onclick="switchErpRole()" title="保留此裝置的金鑰，重新選擇角色"><span class="role-badge" id="roleBadge"></span> 切換角色</button>
       <span class="conn-dot"></span>
       <span id="onlineCount" style="display:none;align-items:center;gap:4px;font-size:11px;color:var(--text3);background:var(--bg4);border:1px solid var(--border2);border-radius:12px;padding:2px 8px">
         <span style="width:6px;height:6px;border-radius:50%;background:var(--green);display:inline-block;box-shadow:0 0 6px rgba(16,185,129,.6)"></span>
@@ -2282,7 +2283,7 @@ html[data-theme="warm"] #themePanel{
       <button id="themeBtn" onclick="toggleThemePanel()" title="介面風格" style="width:34px;height:34px;border-radius:9px;border:1px solid var(--border2);background:var(--bg4);cursor:pointer;font-size:15px;display:inline-flex;align-items:center;justify-content:center">🎨</button>
       <button class="btn btn-ghost btn-sm" onclick="refreshAll(true)">🔄</button>
       <button class="btn btn-ghost btn-sm" onclick="openModal('help')">❓</button>
-      <button class="btn btn-ghost btn-sm" onclick="logout()">登出</button>
+      <button class="btn btn-ghost btn-sm" id="logoutBtn" onclick="logout()" title="登出並清除此裝置的金鑰">登出</button>
     </div>
   </div>
   <div class="role-nav" id="roleNav"></div>
@@ -8026,11 +8027,12 @@ else if(managerTaskLoginRequested()){
 }
 function useSavedLogin(saved){
   const input=document.getElementById('tokenInput');
+  document.getElementById('forgetLoginBtn').style.display=saved||savedLogin()[0]?'':'none';
   input.value='';
   input.dataset.saved=saved?'1':'';
   input.placeholder=saved?'已記住金鑰，無須再輸入':'ntn_xxxxxxxxxxxxxxxx';
   document.getElementById('rememberHint').textContent=saved?
-    '使用此瀏覽器已保存的 ERP 金鑰。更換時可直接貼上新金鑰。':
+    '金鑰已保留，直接選擇角色即可。共用裝置使用完請登出。':
     '登入成功後這台裝置會記住金鑰。共用裝置使用完請登出。';
 }
 function savedLogin(){
@@ -8051,6 +8053,7 @@ async function login(){
   const t=input.value.trim().replace(/\s+/g,'')||(input.dataset.saved==='1'?savedLogin()[0]:'');
   const r=document.getElementById('roleSelect').value;
   document.getElementById('loginAlert').classList.remove('show');
+  if(!Object.hasOwn(ROLES,r)){showLoginErr('請選擇角色');return;}
   if(!t){showLoginErr('請填入 Token');return;}
   if(!t.startsWith('ntn_')){showLoginErr('Token 需 <b>ntn_</b> 開頭');return;}
   const managerEntry=managerWorkstationLoginRequested();
@@ -8094,7 +8097,42 @@ async function login(){
   btn.disabled=false;btn.textContent='⚡ 進入系統';
 }
 function showLoginErr(msg){const el=document.getElementById('loginAlert');el.innerHTML=msg;el.className='alert alert-err show';}
-async function logout(){await finalizeLoginActivity();stopAutoSync();resetRoleSessionRefreshState();if(_onlineTimer){clearInterval(_onlineTimer);_onlineTimer=null;}stopLiveClock();localStorage.removeItem('lt');localStorage.removeItem('lr');localStorage.removeItem('ldn');sessionStorage.removeItem('lm_online_session');clearAdminRolePinSessions();useSavedLogin(false);TOKEN='';ROLE='';_loginLogPageId='';_loginLogSession='';_loginStartedAt=0;_loginVisibleMs=0;_loginTimeTick=0;_loginWasVisible=false;document.getElementById('loginScreen').style.display='flex';document.getElementById('app').style.display='none';}
+let endingRole=false;
+function switchErpRole(){return endErpRole(true);}
+function logout(){return endErpRole(false);}
+async function endErpRole(keepKey){
+  if(endingRole)return;
+  if(window._corderImportBusy||window._corderImportChecking){
+    showToast('訂單匯入作業尚未結束，請等結果確認後再操作。','warn');return;
+  }
+  if(keepKey&&(!ROLE||!TOKEN||isModalOpen())){
+    showToast('請先完成或關閉目前的表單，再切換角色。','warn');return;
+  }
+  endingRole=true;
+  stopAutoSync();stopLiveClock();
+  if(_onlineTimer){clearInterval(_onlineTimer);_onlineTimer=null;}
+  document.getElementById('app').style.display='none';
+  document.getElementById('loginScreen').style.display='flex';
+  const btn=document.getElementById('loginBtn');
+  btn.disabled=true;btn.textContent=keepKey?'切換角色中…':'登出中…';
+  try{
+    clearAdminRolePinSessions();
+    sessionStorage.removeItem('lm_online_session');
+    if(!keepKey)localStorage.removeItem('lt');
+    if(!keepKey||localStorage.getItem('lt')===TOKEN&&localStorage.getItem('lr')===ROLE){
+      localStorage.removeItem('lr');localStorage.removeItem('ldn');
+    }
+    await Promise.race([finalizeLoginActivity(),new Promise(resolve=>setTimeout(resolve,2500))]);
+    resetRoleSessionRefreshState();
+    TOKEN='';ROLE='';
+    useSavedLogin(!!savedLogin()[0]);
+    // Drop the previous role's in-memory data and old launch intent before re-entering.
+    location.replace(location.pathname);
+  }catch{
+    endingRole=false;
+    showLoginErr('無法完成切換或登出，請檢查瀏覽器儲存權限並重新整理。');
+  }
+}
 
 // ═══════════════════════════════════════════════
 // APP START
@@ -31054,6 +31092,10 @@ window.onload=async ()=>{
     if(resume){location.replace(station.target);return;}
     ROLE=r;
     await startApp();
+  }else if(t&&!r&&!warehouseOrderTarget()){
+    const select=document.getElementById('roleSelect');
+    select.prepend(new Option('請選擇角色','',false,true));
+    select.options[0].disabled=true;
   }
 };
 
@@ -31070,7 +31112,15 @@ function refreshProductionScreens(event){
   }
 }
 document.addEventListener('visibilitychange',refreshProductionScreens);
-window.addEventListener('storage',e=>{if(e.key==='erp-work-changed')refreshProductionScreens(e);});
+window.addEventListener('storage',e=>{
+  if(e.key==='erp-work-changed')refreshProductionScreens(e);
+  if(e.storageArea!==localStorage||endingRole||!['lt','lr',null].includes(e.key))return;
+  clearAdminRolePinSessions();
+  if(ROLE&&TOKEN){
+    document.getElementById('app').style.display='none';
+    location.reload();
+  }else if(!document.getElementById('tokenInput').value)useSavedLogin(!!savedLogin()[0]);
+});
 window.addEventListener('erp-work-changed',refreshProductionScreens);
 window.addEventListener('online',refreshProductionScreens);
 setInterval(refreshProductionScreens,20000);
