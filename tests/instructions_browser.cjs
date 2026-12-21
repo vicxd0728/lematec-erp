@@ -6,13 +6,13 @@ if(shots)fs.mkdirSync(shots,{recursive:true});
 async function check(browser,width){
   const f=await fixture();
   const options={viewport:{width,height:width<500?844:960},isMobile:width<500,hasTouch:width<500,serviceWorkers:'block'};
-  const ctx=await browser.newContext(options),mgr=await browser.newContext(options);
+  const ctx=await browser.newContext(options),mgr=await browser.newContext(options),office=await browser.newContext(options);
   const errors=[],writes=[];
   const page=await ctx.newPage();
   page.setDefaultTimeout(12000);
   page.on('pageerror',e=>errors.push(e.message));
   page.on('dialog',d=>d.accept(d.type()==='prompt'?'驗收覆核人':undefined));
-  let lose=true,offline=false,loseQuestion=true;
+  let lose=true,offline=false,loseQuestion=true,missPhoto=false;
   const shoot=async name=>{if(shots)await page.screenshot({path:path.join(shots,width+'-'+name+'.png')});};
   const intercept=async route=>{
     const r=route.request(),u=new URL(r.url()),file=u.pathname;
@@ -33,6 +33,9 @@ async function check(browser,width){
     if(r.method()==='GET'&&file==='/api/supply/jobs')return route.fulfill({json:{ok:true,rows:[]}});
     if(/^\/api\/(?:instructions|instruction-tasks|workstation\/(?:order|access|instructions))$/.test(file)){
       if(offline&&file.endsWith('/instructions'))return route.abort();
+      if(missPhoto&&file==='/api/workstation/instructions'&&u.searchParams.has('file')){
+        missPhoto=false;return route.abort();
+      }
       const req=new Request(r.url(),{method:r.method(),headers:r.headers(),body:r.postData()??undefined});
       const result=await f.send(req);
       if(r.method()==='POST'&&!u.searchParams.has('file')&&!u.searchParams.has('session')){
@@ -44,7 +47,7 @@ async function check(browser,width){
     }
     return route.abort();
   };
-  for(const context of [ctx,mgr])await context.route('**/*',intercept);
+  for(const context of [ctx,mgr,office])await context.route('**/*',intercept);
   try{
     const driveRow={id:f.parent.id,sku:f.parent.sku,folder:crypto.randomUUID(),sections:Array.from({length:7},()=>crypto.randomUUID())};
     await f.call('/api/instructions?drive=1','vic',{expected:0,rows:[driveRow]});
@@ -91,8 +94,37 @@ async function check(browser,width){
       assert.equal(await panel.locator('[data-include]:checked').count(),1);
     }
     await fits();await shoot('attachment');
+    const tool=async label=>({name:label+'.jpg',mimeType:'image/jpeg',buffer:Buffer.from(await page.evaluate(label=>{
+      const c=document.createElement('canvas');c.width=560;c.height=300;
+      const g=c.getContext('2d');g.fillStyle='#e3ebf1';g.fillRect(0,0,560,300);
+      g.fillStyle='#184258';g.font='bold 25px sans-serif';g.fillText('QA · '+label+'  /  合成示意',24,44);
+      g.fillStyle='#47627b';g.fillRect(65,145,430,90);g.fillStyle='#94b1c5';g.fillRect(65,145,430,60);
+      for(const x of [120,440]){g.fillStyle='#14384a';g.fillRect(x-18,100,36,72);g.fillStyle='#008779';g.beginPath();g.ellipse(x,100,18,8,0,0,Math.PI*2);g.fill();}
+      g.fillStyle='#c44410';g.font='bold 42px sans-serif';g.fillText(label==='定位銷'?'↑':'→',260,130);
+      return c.toDataURL('image/jpeg').split(',')[1];
+    },label),'base64')});
+    const firstTool=await tool('定位銷'),nextTool=await tool('固定座');
+    const clickPick=async(action,files)=>{
+      const pick=page.waitForEvent('filechooser');await button(action).click();await (await pick).setFiles(files);
+    };
+    await clickPick('tool-camera',firstTool);
+    const tools=panel.locator('[data-tool-view] img');
+    await tools.first().waitFor();
+    await panel.locator('[data-caption]').fill('定位銷朝上');
+    await clickPick('tool-album',[firstTool,nextTool]);
+    await tools.nth(1).waitFor();await see('重複照片沿用原檔');
+    assert.equal(await tools.count(),2);
+    await panel.locator('[data-detach]').last().click();await see('原檔仍在素材庫');
+    const files=(await f.call(f.path,'vic')).files.filter(x=>x.section===3);
+    assert.equal(files.length,2);
+    await panel.locator('[data-existing-tool]').selectOption(files.find(x=>x.name===nextTool.name).hash);
+    await tools.nth(1).waitFor();
+    assert.equal(await panel.locator('[data-caption]').first().inputValue(),'定位銷朝上');
+    await panel.locator('[data-caption]').last().fill('固定座缺口朝右');
+    await panel.locator('[data-tools]').evaluate(el=>el.closest('main').parentElement.scrollTop+=el.getBoundingClientRect().top-el.closest('dialog').getBoundingClientRect().top-150);
+    await fits();await shoot('tool-editor');
     await page.locator('[data-photo]').setInputFiles({name:'fixture.jpg',mimeType:'image/jpeg',buffer:Buffer.from(photo,'base64')});
-    await panel.locator('img').waitFor();
+    await panel.locator('.step img').waitFor();
     await fits();await button('save').click();await button('retry').click();
     await button('approve').waitFor();assert.equal(writes[0][1],writes[1][1]);
     assert.equal((await f.call(f.floor,'production')).current,null);
@@ -102,9 +134,16 @@ async function check(browser,width){
     await page.goto('https://erp.invalid/workstation/?order='+f.source.id);
     const card=page.locator('[data-wi-order]');
     await card.getByText(/核准版 V.2/).waitFor();
-    await shoot('order');await card.locator('[data-action=open]').click();
+    await shoot('order');missPhoto=true;await card.locator('[data-action=open]').click();
     await see('核對標示方向');await fits();assert.equal(await panel.locator('a[href*="drive.google.com"]').count(),0);
-    assert.equal(await panel.locator('img').evaluate(async img=>{await img.decode();return img.naturalWidth;}),360);
+    assert.equal(await panel.locator('.step img').evaluate(async img=>{await img.decode();return img.naturalWidth;}),360);
+    await panel.getByText('照片讀取失敗，點此重試').click();
+    await tools.nth(1).waitFor();await see('定位銷朝上');await see('固定座缺口朝右');
+    assert.equal(await tools.count(),2);assert.equal(await panel.locator('[data-detach]').count(),0);
+    await tools.first().scrollIntoViewIfNeeded();await fits();await shoot('tool-floor');
+    await tools.first().click();await panel.locator('figure.expanded').waitFor();await fits();
+    if(width<500)assert.ok(await tools.first().evaluate(img=>img.clientWidth>img.parentElement.clientWidth));
+    await tools.first().click();
     assert.equal(await button('edit').count(),0);
     assert.equal(await panel.locator('[data-upload]').count(),0);
     await panel.locator('[data-view-file]').click();
@@ -129,8 +168,8 @@ async function check(browser,width){
     await button('submitMessage').click();await see('已送達主管留言區');await see('待主管回覆');
     assert.equal(writes[3][1],writes[4][1]);
     await button('close').click();
-    await page.evaluate(()=>{localStorage.removeItem('lt');localStorage.removeItem('lr');});
-    const manager=await ctx.newPage();
+    // The operator stays signed in on a separate device while the manager replies.
+    const manager=await office.newPage();
     manager.setDefaultTimeout(12000);
     manager.on('pageerror',e=>errors.push(e.message));
     await manager.goto('https://erp.invalid/');
@@ -187,6 +226,7 @@ async function check(browser,width){
     f.line.quantity=0.01;
     await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
     await see('內容已變更');assert.equal(await panel.getByText('核對標示方向').count(),0);
+    assert.equal(await tools.count(),0);
     assert.equal(await panel.locator('textarea[readonly]').inputValue(),'尚未送出的問題');
     assert.equal(await button('submitMessage').count(),0);
     await button('close').click();
@@ -274,6 +314,7 @@ async function check(browser,width){
     await button('close').click();
     f.source.erpStatus='已完成';
     await page.getByText('返回清單',{exact:true}).first().click();
+    await page.getByRole('button',{name:'正常版',exact:true}).click();
     await page.getByPlaceholder('搜尋單號、料號或產線').fill(f.source.number);
     await page.locator('.ws-extra summary').click();await page.getByText('查歷史留言',{exact:true}).click();
     await see('已核對 V.4');
@@ -287,9 +328,9 @@ async function check(browser,width){
   }catch(e){
     console.error(errors,await page.evaluate(()=>[document.querySelector('[data-wi-panel]')?.shadowRoot?.querySelector('dialog')?.innerText,document.querySelector('[data-wi-order]')?.shadowRoot?.querySelector('.strip')?.innerText,document.body.innerText.slice(-240)]));
     await shoot('fail');throw e;
-  }finally{await mgr.close();await ctx.close();f.close();}
+  }finally{await office.close();await mgr.close();await ctx.close();f.close();}
 }
 (async()=>{
   const browser=await chromium.launch({channel:'chrome',headless:true});
-  try{for(const width of [1366,390,360])await check(browser,width);}finally{await browser.close();}
+  try{for(const width of [1366,820,390,360])await check(browser,width);}finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

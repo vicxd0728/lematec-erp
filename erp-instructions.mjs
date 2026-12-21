@@ -66,6 +66,18 @@ function validateDoc(raw){
     return step;
   });
   if(raw.files?.length)doc.files=raw.files;
+  // Only references resolved against this product's attachment list may appear inline.
+  if(raw.toolPhotos!==undefined){
+    const photos=raw.toolPhotos,seen=new Set();
+    if(!Array.isArray(photos)||photos.length>30)fail(400,'請核對治具照片，每版附件合計最多 30 個。');
+    if(photos.length)doc.toolPhotos=photos.map(p=>{
+      const file=doc.files?.find(f=>f.hash===p?.hash);
+      if(!file||!fileKey(p.hash)||seen.has(p.hash)||!['image/jpeg','image/png','image/webp'].includes(file.mime))
+        fail(400,'治具照片須為本版已選取且不重複的圖片，請重新選擇。');
+      seen.add(p.hash);
+      return {hash:p.hash,caption:string(p.caption??'',120)};
+    });
+  }
   if(utf8(JSON.stringify(doc)).length>1150000)fail(413,'內容超過 1.15 MB，請減少照片或改用影片連結。');
   return doc;
 }

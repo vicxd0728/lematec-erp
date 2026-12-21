@@ -21,6 +21,19 @@
     .hint,small{font-size:14px;color:#425e69} .flag,.warn{padding:10px 12px;border-radius:9px;background:#dcf4ec;color:#135543;margin-bottom:10px;font-weight:600}
     .warn{background:#fff0d9;color:#773300}
     .step{border-left:4px solid #008777}.step b{color:#006558}
+    .fixtures{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,275px),1fr));gap:12px}
+    .fixtures figure{margin:0;border:1px solid #cedee2;border-radius:12px;padding:10px;min-width:0;background:#f6fafb}
+    .fixtures figcaption{font-weight:650;overflow-wrap:anywhere}
+    .fixtures img{margin:0;width:100%;object-fit:contain;max-height:36vh;background:#eaf1f3}
+    .fixtures [data-tool-view]{display:block;width:100%;padding:4px;margin:4px 0 8px;overflow:auto}
+    .fixtures [data-tool-view]:has(img)::after{content:'點圖放大';font-size:14px;color:#006558}
+    .fixtures figure.expanded{grid-column:1/-1}
+    .fixtures .expanded img{max-height:none}
+    .fixtures .expanded [data-tool-view]::after{content:'點圖縮小'}
+    @media(max-width:680px){
+      .fixtures .expanded img{width:200%;max-width:none}
+      .fixtures .expanded [data-tool-view]::after{content:'左右滑動查看 · 點圖縮小';position:sticky;left:0}
+    }
     .line{border-top:1px solid #e0ebee;display:flex;justify-content:space-between;gap:10px;padding:8px 0}
     .line>strong{flex-shrink:0} span,b,p,main,section{overflow-wrap:anywhere}p{white-space:pre-wrap}
     button,input,textarea,select{font:inherit;max-width:100%;min-height:44px;border:1px solid #94adb5;border-radius:9px;padding:8px 12px;background:white;color:#153847}
@@ -44,9 +57,22 @@
     p.parts.map(i=>`<div class="line"><span><b>${esc(i.sku)}</b> ${i.type?'<small>'+esc(i.type)+'</small> ':''}${i.name!==i.sku?esc(i.name):''}</span><strong>× ${i.qty} ${esc(i.unit)}</strong></div>`).join('')||'<p>尚無子件，請先核對產品 BOM。</p>'}</details>`;
   const fields={author:'整理人',prepared:'前置作業',tools:'工具與治具',checks:'品檢條件',pack:'包裝與交接',exception:'異常處理'};
   const info=(name,value)=>value?'<h3>'+name+'</h3><p>'+esc(value)+'</p>':'';
+  const imageFile=f=>['image/jpeg','image/png','image/webp'].includes(f?.mime);
+  function fixtures(d,editing=false){
+    return '<div class="fixtures">'+(d.toolPhotos||[]).map(({hash,caption},i)=>{
+      const f=d.files?.find(x=>x.hash===hash);
+      if(!imageFile(f))return '<p class="warn">治具照片無法核對，請通知主管。</p>';
+      return `<figure><button type="button" data-tool-view="${esc(hash)}" aria-label="查看治具照片 ${i+1}">讀取照片中…</button>
+        <figcaption>${editing?esc(f.name):esc(caption||f.name)}</figcaption>
+        ${editing?`<label>照片說明<input data-caption="${i}" maxlength="120" placeholder="例：定位銷朝上" value="${esc(caption)}"></label>
+          <button type="button" class="danger" data-detach="${i}">從本版移除</button>`:''}</figure>`;
+    }).join('')+'</div>';
+  }
   function guide(c,feedback=false){
     const d=c.doc;
-    return (d.files?.length?'<section><h3>本版附件</h3><div class="row">'+d.files.map(openFile).join('')+'</div></section>':'')+`<section>${info('開工前確認',d.prepared)}${info(fields.tools,d.tools)}</section>
+    const files=d.files?.filter(f=>!d.toolPhotos?.some(p=>p.hash===f.hash));
+    return (files?.length?'<section><h3>本版附件</h3><div class="row">'+files.map(openFile).join('')+'</div></section>':'')+`<section>${info('開工前確認',d.prepared)}${info(fields.tools,d.tools)}
+      ${d.toolPhotos?.length?(d.tools?'':'<h3>工具與治具</h3>')+fixtures(d):''}</section>
       ${d.steps.map((s,i)=>`<section class="step"><b>步驟 ${i+1} ／ ${d.steps.length}</b><h2>${esc(s.action)}</h2>
       ${s.photo?`<img alt="步驟 ${i+1} 示意" src="${esc(s.photo)}">`:''}
       ${info('操作重點',s.point)}${info('原因與常見錯誤',s.why)}
@@ -451,6 +477,12 @@
           bom(d.product,'工單產品 BOM',!d.current)+(d.current?guide(d.current,true):''));
         if(!ui.ok())return;
         const box=ui.main.querySelector('[data-questions]');
+        const readApproved=async (hash,offset)=>{
+          const r=await load('&file='+hash+'&version='+d.current.n+'&offset='+offset);
+          if(!r.ok||r.data.orderId!==source.id||r.data.version!==d.current.n)throw Error(r.data.error||'請從原工單重新開啟。');
+          return r.data;
+        };
+        if(d.current)showTools(ui,d.current.doc,readApproved);
         if(d.candidate){
           const c=d.candidate,pane=document.createElement('section');
           pane.innerHTML=`<details><summary>主管核對本批新版 · ${esc(d.batch.label)} → V.${c.version}</summary>
@@ -458,7 +490,10 @@
             ${guide({...c,at:c.at})}
             <label>本批適用原因<input maxlength="400"></label>${btn('adopt','確認本批採用新版','primary')}</details>`;
           box.after(pane);
-          const reason=pane.querySelector('input'),apply=pane.querySelector('button');
+          pane.querySelectorAll('[data-tool-view],[data-view-file]').forEach(b=>{
+            b.disabled=true;b.textContent='請至 ERP 核對新版附件';
+          });
+          const reason=pane.querySelector('input'),apply=pane.querySelector('[data-action=adopt]');
           let op;
           apply.onclick=async()=>{
             if(!ui.ok()||apply.disabled)return;
@@ -480,11 +515,7 @@
         if(d.cache.get()||report){box.hidden=false;feedbackPanel(ui,box,load,d);if(report)box.scrollIntoView({block:'start'});}
         ui.main.onclick=e=>{
           const hash=e.target.dataset.viewFile;
-          if(hash)return previewFile(ui,e.target,d.current?.doc?.files?.find(f=>f.hash===hash),async offset=>{
-            const r=await load('&file='+hash+'&version='+d.current.n+'&offset='+offset);
-            if(!r.ok||r.data.orderId!==source.id||r.data.version!==d.current.n)throw Error(r.data.error||'請從原工單重新開啟。');
-            return r.data;
-          });
+          if(hash)return previewFile(ui,e.target,d.current?.doc?.files?.find(f=>f.hash===hash),offset=>readApproved(hash,offset));
           const ask=e.target.dataset.ask;
           if(!ask&&e.target.dataset.action!=='questions')return;
           if(box.hidden){box.hidden=false;feedbackPanel(ui,box,load,d);}
@@ -570,11 +601,7 @@
       offset=result.offset;k=result.k;
     }
   }
-  async function previewFile(ui,button,f,read){
-    if(!f||button.disabled)return;
-    if(button.nextElementSibling?.dataset.wiPreview){button.nextElementSibling.remove();return;}
-    button.disabled=true;
-    try{
+  async function fileURL(ui,button,f,read){
       const blocks=[];
       for(let offset=0;offset<f.size;){
         if(!ui.ok()||!button.isConnected)return;
@@ -588,9 +615,50 @@
         blocks.push(new Blob([bytes]));offset+=bytes.length;
       }
       if(!ui.ok()||!button.isConnected)return;
-      const box=document.createElement('div');box.dataset.wiPreview='1';box.style.width='100%';
       const url=URL.createObjectURL(new Blob(blocks,{type:f.mime}));
       (ui.root.urls??=new Set()).add(url);
+      return url;
+  }
+  function showTools(ui,doc,read){
+    const cache=ui.root.toolURLs??=new Map(),pending=[];
+    for(const button of ui.main.querySelectorAll('[data-tool-view]')){
+      const hash=button.dataset.toolView,f=doc.files.find(x=>x.hash===hash);
+      const load=async()=>{
+        if(!ui.ok()||!button.isConnected||button.disabled)return;
+        button.disabled=true;button.textContent='讀取照片中…';
+        try{
+          const url=cache.get(hash)||await fileURL(ui,button,f,offset=>read(hash,offset));
+          if(!url||!ui.ok()||!button.isConnected)return;
+          const img=new Image();img.alt=f.name;img.src=url;await img.decode();
+          if(!ui.ok()||!button.isConnected)return;
+          cache.set(hash,url);button.replaceChildren(img);
+          button.setAttribute('aria-label','放大治具照片 '+f.name);
+          button.onclick=()=>{
+            const large=button.closest('figure').classList.toggle('expanded');
+            button.setAttribute('aria-label',(large?'縮小':'放大')+'治具照片 '+f.name);
+            button.scrollIntoView({block:'nearest'});
+          };
+        }catch{
+          button.textContent='照片讀取失敗，點此重試';
+          button.setAttribute('aria-label','重試讀取治具照片 '+f.name);
+        }finally{button.disabled=false;}
+      };
+      button.onclick=load;
+      if(f.size>15000000)button.textContent='點開大圖 · '+Math.ceil(f.size/1048576)+' MB';
+      else pending.push(load);
+    }
+    // Bound simultaneous Drive reads when a guide contains many full-size photos.
+    const next=async()=>{while(pending.length)await pending.shift()();};
+    next();next();
+  }
+  async function previewFile(ui,button,f,read){
+    if(!f||button.disabled)return;
+    if(button.nextElementSibling?.dataset.wiPreview){button.nextElementSibling.remove();return;}
+    button.disabled=true;
+    try{
+      const url=await fileURL(ui,button,f,read);
+      if(!url)return;
+      const box=document.createElement('div');box.dataset.wiPreview='1';box.style.width='100%';
       if(f.mime==='application/pdf'){
         const link=document.createElement('a');link.href=url;link.download=f.name;link.textContent='下載 PDF 檢視';box.append(link);
         const frame=document.createElement('iframe');frame.title=f.name;frame.style.cssText='width:100%;height:55vh;border:0';frame.src=url;box.append(frame);
@@ -616,7 +684,8 @@
       '<input hidden type="file" style="display:none" multiple data-upload accept=".png,.jpg,.jpeg,.webp,.pdf,.mp4"><button type="button" data-action="choose-file" class="primary" style="min-height:46px">上傳附件</button></div>'+
       '<small>JPG、PNG、WebP、PDF、MP4 · '+(state.cloud?'直接傳到 Drive，單檔最多 16 GB。中斷請重選原檔續傳。':'每檔最多 6 MB')+'</small><p data-file-status role="status" style="overflow-wrap:anywhere"></p>'+
       files.map(f=>'<div class="line" style="flex-wrap:wrap"><div class="grow">'+
-        (doc?'<label><input type="checkbox" data-include="'+f.hash+'" '+(doc.files?.some(x=>x.hash===f.hash)?'checked':'')+'> 隨本版發布</label>':'')+
+        (doc?'<label><input type="checkbox" data-include="'+f.hash+'" '+(doc.files?.some(x=>x.hash===f.hash)?'checked':'')+
+          (doc.toolPhotos?.some(p=>p.hash===f.hash)?' disabled> 治具照片 · 已隨本版選取':'> 隨本版發布')+'</label>':'')+
         '<small>'+labels[f.section-1]+' · '+date(f.created)+' · '+(f.synced?'Drive 已同步':'待同步至 Drive')+'</small><br>'+openFile(f)+'</div></div>').join('')+'</section>';
   }
   function inventory(id,refresh,revision){
@@ -624,6 +693,36 @@
     const ui=panel(revision?.valid||(()=>TOKEN===owner&&ROLE===role),revision?'指導書修訂 · 留言 #'+revision.issue:'工作指導書');
     const {main,render,ok,error}=ui;
     let state,doc,pending;
+    const readTool=(hash,offset)=>query(0,null,hash,offset);
+    function addTool(f){
+      if(!imageFile(f))throw Error('請選擇此成品的 JPG、PNG 或 WebP 照片。');
+      if(doc.toolPhotos?.some(p=>p.hash===f.hash))return;
+      if(!doc.files?.some(x=>x.hash===f.hash)){
+        if(doc.files?.length>=30)throw Error('本版附件已達 30 個，請先取消其他附件，再從素材庫選取照片。');
+        (doc.files??=[]).push(f);
+      }
+      (doc.toolPhotos??=[]).push({hash:f.hash,caption:''});
+    }
+    function toolEditor(){
+      const available=(state.files||[]).filter(f=>imageFile(f)&&!doc.toolPhotos?.some(p=>p.hash===f.hash));
+      return `<div data-tools><h3>治具照片</h3>
+        ${state.drive?.id===id&&!state.driveError?`<div class="row">
+        <input hidden style="display:none" type="file" data-tool-upload="camera" accept="image/jpeg,image/png,image/webp" capture="environment">
+        <input hidden style="display:none" type="file" data-tool-upload="album" accept="image/jpeg,image/png,image/webp" multiple>
+        ${btn('tool-camera','拍照','primary')}${btn('tool-album','選照片')}
+        ${available.length?`<select data-existing-tool aria-label="從素材庫選治具照片"><option value="">從素材庫選照片</option>${available.map(f=>`<option value="${f.hash}">${esc(f.name)}</option>`).join('')}</select>`:''}</div>
+        <p class="hint">新照片存入「${esc(state.product.sku)} / 03 前置作業」。自動加入本版，儲存草稿並核准後現場才看得到。移除不會刪除原檔。</p>`:
+        '<p class="warn">成品資料夾尚未就緒，請稍後重開指導書。</p>'}
+        <p data-tool-status role="status"></p>${fixtures(doc,true)}</div>`;
+    }
+    function refreshTools(msg=''){
+      const archive=main.querySelector('[data-archive]'),section=archive?.querySelector('[data-section]')?.value;
+      if(archive)archive.outerHTML=drivePanel(state,doc);
+      if(section)main.querySelector('[data-section]').value=section;
+      main.querySelector('[data-tools]').outerHTML=toolEditor();
+      main.querySelector('[data-tool-status]').textContent=msg;
+      showTools(ui,doc,readTool);
+    }
     const endpoint=revision?null:PROXY+'/api/instructions?material='+encodeURIComponent(id);
     async function query(version=0,command,file='',offset=0){
       const extra=file?'&file='+encodeURIComponent(file)+'&offset='+offset:'';
@@ -651,7 +750,13 @@
       const {product:p,current:c,version,history,active,changed,editable}=state;
       doc=null;ui.dirty(false);
       const top=productTitle(p)+(c?.issue?'<p>此版本關聯留言 #'+esc(c.issue)+'</p>':'');
-      if(!editable)return render(top+'<p class="'+(c?'flag':'warn')+'">'+esc(status(state))+'</p>'+bom(p,'目前 BOM',!c)+(c?guide(c):''));
+      if(!editable){
+        render(top+'<p class="'+(c?'flag':'warn')+'">'+esc(status(state))+'</p>'+bom(p,'目前 BOM',!c)+(c?guide(c):''));
+        main.querySelectorAll('[data-tool-view],[data-view-file]').forEach(b=>{
+          b.disabled=true;b.textContent='請從對應工單查看核准附件';
+        });
+        return;
+      }
       const current=c?.n===version,stale=c?.doc&&c.bom!==p.fingerprint;
       render(top+`<div class="${!active||changed?'warn':'flag'}">${changed?'BOM 已變更，現場已停止顯示舊版。':active?'現場核准版 V.'+active.n:'尚無核准版，現場只顯示 BOM。'}</div>
         ${bom(p,'目前 BOM',!c)}${drivePanel(state)}
@@ -663,6 +768,7 @@
           ${active?btn('withdraw','撤下現場 V.'+active.n,'danger'):''}</div>
           <p class="hint">${p.canAuthor?'儲存草稿不會發布。僅適用此料號的通用作業，客製差異請另核對。':'僅有 BOM 的組裝成品可建立指導書。S- 商品、半成品、零件及無 BOM 的料件僅供查閱。'}</p>
         </section>${c?.doc?'<h3>'+labels[c.kind]+' V.'+c.n+' · '+esc(c.product.sku)+'</h3>'+guide(c):''}`);
+      if(c?.doc)showTools(ui,c.doc,readTool);
     }
     function editor(){
       ui.dirty(true);
@@ -670,7 +776,7 @@
       const section=keys=>keys.map(k=>field(k,fields[k],doc[k])).join('');
       render(productTitle(state.product)+bom(state.product)+drivePanel(state,doc)+`
         <details><summary>從本機草稿匯入</summary><p class="hint">僅接受同料號的指導書 JSON。匯入後請依現行 BOM 重新核對。</p><input type="file" accept=".json" data-import></details>
-        <section>${section(['author','prepared','tools'])}</section>
+        <section>${section(['author','prepared','tools'])}${toolEditor()}</section>
         ${doc.steps.map((s,i)=>`<section class="step" data-index="${i}"><div class="row"><h3 class="grow">步驟 ${i+1}</h3>
           ${i?btn('up','上移'):''}${i<doc.steps.length-1?btn('down','下移'):''}${doc.steps.length>1?btn('remove','移除','danger'):''}</div>
           ${field('action','操作內容',s.action,i)}${field('point','操作重點',s.point,i)}${field('why','原因與常見錯誤',s.why,i)}
@@ -679,6 +785,7 @@
           <label>步驟照片<input type="file" accept="image/jpeg,image/png,image/webp" data-photo></label></section>`).join('')}
         ${btn('add','＋ 新增步驟')}<section>${section(['checks','pack','exception'])}</section>
         <div class="bar row">${btn('save','儲存草稿','primary')}${btn('download','備份草稿')}${btn('cancel','取消')}</div>`);
+      showTools(ui,doc,readTool);
     }
     async function save(payload){
       if(!pending)pending={...payload,expected:state.version,op:crypto.randomUUID(),fingerprint:state.product.fingerprint};
@@ -700,10 +807,16 @@
     }
     main.oninput=e=>{
       const {step,field}=e.target.dataset;
+      if(e.target.hasAttribute('data-caption'))doc.toolPhotos[Number(e.target.dataset.caption)].caption=e.target.value;
       if(field)(step===''?doc:doc.steps[Number(step)])[field]=e.target.value;
     };
     main.onchange=async e=>{
       const t=e.target;
+      if(t.hasAttribute('data-existing-tool')){
+        if(t.value)try{addTool(state.files.find(f=>f.hash===t.value));refreshTools('已加入本版，請儲存草稿。');}
+        catch(e){t.value='';error(e.message);}
+        return;
+      }
       if(t.hasAttribute('data-section'))return;
       if(t.dataset.include){
         doc.files=state.files.filter(f=>main.querySelector('[data-include="'+f.hash+'"]')?.checked);
@@ -715,27 +828,41 @@
       ui.busy(true);
       try{
         const f=t.files[0];
-        if(t.hasAttribute('data-upload')){
-          const section=Number(main.querySelector('[data-section]').value);
+        const tool=t.hasAttribute('data-tool-upload');
+        if(tool||t.hasAttribute('data-upload')){
+          const section=tool?3:Number(main.querySelector('[data-section]').value);
           const files=Array.from(t.files),send=body=>query(0,body,'upload');
           let count=0,same=0;
           try{
             for(const file of files){
               const update=msg=>{
                 if(!ok()||!t.isConnected)throw Error('已離開上傳畫面。');
-                main.querySelector('[data-file-status]').textContent=(count+1)+' / '+files.length+' · '+file.name+' · '+msg;
+                main.querySelector(tool?'[data-tool-status]':'[data-file-status]').textContent=(count+1)+' / '+files.length+' · '+file.name+' · '+msg;
               };
               update('準備上傳');
+              if(tool){
+                if(!imageFile({mime:file.type})||!/\.(?:jpe?g|png|webp)$/i.test(file.name))throw Error('請選擇 JPG、PNG 或 WebP 治具照片。');
+                if(doc.files?.length>=30)throw Error('本版附件已達 30 個，請先取消其他附件。');
+                try{(await createImageBitmap(file)).close();}catch{throw Error('無法讀取治具照片，請重新拍攝或選擇其他圖片。');}
+              }
               if(!state.cloud&&(!file.size||file.size>6291456))throw Error('請選擇 6 MB 以內的非空檔案。');
               const result=state.cloud?await cloudUpload(file,section,send,update):
                 await send({data:await encodePart(file),section,name:file.name});
               if(!result.saved||result.file?.id!==id)throw Error('請重開指導書確認附件。');
               state.files=[result.file,...(state.files||[]).filter(x=>x.hash!==result.file.hash)];
+              if(tool)addTool(result.file);
               count++;if(result.duplicate)same++;
             }
           }finally{
-            if(ok()&&t.isConnected){
+            if(ok()&&t.isConnected&&tool){
+              refreshTools((count?'已選取 '+count+' 張，請儲存草稿。':'')+(same?'重複照片沿用原檔。':'')+
+                (count<files.length?'尚有 '+(files.length-count)+' 張未確認。':''));
+            }else if(ok()&&t.isConnected){
               main.querySelector('[data-archive]').outerHTML=drivePanel(state,doc);
+              if(doc){
+                main.querySelector('[data-tools]').outerHTML=toolEditor();
+                showTools(ui,doc,readTool);
+              }
               main.querySelector('[data-section]').value=String(section);
               main.querySelector('[data-file-status]').textContent=(count-same?((state.cloud?'Drive 已確認':'ERP 已儲存')+' '+(count-same)+' 份。'):'')+
                 (same?'相同內容已存在，沿用原分類 '+same+' 份。':'')+
@@ -751,6 +878,14 @@
             d.steps.some(s=>!s||typeof s.action!=='string'||s.photo&&!/^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]+=*$/.test(s.photo)))
             throw Error('草稿格式或料號不符，示範資料也不可匯入。');
           if(d.scope?.trim())throw Error('含限定適用範圍，請先人工確認是否能作為此料號的通用版。');
+          if(d.files!==undefined){
+            if(!Array.isArray(d.files))throw Error('附件格式錯誤。');
+            d.files=d.files.map(f=>state.files?.find(x=>x.hash===f?.hash));
+            if(d.files.some(f=>!f))throw Error('無法核對本成品附件，請先確認素材庫。');
+          }
+          if(d.toolPhotos!==undefined&&(!Array.isArray(d.toolPhotos)||d.toolPhotos.some(p=>
+            !imageFile(d.files?.find(f=>f.hash===p?.hash))||typeof p.caption!=='string'||p.caption.length>120)))
+            throw Error('治具照片或說明無法核對，請重新選擇。');
           if(!confirm('匯入將取代畫面中尚未儲存的編輯，確定繼續？'))return;
           doc=d;
         }else doc.steps[index].photo=await compress(f);
@@ -761,6 +896,12 @@
     main.onclick=e=>{
       const a=e.target.dataset.action;
       if(!ok()||main.inert)return;
+      if(e.target.hasAttribute('data-detach')){
+        const [removed]=doc.toolPhotos.splice(Number(e.target.dataset.detach),1);
+        doc.files=doc.files.filter(f=>f.hash!==removed.hash);
+        return refreshTools('已從本版移除，原檔仍在素材庫。');
+      }
+      if(a==='tool-camera'||a==='tool-album')return main.querySelector('[data-tool-upload="'+a.slice(5)+'"]').click();
       const hash=e.target.dataset.viewFile;
       if(hash)return previewFile(ui,e.target,state.files?.find(f=>f.hash===hash),offset=>query(0,null,hash,offset));
       if(a==='choose-file')return main.querySelector('[data-upload]').click();
