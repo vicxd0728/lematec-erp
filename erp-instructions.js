@@ -1,6 +1,8 @@
 // Shared inventory editor and read-only, original-order viewer.
 (()=>{
   'use strict';
+  const build=document.currentScript?.src&&new URL(document.currentScript.src).searchParams.get('build');
+  const pdfModule='/erp-instruction-pdf.js'+(build?'?build='+encodeURIComponent(build):'');
   const esc=value=>String(value??'').replace(/[&<>"']/g,s=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[s]));
   const labels={draft:'草稿',publish:'核准版',withdraw:'已撤下'};
   const date=ms=>new Date(ms).toLocaleString('zh-TW',{hour12:false,timeZone:'Asia/Taipei'});
@@ -572,7 +574,7 @@
       const r=new FileReader();r.onload=()=>resolve(r.result.split(',')[1]);r.onerror=()=>reject(Error('無法讀取原檔。'));r.readAsDataURL(blob);
     });
   }
-  async function cloudUpload(f,section,send,status){
+  async function cloudUpload(f,section,send,status,archive=false){
     if(f.size<12||f.size>16384*chunkSize)throw Error('請選擇完整的檔案，最大 16 GB。');
     const slice=offset=>f.slice(offset,offset+chunkSize);
     const parts=[];
@@ -594,7 +596,7 @@
           await new Promise(r=>setTimeout(r,1200*(attempt+1)));
         }
       }
-      if(result.saved&&result.file?.size===f.size)return result;
+      if(result.saved&&(result.file?.size===f.size||archive&&result.duplicate))return result;
       if(result.total!==f.size||!result.k||(k&&k!==result.k)||!Number.isSafeInteger(result.offset)||
          result.offset%chunkSize||result.offset<0||result.offset>=f.size||(result.offset<=offset&&++restarts>1))
         throw Error('尚未收到完整回執，請重新選擇原檔續傳。');
@@ -746,6 +748,37 @@
       try{state=await query(v);view();}
       catch(e){render('<p class="warn">'+esc(e.status?e.message:'讀取失敗，請檢查連線後重新讀取。')+'</p>'+btn('reload','重新讀取'));}
     }
+    function pdfPanel(){
+      const {current:c,active,pdf,changed}=state;
+      if(!active||changed)return '';
+      if(c?.n!==active.n)return btn('current-guide','查看核准版與 PDF · V.'+active.n);
+      if(c.kind!=='publish')return '';
+      if(pdf)return '<section><strong>PDF 已歸檔 · V.'+c.n+'</strong><p>Google Drive ／ '+esc(c.product.sku)+' ／ 07 正式核准版</p>'+openFile(pdf)+'</section>';
+      const ready=state.cloud&&state.drive?.id===id&&!state.driveError;
+      return '<section><p data-pdf-status role="status" class="warn">已核准 · PDF 待歸檔'+
+        (ready?'。請保持視窗開啟至歸檔完成。</p>'+btn('archive','補存核准版 PDF'):
+        '。請待 Drive 連線與成品資料夾就緒後重新讀取。</p>'+btn('reload','重新讀取'))+'</section>';
+    }
+    async function archivePDF(){
+      const status=main.querySelector('[data-pdf-status]'),c=state.current;
+      if(!status||!state.cloud||!ok()||state.pdf||state.changed||!c||c.n!==state.active?.n||state.driveError||state.drive?.id!==id)return;
+      ui.busy(true);
+      const update=message=>{status.textContent='已核准 · PDF 歸檔中，請勿關閉。'+message;};
+      try{
+        update('正在排版與核對照片…');
+        const {makeGuide}=await import(pdfModule);
+        const blob=await makeGuide(c,f=>fileURL(ui,status,f,offset=>readTool(f.hash,offset)));
+        if(!ok()||!status.isConnected)return;
+        const result=await cloudUpload(new File([blob],'approved.pdf',{type:blob.type}),7,
+          body=>query(0,{...body,pdfVersion:c.n},'upload'),update,true);
+        const next=await query(c.n);
+        if(!next.pdf?.synced||next.pdf.id!==id||next.pdf.hash!==result.file?.hash||next.pdf.section!==7||
+          next.pdf.mime!=='application/pdf'||next.current?.n!==c.n)throw Error('歸檔回執待核對。');
+        state=next;view();
+      }catch(e){
+        status.textContent='已核准 · PDF 待歸檔。'+(e.status?e.message:'請檢查網路、圖片和 Drive 連線。')+' 重新讀取或補存 PDF 即可，無須再次發布。';
+      }finally{ui.busy(false);}
+    }
     function view(){
       const {product:p,current:c,version,history,active,changed,editable}=state;
       doc=null;ui.dirty(false);
@@ -759,7 +792,7 @@
       }
       const current=c?.n===version,stale=c?.doc&&c.bom!==p.fingerprint;
       render(top+`<div class="${!active||changed?'warn':'flag'}">${changed?'BOM 已變更，現場已停止顯示舊版。':active?'現場核准版 V.'+active.n:'尚無核准版，現場只顯示 BOM。'}</div>
-        ${bom(p,'目前 BOM',!c)}${drivePanel(state)}
+        ${pdfPanel()}${bom(p,'目前 BOM',!c)}${drivePanel(state)}
         ${history.length?`<select aria-label="版本紀錄">${history.map(h=>`<option value="${h.n}" ${h.n===c.n?'selected':''}>V.${h.n} · ${labels[h.kind]} · ${date(h.at)}</option>`).join('')}</select>`:''}
         ${!current&&c?'<p class="warn">歷史紀錄，非最新版本。</p>':''}
         ${stale?'<p class="warn">此版用料與現況不同。請比對新舊 BOM 後另存草稿。</p>'+bom(c.product,'本版原始 BOM',true):''}
@@ -791,11 +824,13 @@
       if(!pending)pending={...payload,expected:state.version,op:crypto.randomUUID(),fingerprint:state.product.fingerprint};
       ui.busy(true);
       try{
-        await query(0,pending);
-        refresh?.();
+        const publish=pending.kind==='publish',receipt=await query(0,pending);
         pending=null;ui.dirty(false);
-        await read();
+        refresh?.();
+        await read(publish?receipt.saved:0);
+        if(publish&&state?.current?.n===receipt.saved)await archivePDF();
       }catch(e){
+        if(!pending)return render('版本已儲存，請重新核對。'+btn('reload','重新讀取'));
         if(e.status&&e.status<500){
           pending=null;
           if(main.querySelector('[data-action=retry]')){if(doc)editor();else view();}
@@ -903,12 +938,14 @@
       }
       if(a==='tool-camera'||a==='tool-album')return main.querySelector('[data-tool-upload="'+a.slice(5)+'"]').click();
       const hash=e.target.dataset.viewFile;
-      if(hash)return previewFile(ui,e.target,state.files?.find(f=>f.hash===hash),offset=>query(0,null,hash,offset));
+      if(hash)return previewFile(ui,e.target,state.pdf?.hash===hash?state.pdf:state.files?.find(f=>f.hash===hash),offset=>query(0,null,hash,offset));
       if(a==='choose-file')return main.querySelector('[data-upload]').click();
       if(!a)return;
       const i=Number(e.target.closest('[data-index]')?.dataset.index);
       switch(a){
         case 'reload':return read();
+        case 'archive':return archivePDF();
+        case 'current-guide':return read(state.active.n);
         case 'edit':doc=structuredClone(state.current?.doc||{steps:[{}]});return editor();
         case 'cancel':if(confirm('捨棄未儲存的修改？'))view();return;
         case 'add':if(doc.steps.length>=50)return error('最多 50 個步驟。');doc.steps.push({});break;
@@ -925,7 +962,7 @@
         case 'retry':return save();
         case 'approve':{
           const reviewer=prompt('請輸入覆核人姓名。')?.trim();
-          if(reviewer&&confirm('確認 '+state.product.sku+' 草稿 V.'+state.version+' 已核對目前 BOM、步驟與品檢條件，適用此料號所有工單，立即發布？'))
+          if(reviewer&&confirm('確認 '+state.product.sku+' 草稿 V.'+state.version+' 已核對目前 BOM、步驟與品檢條件，適用此料號所有工單，立即發布？'+(state.cloud?'\n發布後將產生 PDF 並存至 Drive，請保持視窗開啟。':'\nDrive 尚未連線，發布後請另行補存 PDF。')))
             return save({kind:'publish',reviewer,confirmed:true});
           return;
         }

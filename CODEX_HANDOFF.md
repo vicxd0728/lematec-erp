@@ -1,5 +1,11 @@
 # LEMATEC ERP Codex Handoff
 
+## 指導書核准版 PDF（基準 41d7594）
+
+Vic 或廠長按發布後，由同一瀏覽器讀取核准回執所指的版本，以 erp-instruction-pdf.js 及 icons/wi-lematec.png 排版 A4 PDF。歸檔到該成品 Drive 第 7 區。當 PDF 待歸檔，從 ERP 指導書查看現行核准版，補存或重新讀取即可。不可再發布來重試。未回填歷史版本。現場仍由工單依適用版讀取，沒有新增 Drive 分享權限。測試使用 tests/instruction_cloud.cjs 與 QA_CLOUD=1/0 的 tests/instructions_browser.cjs。
+
+回退先停止核准與補存，前端和 Worker 一起回到 41d7594，保留所有已產生的檔案與回執。上線時確認 Worker 先就緒，Pages 同步發布指導書腳本、PDF 模組和品牌圖。
+
 ## 工作指導書的工具與治具照片（基準 a066fee）
 
 ERP 進度中心 → 工作指導書 → 成品 → 編輯草稿。Vic、廠長經原主管驗證後可拍照、選多張或重用該成品素材，逐張填說明。新檔走原上傳流程，預設 03 前置作業。相同內容沿用原分類。照片立即進素材庫，須儲存草稿並覆核發布才會顯示於符合版本與 BOM 的工單。移除只取消本版選取，原檔及舊版不刪除。

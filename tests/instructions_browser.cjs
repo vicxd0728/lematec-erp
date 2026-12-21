@@ -12,11 +12,12 @@ async function check(browser,width){
   page.setDefaultTimeout(12000);
   page.on('pageerror',e=>errors.push(e.message));
   page.on('dialog',d=>d.accept(d.type()==='prompt'?'驗收覆核人':undefined));
-  let lose=true,offline=false,loseQuestion=true,missPhoto=false;
+  let lose=true,offline=false,loseQuestion=true,missPhoto=false,losePdf=true,blockPdf=width===390;
   const shoot=async name=>{if(shots)await page.screenshot({path:path.join(shots,width+'-'+name+'.png')});};
   const intercept=async route=>{
     const r=route.request(),u=new URL(r.url()),file=u.pathname;
     if(u.hostname==='erp.invalid'){
+      if(file==='/icons/wi-lematec.png')return route.fulfill({path:path.resolve(process.env.QA_BUILD||'.','icons/wi-lematec.png')});
       if(['/manager/','/manager/app.js','/manager/style.css'].includes(file)){
         const name=file.split('/').pop()||'index.html';
         const asset=path.resolve(process.env.QA_BUILD||'preview','manager',name);
@@ -37,7 +38,10 @@ async function check(browser,width){
         missPhoto=false;return route.abort();
       }
       const req=new Request(r.url(),{method:r.method(),headers:r.headers(),body:r.postData()??undefined});
+      const pdf=r.method()==='POST'&&u.searchParams.has('file')&&r.postDataJSON().pdfVersion;
+      if(pdf===2&&blockPdf)return route.fulfill({status:409,json:{error:'Drive 尚未就緒'}});
       const result=await f.send(req);
+      if(pdf===2&&losePdf&&result.ok&&(await result.clone().json()).saved){losePdf=false;return route.abort();}
       if(r.method()==='POST'&&!u.searchParams.has('file')&&!u.searchParams.has('session')){
         writes.push([file,r.postDataJSON().op]);
         if(lose){lose=false;return route.abort();}
@@ -128,7 +132,32 @@ async function check(browser,width){
     await fits();await button('save').click();await button('retry').click();
     await button('approve').waitFor();assert.equal(writes[0][1],writes[1][1]);
     assert.equal((await f.call(f.floor,'production')).current,null);
-    await button('approve').click();await see('現場核准版 V.2');await fits();await shoot('erp');
+    const countBefore=cloud?.files.size;
+    await button('approve').click();await see('現場核准版 V.2');
+    if(cloud){
+      if(blockPdf){
+        await see('無須再次發布');blockPdf=false;
+        assert.equal((await f.call(f.path,'vic')).version,2);
+        await button('archive').click();
+      }
+      await see('PDF 已歸檔 · V.2');
+      assert.equal(losePdf,false);assert.equal(cloud.files.size,countBefore+1);
+      const {pdf,version}=await f.call(f.path,'manager');
+      assert.equal(version,2);assert.equal(pdf.section,7);assert.equal(pdf.mime,'application/pdf');
+      const chunks=[];
+      for(let offset=0;offset<pdf.size;){
+        const r=await f.call(f.path+'&file='+pdf.hash+'&offset='+offset,'manager');
+        assert.ok(r.next>offset);chunks.push(Buffer.from(r.data,'base64'));offset=r.next;
+      }
+      const bytes=Buffer.concat(chunks);
+      assert.equal(bytes.length,pdf.size);assert.equal(bytes.subarray(0,8).toString(),'%PDF-1.4');
+      assert.ok(bytes.includes('%%EOF'));
+      await panel.locator('[data-view-file="'+pdf.hash+'"]').first().click();
+      await see('下載 PDF 檢視');
+      assert.equal(await panel.locator('a[download]').first().getAttribute('download'),pdf.name);
+      if(shots)fs.writeFileSync(path.join(shots,width+'-WI-QA-FLT-V2.pdf'),bytes);
+    }else await see('PDF 待歸檔');
+    await fits();await shoot('erp');
     await button('close').click();
     await page.evaluate(()=>{localStorage.setItem('lt','test');localStorage.setItem('lr','production');});
     await page.goto('https://erp.invalid/workstation/?order='+f.source.id);
@@ -294,6 +323,7 @@ async function check(browser,width){
     await thread.locator('[data-field=point]').fill('核對新版標示方向');
     await action('save').click();await action('approve').click();
     await thread.getByText('現場核准版 V.4').waitFor();
+    await thread.getByText(cloud?'PDF 已歸檔 · V.4':/PDF 待歸檔/).waitFor();
     await action('close').click();await badge.click();
     await action('resolve').click();
     await thread.locator('[name=message]').fill('核對新版方向');

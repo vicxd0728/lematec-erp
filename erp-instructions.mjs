@@ -406,11 +406,12 @@ async function feedbackRequest({request,env,cors,org,role,order,product,current,
     body:JSON.stringify({scope:order?'order':tasks?'tasks':'inbox',role,context,receipt:q.get('receipt'),release,command,before,photoId,filter:q.get('feedback')})});
   return respond(await r.json(),r.status,cors);
 }
-// Private immutable attachments. Only the Windows sync service accesses Drive.
+// Private immutable attachments. Drive access stays with the Worker and sync service.
 // A role label alone cannot open the private archive. Re-use the ERP PIN check at sign-in.
 const hex=b=>Array.from(new Uint8Array(b),n=>n.toString(16).padStart(2,'0')).join('');
 const sha=async b=>hex(await crypto.subtle.digest('SHA-256',b));
 const fileKey=s=>typeof s==='string'&&/^[0-9a-f]{64}$/.test(s);
+const pdfKeyFor=(id,n)=>digest(['wi-approved-pdf-v1',id,n]);
 async function wiInternal(env,org,op){
   const res=await driveStore(env,org,{internal:op});
   const data=await res.json();
@@ -690,12 +691,28 @@ export async function instructionRequest({request,env,cors,all,org,role,order,as
     }
     const product=await readInstructionBom(all,org,key,!!order);
     const id=product.id;
+    const binding=env.PRODUCTION_SCHEDULE_GUARD;
+    const stub=binding.get(binding.idFromName('erp-wi:v1:'+org+':'+product.id));
     if(file!==null){
       if(!product.canAuthor)fail(409,'僅限有 BOM 的組裝成品。');
       if(admin){
         if(write&&Number(request.headers.get('Content-Length'))>8500000)fail(413,'單檔上限 6 MB。');
         if(!write)return respond(await readFile(env,org,id,file,url),200,cors);
         const body=await request.json();
+        if(body?.pdfVersion!==undefined){
+          if(!env.ERP_WI_GOOGLE)fail(503,'Drive 暫時未連線，請稍後再歸檔。');
+          const n=body.pdfVersion;
+          if(!Number.isSafeInteger(n)||n<1||!['start','part'].includes(body.phase))fail(400,'請核對 PDF 核准版號。');
+          const probe=await stub.fetch('https://erp-internal/instructions',{method:'POST',body:JSON.stringify({mode:'manage',role,product,summary:true})});
+          const {active}=await probe.json();
+          if(!probe.ok||active?.n!==n||active.bom!==product.fingerprint)fail(409,'核准版或 BOM 已變更，請重開指導書核對。');
+          if(body.phase==='start'){
+            body.section=7;
+            body.name='WI-'+product.sku.replace(/[^a-zA-Z0-9\u3400-\u9fff()_.-]/g,'_').slice(0,72)+'-V'+n+'.pdf';
+            if(typeof body.data!=='string'||!body.data.startsWith('JVBERi0'))fail(400,'無法確認 PDF 格式。');
+          }
+          return respond(await transfer({env,store:op=>wiInternal(env,org,op),product,body,prepareFile,sha,digest,pdfKey:await pdfKeyFor(id,n)}),200,cors);
+        }
         if(env.ERP_WI_GOOGLE){
           if(!['start','part'].includes(body?.phase))fail(409,'上傳方式已更新，請重新整理後再選檔。');
           return respond(await transfer({env,store:op=>wiInternal(env,org,op),product,body,prepareFile,sha,digest}),200,cors);
@@ -716,8 +733,6 @@ export async function instructionRequest({request,env,cors,all,org,role,order,as
         });
       }
     }
-    const binding=env.PRODUCTION_SCHEDULE_GUARD;
-    const stub=binding.get(binding.idFromName('erp-wi:v1:'+org+':'+product.id));
     const response=await stub.fetch('https://erp-internal/instructions',{method:'POST',body:JSON.stringify({
       mode:admin?'manage':'read',role,product,command,asOf,batch,orderId:order?.id,revision:admin?Number(url.searchParams.get('v')):0
     })});
@@ -739,6 +754,9 @@ export async function instructionRequest({request,env,cors,all,org,role,order,as
         result.drive=await ref.json();
         if(env.ERP_WI_GOOGLE)result.cloud=true;
         if(result.drive)result.files=(await wiInternal(env,org,{action:'list',id})).files;
+        if(result.current?.kind==='publish'){
+          result.pdf=await wiInternal(env,org,{action:'cloudPdfReceipt',id,k:await pdfKeyFor(id,result.current.n)});
+        }
       }catch{result.driveError=true;}
     }
     return respond({...result,batch,product,editable:admin,orderId:order?.id||null,orderProductId:order?.productId||null,asOf:asOf||null},200,cors);

@@ -61,6 +61,15 @@ export function cloudStore(sql,op){
     if(!one("SELECT 1 FROM sqlite_master WHERE name='wi_remote'"))return null;
     return one('SELECT * FROM wi_remote WHERE id=? AND hash=?',id,op.hash)||null;
   }
+  if(action==='cloudPdfReceipt'){
+    if(!one("SELECT 1 FROM sqlite_master WHERE name='wi_transfer'"))return null;
+    const row=one('SELECT meta FROM wi_transfer WHERE id=? AND k=?',id,k);
+    const hash=row&&JSON.parse(row.meta).done;
+    if(!hash)return null;
+    const file=one('SELECT * FROM wi_files WHERE id=? AND hash=?',id,hash);
+    if(file?.section!==7||file.mime!=='application/pdf'||!file.synced)check();
+    return file;
+  }
   run('CREATE TABLE IF NOT EXISTS wi_transfer(k TEXT PRIMARY KEY,id TEXT,meta TEXT,locked TEXT,until_ms INTEGER,updated INTEGER)');
   run('CREATE TABLE IF NOT EXISTS wi_pending(k TEXT PRIMARY KEY,data TEXT)');
   run('CREATE TABLE IF NOT EXISTS wi_remote(id TEXT,hash TEXT,remote TEXT,revision TEXT,parts TEXT,PRIMARY KEY(id,hash))');
@@ -79,6 +88,8 @@ export function cloudStore(sql,op){
     const ref=JSON.parse(one('SELECT body FROM wi_drive WHERE id=?',id)?.body||'null');
     if(!ref||op.sku!==ref.sku)check();
     if(prev?.done)return {saved:true,duplicate:true,file:one('SELECT * FROM wi_files WHERE id=? AND hash=?',id,prev.done)};
+    if(prev&&op.start?.pdfVersion&&JSON.stringify(prev.parts)!==JSON.stringify(op.start.parts))
+      bad(409,'此版本已從另一個裝置開始歸檔，請回原裝置續傳。');
     if(!prev&&!op.start)bad(409,'請重選原始檔案續傳。');
     const m=prev||op.start;
     if(op.start&&op.start.section!==m.section)bad(409,'相同附件正在另一個分類傳送，請選原分類續傳。');
@@ -120,7 +131,7 @@ const rangeEnd=r=>{
   if(!a)unavailable();
   return Number(a[1])+1;
 };
-export async function transfer({env,store,product,body,prepareFile,sha,digest,retry}){
+export async function transfer({env,store,product,body,prepareFile,sha,digest,retry,pdfKey}){
   const id=product.id,sku=product.sku;
   let start,k=retry||body?.k;
   if(!retry&&body?.phase==='start'){
@@ -129,15 +140,21 @@ export async function transfer({env,store,product,body,prepareFile,sha,digest,re
         parts.length>16384||!parts.every(key))bad(400,'請確認檔案完整，單檔最大 16 GB。');
     const first=await prepareFile({name,section,data});
     if(first.size!==Math.min(size,chunk)||first.hash!==parts[0])bad(400,'第一段內容不符，請重選原檔。');
-    k=await digest([id,size,parts]);
+    k=pdfKey||await digest([id,size,parts]);
     start={name,section,size,parts,mime:first.mime,offset:0};
+    if(pdfKey)start.pdfVersion=body.pdfVersion;
   }
+  if(pdfKey&&k!==pdfKey)check();
   if(!key(k))bad(400,'請重新選取檔案。');
   const lease=crypto.randomUUID();
   const act=(action,params={})=>store({action:'cloud'+action,id,k,lease,...params});
   const claim=await act('Claim',{start,sku});
   if(claim.saved)return claim;
   const {m,ref}=claim;
+  if(!retry&&!!m.pdfVersion!==!!pdfKey){
+    await act('Save',{m,release:true});
+    check();
+  }
   const parent=ref.sections[m.section-1];
   const receipt=()=>({k,offset:m.offset,total:m.size});
   let finished=false,clear=false;

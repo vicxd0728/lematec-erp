@@ -55,6 +55,36 @@ function fakeDrive(f,row){
   return state;
 }
 module.exports=fakeDrive;
+if(require.main===module)test('approved PDF requires a live matching edition, only one verified archive per product version',async t=>{
+  const f=await fixture();t.after(f.close);
+  const row={id:f.parent.id,sku:f.parent.sku,folder:id(),sections:Array.from({length:7},()=>id())};
+  await f.call('/api/instructions?drive=1','vic',{expected:0,rows:[row]});
+  const drive=fakeDrive(f,row);
+  const request=(text='%PDF-1.4\n%synthetic\n%%EOF')=>{
+    const b=Buffer.from(text);
+    return {phase:'start',pdfVersion:2,section:1,name:'draft.pdf',parts:[sha(b)],size:b.length,data:b.toString('base64')};
+  };
+  const send=(body,status=200,role='manager')=>f.call(f.path+'&file=upload',role,body,status);
+  await f.call(f.path,'vic',await f.command('draft'));
+  await send(request(),409);
+  await f.call(f.path,'manager',await f.command('publish'));
+  await send(request(),403,'production');
+  await send({...request(),pdfVersion:1},409);
+  await send(request('not a valid header'),400);
+  f.line.quantity=0.01;await send(request(),409);f.line.quantity=0.0085;
+  assert.equal(drive.files.size,0);
+  const {file}=await send(request());
+  assert.equal(file.section,7);assert.equal(file.name,'WI-'+row.sku+'-V2.pdf');
+  assert.equal([...drive.files.values()][0].parents[0],row.sections[6]);
+  const retry=await send(request('%PDF-1.4\n%re-rendered on another device\n%%EOF'),200,'vic');
+  assert.ok(retry.duplicate);assert.equal(retry.file.hash,file.hash);
+  assert.equal((await f.call(f.path,'manager')).pdf.hash,file.hash);
+  assert.equal((await f.call(f.floor,'production')).pdf,undefined);
+  await f.call(f.floor+'&file='+file.hash+'&offset=0','production',null,403);
+  await f.call(f.path,'manager',await f.command('withdraw'));
+  await send(request(),409);
+  assert.equal(drive.files.size,1);
+});
 if(require.main===module)test('direct cloud upload: identity, resume, lost receipt, scheduled reconciliation, immutable approved download',async t=>{
   const f=await fixture();t.after(f.close);
   const row={id:f.parent.id,sku:f.parent.sku,folder:id(),sections:Array.from({length:7},()=>id())};

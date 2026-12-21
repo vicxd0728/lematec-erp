@@ -57,6 +57,7 @@ jobs:
           cp erp-action-receipts.js _publish/erp-action-receipts.js
           cp erp-purchase-ledger.js _publish/erp-purchase-ledger.js
           cp erp-instructions.js _publish/erp-instructions.js
+          cp erp-instruction-pdf.js _publish/erp-instruction-pdf.js
           cp erp-ess.js erp-ess-qr.svg _publish/
           mkdir -p _app_ess
           cp ess/{index.html,style.css,app.js,manifest.webmanifest,sw.js,_headers} _app_ess/
@@ -259,6 +260,7 @@ jobs:
                       and 'class="erp-home-link" href="/">返回 ERP</a>' in home
                       and all(path + build_version in home for path in scripts)
                       and instruction_path in home and get(instruction_path) == expected_instructions
+                      and get('/erp-instruction-pdf.js?build='+build_version) == Path('_publish/erp-instruction-pdf.js').read_text(encoding='utf-8')
                       and '/api/workstation/access?view=floor' in floor_script
                       and '/api/workstation/' in workstation_script
                       and 'renderCheckpoints' in workstation_script and 'renderQc' in workstation_script
