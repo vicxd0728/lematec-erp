@@ -472,8 +472,14 @@ if(require.main===module){
     await call(path,'manager',{...approve,confirmed:false},409);
     await call(path,'manager',approve);
     const page=await call(catalog,'manager');
-    assert.deepEqual(page.rows,[{id:f.parent.id,state:'active',active:2,version:2}]);
+    const [p]=page.rows;
+    assert.deepEqual([p.id,p.state,p.stage,p.active,p.version],[f.parent.id,'active','active',2,2]);
+    assert.equal(p.last.actor,'manager');assert.ok(p.last.at>0);
+    assert.equal(p.meta.author,f.doc.author);
+    assert.ok(!JSON.stringify(p).includes(f.doc.prepared));
     await call(path,'vic',await command('draft'));
+    const [d3]=(await call(catalog)).rows;
+    assert.deepEqual([d3.stage,d3.active,d3.version,d3.last.actor],['ready',2,3,'vic']);
     f.parent.sku='QA-FLT-NEW';
     const d=await call(floor,'production');
     assert.equal(d.product.sku,'QA-FLT-NEW');assert.equal(d.product.parts[0].qty,0.0085);
@@ -481,11 +487,27 @@ if(require.main===module){
     assert.equal((await call(path+'&v=1','qc')).current.n,2);
     f.line.quantity=0.01;
     assert.equal((await call(catalog)).rows[0].state,'review');
+    assert.equal((await call(catalog)).rows[0].active,null);
     assert.equal((await call(floor,'production')).current,null);
     await call(path,'vic',await command('publish'),409);
     await call(path,'vic',await command('withdraw'));
+    assert.equal((await call(catalog)).rows[0].stage,'withdrawn');
     assert.equal((await call(path+'&v=2')).current.n,2);
     assert.equal((await call(floor,'production')).current,null);
+  });
+  test('catalog distinguishes incomplete drafts and checked fields without exposing draft content',async t=>{
+    const f=await fixture();t.after(f.close);
+    const read=async()=>(await f.call('/api/instructions?catalog='+f.parent.id)).rows[0];
+    assert.equal((await read()).stage,'missing');
+    await f.call(f.path,'manager',await f.command('draft',{doc:{...f.doc,checks:' ',steps:[{action:'Test',point:''}]}}));
+    const p=await read();
+    assert.equal(p.stage,'draft');
+    assert.deepEqual(p.meta.gaps,['品檢條件','步驟 1 重點']);
+    assert.deepEqual((await f.call(f.path)).gaps,p.meta.gaps);
+    await f.call(f.path,'vic',await f.command('publish'),400);
+    await f.call(f.path,'vic',await f.command('draft'));
+    assert.equal((await read()).stage,'ready');
+    assert.equal((await f.call(f.floor,'production')).current,null);
   });
   test('Drive sync binds by identity, protects prior references, excludes production drafts and preserves receipts',async t=>{
     const f=await fixture();t.after(f.close);

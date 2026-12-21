@@ -1,4 +1,4 @@
-import {cloudStore,transfer,remoteBlock,verifyCloudBinding} from './erp-instruction-cloud.mjs';
+import {cloudStore,transfer,remoteBlock,verifyCloudBinding,recordUploader} from './erp-instruction-cloud.mjs';
 // Manuals never write to Notion, Supabase, stock or production ledgers.
 // One isolated Durable Object per organization and immutable material ID.
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -50,6 +50,24 @@ const string=(v,max=2400)=>{
   if(typeof v!=='string'||v.length>max)fail(400,'請確認內容長度與欄位格式。');
   return v.trim();
 };
+function missingFields(doc){
+  const gaps=[];
+  if(!doc.author)gaps.push('整理人');
+  if(!doc.prepared)gaps.push('前置作業');
+  if(!doc.checks)gaps.push('品檢條件');
+  doc.steps.forEach((s,i)=>{
+    if(!s.action)gaps.push('步驟 '+(i+1)+' 內容');
+    if(!s.point)gaps.push('步驟 '+(i+1)+' 重點');
+  });
+  return gaps;
+}
+function progressSummary(body){
+  const {doc,reviewer}=body;
+  if(!doc)return {};
+  return {author:doc.author.slice(0,120),reviewer:reviewer||'',gaps:missingFields(doc),
+    steps:doc.steps.length,stepPhotos:doc.steps.filter(s=>s.photo).length,
+    included:(doc.files||[]).filter(f=>f.mime?.startsWith('image/')).length,tools:doc.toolPhotos?.length||0};
+}
 function validateDoc(raw){
   if(!raw||raw.sample||!Array.isArray(raw.steps)||!raw.steps.length||raw.steps.length>50)fail(400,'請填寫實際產品的 1 至 50 個步驟。');
   const doc={};
@@ -142,7 +160,7 @@ export async function instructionStorage(request,storage){
           const {doc,issue}=JSON.parse(candidate.body);
           if(issue)body.issue=issue;
           body.reviewer=string(command.reviewer??'',120);
-          if(!body.reviewer||!doc.author||!doc.prepared||!doc.checks||doc.steps.some(s=>!s.action||!s.point))
+          if(!body.reviewer||missingFields(doc).length)
             fail(400,'請補齊整理人、前置作業、各步驟內容與重點、品檢條件及覆核人。');
           if(!product.parts.length||command.confirmed!==true)fail(409,'缺少有效 BOM 或尚未確認適用範圍。');
           body.product=product;body.doc=doc;body.source=last;
@@ -152,6 +170,11 @@ export async function instructionStorage(request,storage){
       }
       const active=live?.kind==='publish'?live:null;
       if(admin&&summary){
+        if(summary==='catalog'){
+          const latest=one('SELECT kind,n,bom,actor,at FROM wi_history WHERE n=?',last);
+          const meta=progressSummary(JSON.parse(one('SELECT body FROM wi_history WHERE n=?',last).body));
+          return {latest,active,meta};
+        }
         const latest=one('SELECT kind,n,bom FROM wi_history WHERE n=?',last);
         const issue=active&&summary==='case'?JSON.parse(one('SELECT body FROM wi_history WHERE n=?',active.n).body).issue:null;
         return {latest,active,issue};
@@ -165,8 +188,11 @@ export async function instructionStorage(request,storage){
         const {body,...meta}=r;
         return {...meta,...JSON.parse(body)};
       };
-      if(admin)return {version:last,active,changed:!!changed,current:read(revision||last),
-        history:rows('SELECT n,at,kind,actor FROM wi_history ORDER BY n DESC')};
+      if(admin){
+        const current=read(revision||last);
+        return {version:last,active,changed:!!changed,current,gaps:current.kind==='draft'?missingFields(current.doc):[],
+          history:rows('SELECT n,at,kind,actor FROM wi_history ORDER BY n DESC')};
+      }
       const candidate=canEdit(role)&&batch?.open&&asOf&&active&&!changed&&!allowed?{...read(active.n),from:priorVersion,version:active.n}:null;
       return {current:allowed?read(active.n):null,candidate,adoption:previous||null,reason:changed?'BOM 已變更，請主管重新覆核指導書。':
         active&&!allowed?'開工時與目前核准版不同，請先向組長核對版本。':!active?'尚無核准版，請向組長確認。':''};
@@ -174,26 +200,35 @@ export async function instructionStorage(request,storage){
     return respond(result);
   }catch(e){return errorReply(e)}
 }
-// Only check the visible page, without transferring step photos or historical text.
+// Bounded supervisor batches. Never return photo bytes, filenames, hashes or step text.
 async function catalogPage(keys,env,org,role,all){
   if(!keys.length||keys.length>8||keys.some(id=>!uuid.test(id))||new Set(keys).size!==keys.length)
     fail(400,'請重新選取要查驗的料號。');
   const binding=env.PRODUCTION_SCHEDULE_GUARD;
+  const media=await wiInternal(env,org,{action:'progress',keys});
   const rows=[];
   for(let start=0;start<keys.length;start+=3){
     const page=await Promise.all(keys.slice(start,start+3).map(async id=>{
       try{
         const stub=binding.get(binding.idFromName('erp-wi:v1:'+org+':'+id));
         const response=await stub.fetch('https://erp-internal/instructions',{method:'POST',
-          body:JSON.stringify({role,mode:'manage',summary:true})});
+          body:JSON.stringify({role,mode:'manage',summary:'catalog'})});
         if(!response.ok)return {id,state:'error'};
-        const {latest,active,missing}=await response.json();
-        if(missing)return {id,state:'missing'};
-        if(!active&&latest.kind==='withdraw')return {id,state:'withdrawn'};
+        const {latest,active,missing,meta}=await response.json();
+        const files=media[id];
+        if(!files)throw Error();
+        const detail={id,files,last:files.last};
+        if(missing)return {...detail,state:'missing',stage:files.count?'materials':'missing'};
+        if(!files.last||files.last.at<=latest.at)
+          detail.last={at:latest.at,actor:latest.actor,kind:latest.kind};
+        Object.assign(detail,{version:latest.n,meta,edited:{actor:latest.actor,at:latest.at,kind:latest.kind}});
+        if(!active&&latest.kind==='withdraw')return {...detail,state:'withdrawn',stage:'withdrawn'};
         const product=await readInstructionBom(all,org,id,false);
-        const changed=(active&&active.bom!==product.fingerprint)||latest.bom!==product.fingerprint;
-        return {id,state:changed?'review':latest.kind==='draft'?'draft':'active',
-          active:active?.bom===product.fingerprint?active.n:null,version:latest.n};
+        const changed=latest.bom!==product.fingerprint||!product.canAuthor;
+        const state=changed?'review':latest.kind==='draft'?'draft':'active';
+        return {...detail,state,stage:state==='draft'&&!meta.gaps.length?'ready':state,
+          active:product.canAuthor&&active?.bom===product.fingerprint?active.n:null,
+          held:!!active&&(!product.canAuthor||active.bom!==product.fingerprint)};
       }catch{return {id,state:'error'};}
     }));
     rows.push(...page);
@@ -490,6 +525,22 @@ function internalStorage(sql,op,exists){
   }
   const fields='id,hash,name,mime,section,size,created,synced';
   const ready=one("SELECT 1 FROM sqlite_master WHERE name='wi_files'");
+  if(action==='progress'){
+    const out=Object.fromEntries(op.keys.map(k=>[k,{count:0,photos:0,product:0,last:null}]));
+    if(!ready)return out;
+    const origins=one("SELECT 1 FROM sqlite_master WHERE name='wi_file_origin'");
+    const select=origins?'o.actor':'NULL AS actor';
+    const join=origins?'LEFT JOIN wi_file_origin o ON f.id=o.id AND f.hash=o.hash':'';
+    const marks=op.keys.map(()=>'?').join(',');
+    for(const r of sql.exec('SELECT f.id,f.mime,f.section,f.created,'+select+' FROM wi_files f '+join+
+        ' WHERE f.id IN ('+marks+') ORDER BY f.created,f.rowid',...op.keys)){
+      if(r.actor==='pdf')continue;
+      const a=out[r.id];a.count++;
+      if(r.mime.startsWith('image/')){a.photos++;if(r.section===1)a.product++;}
+      a.last={actor:r.actor||'unknown',at:r.created,kind:'upload'};
+    }
+    return out;
+  }
   if(action==='queue')return {rows:ready?[...sql.exec('SELECT '+fields+' FROM wi_files ORDER BY created')]:[]};
   if(!exists||!one('SELECT 1 FROM wi_drive WHERE id=?',id))fail(409,'資料夾尚未完成綁定。');
   if(action==='list')return {files:ready?[...sql.exec('SELECT '+fields+' FROM wi_files WHERE id=? ORDER BY created DESC',id)]:[]};
@@ -500,6 +551,7 @@ function internalStorage(sql,op,exists){
     const previous=one('SELECT * FROM wi_files WHERE id=? AND hash=?',id,f.hash);
     if(!previous){
       sql.exec('INSERT INTO wi_files VALUES(?,?,?,?,?,?,?,?)',id,f.hash,f.name,f.mime,f.section,f.size,now,op.imported?now:0);
+      recordUploader(sql,id,f.hash,op.imported?'sync':op.role);
       for(let i=0;i<f.data.length;i+=524288)sql.exec('INSERT INTO wi_bytes VALUES(?,?,?,?)',id,f.hash,i,f.data.slice(i,i+524288));
     }
     return {saved:true,duplicate:!!previous,file:previous||one('SELECT * FROM wi_files WHERE id=? AND hash=?',id,f.hash)};
@@ -711,14 +763,14 @@ export async function instructionRequest({request,env,cors,all,org,role,order,as
             body.name='WI-'+product.sku.replace(/[^a-zA-Z0-9\u3400-\u9fff()_.-]/g,'_').slice(0,72)+'-V'+n+'.pdf';
             if(typeof body.data!=='string'||!body.data.startsWith('JVBERi0'))fail(400,'無法確認 PDF 格式。');
           }
-          return respond(await transfer({env,store:op=>wiInternal(env,org,op),product,body,prepareFile,sha,digest,pdfKey:await pdfKeyFor(id,n)}),200,cors);
+          return respond(await transfer({env,store:op=>wiInternal(env,org,op),product,body,prepareFile,sha,digest,role,pdfKey:await pdfKeyFor(id,n)}),200,cors);
         }
         if(env.ERP_WI_GOOGLE){
           if(!['start','part'].includes(body?.phase))fail(409,'上傳方式已更新，請重新整理後再選檔。');
-          return respond(await transfer({env,store:op=>wiInternal(env,org,op),product,body,prepareFile,sha,digest}),200,cors);
+          return respond(await transfer({env,store:op=>wiInternal(env,org,op),product,body,prepareFile,sha,digest,role}),200,cors);
         }
         if(body?.phase)fail(503,'雲端上傳暫時停用，請保留原檔。');
-        return respond(await wiInternal(env,org,{action:'put',id,file:await prepareFile(body)}),200,cors);
+        return respond(await wiInternal(env,org,{action:'put',id,role,file:await prepareFile(body)}),200,cors);
       }
     }
     if(admin&&command?.kind==='draft'&&command.doc?.files!==undefined){

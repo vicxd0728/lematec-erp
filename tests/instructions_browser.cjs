@@ -211,6 +211,22 @@ async function check(browser,width){
       boms=[{parentId:source.productId,childId:'QA-07',qty:0.0085}];showTab('schedule');
     },{source:f.source,parent:f.parent});
     await manager.getByRole('tab',{name:'工作指導書 · 1 待回覆'}).click();
+    const progress=manager.locator('[data-wi-catalog]');
+    const row=progress.locator('.wi-row[data-stage="active"]');
+    await row.waitFor();
+    const contents=await row.innerText();
+    assert.match(contents,/已發布 V.2/);assert.match(contents,/治具 2/);
+    assert.match(contents,/步驟圖 1/);assert.match(contents,/最後建置 · (Vic|廠長)/);
+    assert.match(contents,/\d{4}-\d\d-\d\d \d\d:\d\d/);
+    if(shots){
+      await manager.locator('#bootSplash').waitFor({state:'hidden'});
+      await progress.locator('main').screenshot({path:path.join(shots,width+'-progress.png')});
+    }
+    assert.ok(await row.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    await progress.locator('[data-filter=ready]').click();
+    assert.equal(await row.count(),0);
+    await progress.locator('[data-filter=photo]').click();
+    await progress.locator('input').fill('qa-flt');await row.waitFor();
     await manager.getByText('現場留言 · 1 待回覆').click();
     const inbox=manager.locator('[data-wi-panel]');
     await inbox.getByText('照片方向跟圖面不一樣，請確認。').waitFor();

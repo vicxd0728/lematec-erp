@@ -45,6 +45,32 @@
     a{color:#005f81}img{display:block;max-width:100%;max-height:55vh;margin:10px auto;border-radius:8px}
     @media(max-width:520px){.strip{margin:6px 0;padding:7px 9px;gap:6px}.strip button{padding-inline:8px;font-size:.92rem}}
     .bar{position:sticky;bottom:0;background:#f4f7f8;padding:10px 0}button:disabled{opacity:.6}
+    .wi-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,125px),1fr));gap:8px;margin:14px 0}
+    .wi-metrics button{display:flex;align-items:center;justify-content:space-between;gap:6px;border-color:#c2d4d9;font-size:15px}
+    .wi-metrics b{font-size:21px;font-variant-numeric:tabular-nums}
+    .wi-metrics [aria-pressed=true]{background:#103746;color:#fff;border-color:#103746}
+    .wi-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr) minmax(0,1.1fr) auto;align-items:center;gap:10px 18px;background:white;border:1px solid #c8dadd;border-radius:12px;padding:14px;margin:10px 0}
+    .wi-row small,.wi-row b{display:block;overflow-wrap:anywhere}
+    .wi-row small{margin-top:4px}
+    .wi-row .phase{display:inline-block;font-weight:700;font-size:14px;padding:3px 9px;border-radius:6px;background:#eaf0f3;color:#334e5e;margin-top:4px}
+    .wi-row[data-stage=ready] .phase,.wi-row[data-stage=review] .phase,.wi-row[data-stage=error] .phase{background:#ffedcd;color:#813d00}
+    .wi-row[data-stage=active] .phase{background:#d6f4e8;color:#005443}
+    .wi-row[data-stage=draft] .phase,.wi-row[data-stage=materials] .phase{background:#e2eeff;color:#184e87}
+    .wi-row time{font-variant-numeric:tabular-nums}
+    .wi-filter input{flex:1 1 210px;min-width:0}
+    .wi-filter select{flex:1 1 130px}
+    @media(max-width:950px){
+      .wi-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto}
+      .wi-row .who{grid-column:1/3;border-top:1px solid #e1ebee;padding-top:6px}
+      .wi-row button{grid-column:3;grid-row:1/3}
+    }
+    @media(max-width:620px){
+      .wi-row{grid-template-columns:minmax(0,1fr) auto;gap:8px;padding:12px}
+      .wi-row .media,.wi-row .who{grid-column:1/-1}
+      .wi-row button{grid-column:2;grid-row:1;min-height:46px}
+      .wi-metrics{grid-template-columns:1fr 1fr}
+      .wi-filter input{flex-basis:100%}
+    }
     @media(max-width:550px){main{padding:12px}section{padding:12px}header{padding:8px 12px}dialog{max-height:96dvh}.row button{flex:auto}}
   `;
   function shadow(host){
@@ -792,6 +818,7 @@
       }
       const current=c?.n===version,stale=c?.doc&&c.bom!==p.fingerprint;
       render(top+`<div class="${!active||changed?'warn':'flag'}">${changed?'BOM 已變更，現場已停止顯示舊版。':active?'現場核准版 V.'+active.n:'尚無核准版，現場只顯示 BOM。'}</div>
+        ${current&&c?.kind==='draft'&&!stale?(state.gaps?.length?'<p class="warn">草稿待補 · '+esc(state.gaps.join('、'))+'</p>':state.gaps?'<p class="flag">待覆核 · 必填欄位已齊，請核對圖文及適用範圍。</p>':''):''}
         ${pdfPanel()}${bom(p,'目前 BOM',!c)}${drivePanel(state)}
         ${history.length?`<select aria-label="版本紀錄">${history.map(h=>`<option value="${h.n}" ${h.n===c.n?'selected':''}>V.${h.n} · ${labels[h.kind]} · ${date(h.at)}</option>`).join('')}</select>`:''}
         ${!current&&c?'<p class="warn">歷史紀錄，非最新版本。</p>':''}
@@ -889,7 +916,8 @@
               count++;if(result.duplicate)same++;
             }
           }finally{
-            if(ok()&&t.isConnected&&tool){
+          if(ok()&&count>same)refresh?.();
+          if(ok()&&t.isConnected&&tool){
               refreshTools((count?'已選取 '+count+' 張，請儲存草稿。':'')+(same?'重複照片沿用原檔。':'')+
                 (count<files.length?'尚有 '+(files.length-count)+' 張未確認。':''));
             }else if(ok()&&t.isConnected){
@@ -985,68 +1013,135 @@
     const box=document.createElement('main');
     box.style.cssText='background:#f4f7f8;border-radius:12px;color:#153847';
     root.append(box);
+    const names={missing:'未建立',materials:'已有素材',draft:'草稿待補',ready:'待覆核',active:'已發布',review:'BOM 待核對',withdrawn:'已撤下',error:'讀取異常'};
+    const filters={all:'全部成品',photo:'有照片',ready:'待覆核',active:'現場已發布'};
     box.innerHTML=`<div class="row"><h2 class="grow">工作指導書</h2>${btn('inbox','現場留言')}</div>
-      <p class="hint">只列有 BOM 的組裝成品，排除 S- 料號。開啟成品即可上傳附件、編輯草稿及覆核發布。</p>
-      <div class="row">
-      <input class="grow" type="search" placeholder="搜尋料號或品名" aria-label="搜尋料號或品名">
-      ${btn('refresh','更新狀態')}</div><p class="hint" data-count role="status"></p>
-      <div data-list></div><div class="row">${btn('prev','上一頁')}<span data-page></span>${btn('next','下一頁')}</div>`;
+      <p class="hint">有 BOM 的組裝成品 · 建置進度依最新版，現場沿用適用的核准版。</p>
+      <div class="wi-metrics">${Object.entries(filters).map(([k,title])=>'<button data-filter="'+k+'">'+title+'<b>—</b></button>').join('')}</div>
+      <div class="row wi-filter">
+        <input type="search" placeholder="搜尋料號或品名" aria-label="搜尋料號或品名">
+        <select aria-label="建置進度篩選"><option value="all">全部進度</option>
+        <option value="photo">有照片</option><option value="empty">還沒有照片</option>
+        <option value="active">現場已發布</option><option value="unpublished">現場無核准版</option>
+        ${Object.entries(names).filter(([k])=>k!=='active').map(([k,t])=>'<option value="'+k+'">'+t+'</option>').join('')}
+        </select>${btn('refresh','更新狀態')}</div>
+      <p class="hint" data-count role="status"></p><div data-list></div>
+      <div class="row" data-pager>${btn('prev','上一頁')}<span data-page></span>${btn('next','下一頁')}</div>`;
     const get=sel=>box.querySelector(sel);
-    const inboxBtn=get('[data-action=inbox]');
-    inboxBtn.onclick=()=>openInbox(valid,inbox,refreshBadge);
+    get('[data-action=inbox]').onclick=()=>openInbox(valid,inbox,refreshBadge);
     if(!items.length){
       get('[data-count]').textContent=!materials.length||!links.length?'尚未載入正式料件或 BOM，請重新讀取 ERP。':'目前已載入的資料中沒有符合的組裝成品。';
-      get('[data-list]').nextElementSibling.remove();get('input').parentElement.remove();return;
+      for(const el of box.querySelectorAll('.wi-metrics,.wi-filter,[data-pager]'))el.remove();
+      return;
     }
-    const input=get('input'),count=get('[data-count]'),list=get('[data-list]');
-    let page=0,version=0,timer;
-    const statuses={missing:'未建立',draft:'草稿',active:'已發布',review:'待覆核',withdrawn:'已撤下',error:'待核對'};
-    async function draw(){
+    const input=get('input'),select=get('select'),count=get('[data-count]'),list=get('[data-list]');
+    const rows=new Map(),stamp=new Map(),size=8;
+    let page=0,version=0,denied=false;
+    const info=m=>rows.get(m.supabaseId);
+    const photos=r=>(r?.files?.photos||0)+(r?.meta?.stepPhotos||0);
+    function match(r,k){
+      if(k==='all')return true;
+      if(!r||r.stage==='error')return k==='error'&&!!r;
+      if(k==='photo'||k==='empty')return k==='photo'?photos(r)>0:photos(r)===0;
+      if(k==='active'||k==='unpublished')return k==='active'?!!r.active:!r.active;
+      return k===r.stage;
+    }
+    function lastUpdate(r){
+      const a=r.last;
+      if(!a)return '<small>尚無建置紀錄</small>';
+      const actor=k=>({manager:'廠長',vic:'Vic',sync:'Drive 同步'})[k]||'未記錄';
+      const who=actor(a.actor);
+      const action={draft:'儲存草稿',publish:'發布',withdraw:'撤下',upload:'上傳素材'}[a.kind];
+      const local=t=>new Date(t).toLocaleString('sv-SE',{timeZone:'Asia/Taipei',dateStyle:'short',timeStyle:'short'});
+      const at=local(a.at);
+      const people=[r.meta?.author?'整理人 '+esc(r.meta.author):'',r.meta?.reviewer?'覆核人 '+esc(r.meta.reviewer):''].filter(Boolean);
+      return '<b>最後建置 · '+who+'</b><small>'+action+' · <time>'+at+'</time></small>'+
+        (a.kind==='upload'&&r.edited?'<small>指導書 · '+actor(r.edited.actor)+' · '+local(r.edited.at)+'</small>':'')+
+        (people.length?'<small>'+people.join(' ／ ')+'</small>':'');
+    }
+    function paint(m,el){
+      const r=info(m),k=r?.stage,meta=r?.meta,fields=meta?.gaps||[];
+      const waiting=!r||k==='error',live=r?.active?'現場 V.'+r.active:r?.held?'舊版已停用':'';
+      const note=fields.length?'待補 '+fields.slice(0,3).join('、')+(fields.length>3?' 等 '+fields.length+' 項':''):
+        k==='materials'?'尚未儲存草稿':k==='review'?'請比對目前用料':k==='ready'?'請核對圖文並發布':'';
+      el.dataset.stage=k||'loading';
+      el.innerHTML='<div><b>'+esc(m.code)+'</b>'+(m.name&&m.name!==m.code?'<small>'+esc(m.name)+'</small>':'')+
+        '<span class="phase">'+(names[k]||'核對中')+(r?.version?' V.'+r.version:'')+'</span>'+
+        (live&&k!=='active'?'<small>'+live+'</small>':'')+'</div>'+
+        (waiting?'<div class="media">'+(r?'請更新狀態或開啟核對':'讀取建置紀錄…')+'</div><div class="who"></div>':
+        '<div class="media"><b>素材照片 '+r.files.photos+' 張</b><small>成品照 '+r.files.product+
+        (meta?.steps?' · 本版選用 '+meta.included+'（含治具 '+meta.tools+'）<span style="white-space:nowrap">步驟圖 '+meta.stepPhotos+'</span>':'')+'</small>'+
+        (note?'<small style="color:#854100">'+esc(note)+'</small>':'')+'</div><div class="who">'+lastUpdate(r)+'</div>')+
+        btn('view',k==='ready'?'覆核':k==='draft'?'補資料':k==='materials'||k==='missing'?'建立':'開啟','primary');
+      el.querySelector('button').onclick=()=>{if(valid())inventory(m.supabaseId,()=>load([m],version));};
+    }
+    function draw(){
       if(!valid())return;
-      const n=++version,term=input.value.trim().toLowerCase();
-      const matches=items.filter(m=>
-        (m.code+' '+m.name).toLowerCase().includes(term));
-      const pages=Math.max(1,Math.ceil(matches.length/8));
-      page=Math.max(0,Math.min(page,pages-1));
-      const visible=matches.slice(page*8,page*8+8);
+      const term=input.value.trim().toLowerCase(),filter=select.value;
+      const searched=items.filter(m=>(m.code+' '+m.name).toLowerCase().includes(term));
+      const matches=searched.filter(m=>match(info(m),filter));
+      const pending=items.filter(m=>!info(m)).length,errors=items.filter(m=>info(m)?.stage==='error').length;
+      for(const b of box.querySelectorAll('[data-filter]')){
+        const k=b.dataset.filter;
+        b.setAttribute('aria-pressed',String(k===filter));
+        b.querySelector('b').textContent=k!=='all'&&(pending||denied)?'—':
+          String(searched.filter(m=>match(info(m),k)).length)+(k!=='all'&&errors?'⁺':'');
+      }
+      const pages=Math.max(1,Math.ceil(matches.length/size));
+      page=Math.min(page,pages-1);
       get('[data-page]').textContent=(page+1)+' / '+pages;
       get('[data-action=prev]').disabled=!page;
       get('[data-action=next]').disabled=page+1>=pages;
-      count.textContent=visible.length?'核對本頁指導書中…':'沒有符合的料件，請用組裝成品料號或品名搜尋。';
-      list.replaceChildren();
-      if(!visible.length)return;
-      const cells=visible.map(m=>{
-        const row=document.createElement('div');row.className='strip';
-        row.innerHTML='<div class="grow"><b>'+esc(m.code)+'</b><br><small>'+esc(m.name===m.code?'':m.name)+'</small></div><span>查詢中</span>'+btn('view','開啟','primary');
-        row.querySelector('button').onclick=()=>{if(valid())inventory(m.supabaseId,draw);};
-        list.append(row);return row.querySelector('span');
-      });
-      let rows=[];
-      try{
-        const response=await fetch(PROXY+'/api/instructions?catalog='+encodeURIComponent(visible.map(m=>m.supabaseId).join(',')),
-          {headers:wiHeaders(),cache:'no-store',signal:AbortSignal.timeout(20000)});
-        if(response.status===403&&valid()&&version===n){
-          count.textContent='請登出後用原 ERP 主管密碼重新登入，即可管理指導書。';
-          list.replaceChildren();return;
-        }
-        if(response.ok)rows=(await response.json()).rows||[];
-      }catch{/* Unknown is not an empty guide. */}
-      if(!valid()||version!==n)return;
-      const totals={};
+      get('[data-pager]').style.display=pages>1&&!denied?'':'none';
+      if(denied){count.textContent='請登出後用原 ERP 主管密碼重新登入，即可管理指導書。';list.replaceChildren();return;}
+      count.textContent=(pending?'核對中 '+(items.length-pending)+' / '+items.length+' · ':'')+
+        (matches.length?'符合 '+matches.length+' 項':pending?'正在查詢符合的成品':'無符合項目')+
+        (errors?' · '+errors+' 項讀取異常，統計僅含已核對項目，請更新狀態。':'')+' · 台灣時間';
+      const visible=matches.slice(page*size,page*size+size);
+      const old=new Map([...list.children].map(el=>[el.dataset.id,el]));
       visible.forEach((m,i)=>{
-        const r=rows.find(x=>x.id===m.supabaseId);
-        const state=r?.state||'error';
-        totals[state]=(totals[state]||0)+1;
-        cells[i].textContent=statuses[state]+(r?.active?' · 現場 V.'+r.active:'');
-        if(['review','error'].includes(state))cells[i].className='warn';
+        const row=old.get(m.supabaseId)||document.createElement('div');
+        row.dataset.id=m.supabaseId;row.className='wi-row';
+        if(!row.hasAttribute('data-stage')||row.record!==info(m)){paint(m,row);row.record=info(m);}
+        if(list.children[i]!==row)list.insertBefore(row,list.children[i]||null);
       });
-      count.textContent='組裝成品 '+matches.length+' 筆 · 本頁 '+Object.entries(totals).map(([k,v])=>statuses[k]+' '+v).join(' ／ ');
+      while(list.children.length>visible.length)list.lastElementChild.remove();
     }
-    input.oninput=()=>{page=0;version++;list.replaceChildren();count.textContent='搜尋中…';clearTimeout(timer);timer=setTimeout(draw,260);};
+    async function load(batch,n){
+      if(!valid()||n!==version||denied)return;
+      const request={};
+      for(const m of batch)stamp.set(m.supabaseId,request);
+      let result=[];
+      try{
+        const response=await fetch(PROXY+'/api/instructions?catalog='+encodeURIComponent(batch.map(m=>m.supabaseId).join(',')),
+          {headers:wiHeaders(),cache:'no-store',signal:AbortSignal.timeout(20000)});
+        if(!valid()||n!==version||denied)return;
+        if([401,403].includes(response.status)){denied=true;rows.clear();draw();return;}
+        if(response.ok)result=(await response.json()).rows;
+      }catch{/* Preserve unknown separately from empty. */}
+      if(!valid()||n!==version||denied)return;
+      for(const m of batch){
+        const id=m.supabaseId;
+        if(stamp.get(id)!==request)continue;
+        const r=Array.isArray(result)&&result.find(x=>x?.id===id);
+        rows.set(id,r?.files&&Object.hasOwn(names,r.stage)?r:{stage:'error'});
+      }
+      draw();
+    }
+    async function refresh(){
+      const n=++version;
+      rows.clear();denied=false;draw();
+      const term=input.value.trim().toLowerCase();
+      const first=m=>Number((m.code+' '+m.name).toLowerCase().includes(term));
+      const ordered=term?[...items].sort((a,b)=>first(b)-first(a)):items;
+      for(let i=0;i<ordered.length&&valid()&&n===version&&!denied;i+=size)await load(ordered.slice(i,i+size),n);
+    }
+    input.oninput=select.onchange=()=>{page=0;draw();};
+    for(const b of box.querySelectorAll('[data-filter]'))b.onclick=()=>{select.value=b.dataset.filter;page=0;draw();};
     get('[data-action=prev]').onclick=()=>{page--;draw();};
     get('[data-action=next]').onclick=()=>{page++;draw();};
-    get('[data-action=refresh]').onclick=()=>{draw();refreshBadge();};
-    draw();
+    get('[data-action=refresh]').onclick=()=>{refresh();refreshBadge();};
+    refresh();
   }
   window.erpInstructions={attach,inventory,catalog,reset,refreshBadge,openInbox,syncInbox,history};
 })();

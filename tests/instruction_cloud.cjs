@@ -79,6 +79,8 @@ if(require.main===module)test('approved PDF requires a live matching edition, on
   const retry=await send(request('%PDF-1.4\n%re-rendered on another device\n%%EOF'),200,'vic');
   assert.ok(retry.duplicate);assert.equal(retry.file.hash,file.hash);
   assert.equal((await f.call(f.path,'manager')).pdf.hash,file.hash);
+  const [p]=(await f.call('/api/instructions?catalog='+f.parent.id)).rows;
+  assert.equal(p.files.count,0);assert.equal(p.last.kind,'publish');
   assert.equal((await f.call(f.floor,'production')).pdf,undefined);
   await f.call(f.floor+'&file='+file.hash+'&offset=0','production',null,403);
   await f.call(f.path,'manager',await f.command('withdraw'));
@@ -124,6 +126,9 @@ if(require.main===module)test('direct cloud upload: identity, resume, lost recei
   const file=got.files[0];
   assert.ok(file.synced);assert.equal(file.hash,sha(data));
   assert.equal((await send(start)).duplicate,true);
+  assert.equal((await send(start,200,'vic')).duplicate,true);
+  const [progress]=(await f.call('/api/instructions?catalog='+f.parent.id)).rows;
+  assert.deepEqual([progress.stage,progress.last.actor,progress.files.count,progress.files.photos],['materials','manager',1,0]);
   assert.equal(drive.sessions.size,1);
   const floor=f.floor+'&version=2&file='+file.hash;
   await f.call(floor,'production',null,403);

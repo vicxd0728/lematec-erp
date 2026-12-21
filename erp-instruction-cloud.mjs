@@ -54,6 +54,12 @@ export async function verifyCloudBinding(env,ref){
   for(let i=1;i<=7;i++)await verifyTarget(g,root,ref,i);
   return {cloud:true,id:ref.id,verifiedSections:7};
 }
+// Keep attribution separate so older wi_files rows and sync consumers stay compatible.
+export function recordUploader(sql,id,hash,role,generated=false){
+  sql.exec('CREATE TABLE IF NOT EXISTS wi_file_origin(id TEXT,hash TEXT,actor TEXT,PRIMARY KEY(id,hash))');
+  const actor=generated?'pdf':['vic','manager','sync'].includes(role)?role:'unknown';
+  sql.exec('INSERT OR IGNORE INTO wi_file_origin VALUES(?,?,?)',id,hash,actor);
+}
 export function cloudStore(sql,op){
   const {action,id,k,lease}=op, now=Date.now();
   const run=(q,...a)=>sql.exec(q,...a),one=(q,...a)=>[...run(q,...a)][0];
@@ -107,6 +113,7 @@ export function cloudStore(sql,op){
     if(!existing){
       run('INSERT INTO wi_files VALUES(?,?,?,?,?,?,?,?)',id,f.hash,f.name,f.mime,f.section,f.size,now,now);
       run('INSERT INTO wi_remote VALUES(?,?,?,?,?)',id,f.hash,f.remote,f.revision,JSON.stringify(prev.parts));
+      recordUploader(sql,id,f.hash,prev.uploader,!!prev.pdfVersion);
     }
     run('DELETE FROM wi_pending WHERE k=?',k);
     run('UPDATE wi_transfer SET meta=?,locked=NULL,until_ms=0,updated=? WHERE k=?',JSON.stringify({done:f.hash}),now,k);
@@ -131,7 +138,7 @@ const rangeEnd=r=>{
   if(!a)unavailable();
   return Number(a[1])+1;
 };
-export async function transfer({env,store,product,body,prepareFile,sha,digest,retry,pdfKey}){
+export async function transfer({env,store,product,body,prepareFile,sha,digest,retry,pdfKey,role}){
   const id=product.id,sku=product.sku;
   let start,k=retry||body?.k;
   if(!retry&&body?.phase==='start'){
@@ -141,7 +148,7 @@ export async function transfer({env,store,product,body,prepareFile,sha,digest,re
     const first=await prepareFile({name,section,data});
     if(first.size!==Math.min(size,chunk)||first.hash!==parts[0])bad(400,'第一段內容不符，請重選原檔。');
     k=pdfKey||await digest([id,size,parts]);
-    start={name,section,size,parts,mime:first.mime,offset:0};
+    start={name,section,size,parts,mime:first.mime,offset:0,uploader:role||'unknown'};
     if(pdfKey)start.pdfVersion=body.pdfVersion;
   }
   if(pdfKey&&k!==pdfKey)check();

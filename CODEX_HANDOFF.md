@@ -1,5 +1,11 @@
 # LEMATEC ERP Codex Handoff
 
+## 工作指導書建置進度（基準 0e920c6）
+
+進度中心 → 工作指導書。Vic 與廠長使用原主管驗證，依有 BOM 的非 S- 成品搜尋、篩選、覆核或補資料。清單顯示最新編輯狀態與適用的發布版本。待覆核代表已儲存的草稿必填齊全，仍需人工核對圖文、填覆核人及確認適用範圍。材料異動列為 BOM 待核對。每批最多 8 個原料件 ID，讀取異常時不推定未建置。
+
+建置角色與整理人、覆核人分列，時間為台灣時間。新素材保留發起上傳的角色，沒有來源紀錄的舊檔不回填。維護時執行 tests/instructions.cjs、tests/instruction_cloud.cjs、tests/instruction_progress_browser.cjs 和 tests/instructions_browser.cjs（QA_CLOUD=0 及 1）。前端及 Worker 同版回退即可，保留歷程與來源表。
+
 ## 指導書核准版 PDF（基準 41d7594）
 
 Vic 或廠長按發布後，由同一瀏覽器讀取核准回執所指的版本，以 erp-instruction-pdf.js 及 icons/wi-lematec.png 排版 A4 PDF。歸檔到該成品 Drive 第 7 區。當 PDF 待歸檔，從 ERP 指導書查看現行核准版，補存或重新讀取即可。不可再發布來重試。未回填歷史版本。現場仍由工單依適用版讀取，沒有新增 Drive 分享權限。測試使用 tests/instruction_cloud.cjs 與 QA_CLOUD=1/0 的 tests/instructions_browser.cjs。
