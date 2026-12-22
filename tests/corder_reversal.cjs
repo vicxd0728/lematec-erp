@@ -38,6 +38,19 @@ for(const action of ['return','cancel','delete'])for(const failure of ['lostResp
  const retry=await (await h.run({...changed,resume:true})).json();assert(retry.ok);assert.equal(h.state.moves,1);assert.equal(h.state.logs.size,2);assert(!h.state.ledger.pending);
  assert((await (await h.run(body)).json()).duplicate);assert.equal(h.state.moves,1);
 });
+test('lost return receipt accepts case-only SKU changes but rejects a different item before resuming',async()=>{
+ const h=harness({failure:'lostResponse'}),body=h.intent();
+ const field=h.state.page.properties.品名.rich_text[0].text;
+ field.content='s-QA-Kit';
+ await h.run(body);
+ assert.equal(h.state.moves,1);
+ field.content='S-QA-KIT-1';
+ assert.equal((await h.run(body)).ok,false);
+ field.content='S-QA-KIT';
+ assert.equal((await h.run(body)).ok,true);
+ assert.equal(h.state.moves,1);
+});
+
 test('partial return then remaining return uses saved component ratios and cannot over-return',async()=>{
  const h=harness();assert((await (await h.run(h.intent())).json()).ok);assert.equal(h.state.stocks[h.a],10);assert.equal(h.state.stocks[h.b],10);
  assert.equal((await h.run(h.intent({qty:2}))).status,409); // stale expected quantity

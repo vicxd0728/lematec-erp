@@ -37,6 +37,7 @@ with ThreadPoolExecutor(max_workers=8) as pool:
 assert sum(r.get('identity_conflict',False) for r in results)==7
 winner=pages[next(i for i,r in enumerate(results) if not r.get('identity_conflict'))]
 assert call(winner,'SHPTW-RENAMED')['duplicate'] is True
+assert call(winner,'SHPTW-RENAMED',sku='s-Kit')['duplicate'] is True
 assert call(uuid4(),'NEW-NUMBER')['identity_conflict'] is True
 try:call(winner,'changed',qty=3,delta=-3);raise AssertionError('changed quantity accepted')
 except psycopg.errors.RaiseException:pass

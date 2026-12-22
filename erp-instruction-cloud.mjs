@@ -92,7 +92,7 @@ export function cloudStore(sql,op){
   const prev=row&&JSON.parse(row.meta);
   if(action==='cloudClaim'){
     const ref=JSON.parse(one('SELECT body FROM wi_drive WHERE id=?',id)?.body||'null');
-    if(!ref||op.sku!==ref.sku)check();
+    if(!ref||!op.sku||!ref.sku||op.sku.toUpperCase()!==ref.sku.toUpperCase())check();
     if(prev?.done)return {saved:true,duplicate:true,file:one('SELECT * FROM wi_files WHERE id=? AND hash=?',id,prev.done)};
     if(prev&&op.start?.pdfVersion&&JSON.stringify(prev.parts)!==JSON.stringify(op.start.parts))
       bad(409,'此版本已從另一個裝置開始歸檔，請回原裝置續傳。');

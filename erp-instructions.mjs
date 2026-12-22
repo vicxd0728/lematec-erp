@@ -622,7 +622,7 @@ async function driveRequest(request,env,org,all,cors){
     for(const r of data.rows){
       const m=mats.find(x=>x.id===r.id),h=unique(headers.filter(x=>x.parent_material_id===r.id));
       const parts=items.filter(x=>x.bom_header_id===h.id);
-      if(m?.material_type!=='成品'||m.sku.trim()!==r.sku||!parts.length||parts.some(p=>!(Number(p.quantity)>0)||p.component_material_id===r.id))
+      if(m?.material_type!=='成品'||m.sku.trim().toUpperCase()!==r.sku.toUpperCase()||!parts.length||parts.some(p=>!(Number(p.quantity)>0)||p.component_material_id===r.id))
         fail(409,'成品或 BOM 有變更，請重新核對。');
     }
     data={expected:data.expected,rows:data.rows.map(({id,sku,folder,sections})=>({id,sku,folder,sections}))};
@@ -649,7 +649,7 @@ export async function instructionDriveStorage(request,storage){
       const changed=rows.filter(r=>{
         const prev=map.get(r.id);
         if(prev&&(prev.folder!==r.folder||prev.sections.join(',')!==r.sections.join(',')))fail(409,'既有資料夾不可覆蓋。');
-        return !prev||prev.sku!==r.sku;
+        return !prev||prev.sku.toUpperCase()!==r.sku.toUpperCase();
       });
       if(!changed.length)return {version,updated:0};
       if(expected!==version)fail(409,'資料夾清單已有更新，請重新確認。');

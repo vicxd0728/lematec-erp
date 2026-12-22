@@ -82,6 +82,21 @@ function fixture(){
    updatePage=async(id,fields)=>{qaLogs.push([id,fields]);return {object:'page',id};};
    refreshAffectedData=async()=>{};
   },{oid,src,dst});
+  const checks=await p.evaluate(()=>{
+   const mixed='f-Dtc-16-43CM';
+   const previousLogs=stockLogs;
+   stockLogs=[{matCode:mixed,qty:50},{matCode:'F-DTC-1643CM',qty:51}];
+   const logs=inventoryRecordLogs(mats[0]).map(x=>x.qty);
+   stockLogs=previousLogs;
+   const lookup=findMaterialByReference(mixed);
+   const supply=supplySkuMatches(mixed);
+   const wrong=supplySkuMatches('F-DTC-1643CM');
+   mats.push({...mats[0],id:'conflict',code:mixed});
+   const blocked=!findMaterialByReference(mixed)&&supplyOrderCandidates(mixed).length===0;
+   mats.pop();
+   return {logs,match:lookup===mats[0]&&supply.length===1&&supply[0]===lookup,wrong:wrong.length,blocked};
+  });
+  assert.deepEqual(checks,{logs:[50],match:true,wrong:0,blocked:true});
   for(let i=0;i<2;i++){
    await p.evaluate(id=>openPickModal(id),oid);
    const modal=p.locator('#modalInner');

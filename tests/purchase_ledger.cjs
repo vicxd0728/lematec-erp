@@ -3,6 +3,20 @@ const ledger=require('../erp-purchase-ledger.js');
 const materials=[{id:'m1',code:'Y-SP-20-1',unit:'個'},{id:'m2',code:'Y-SP-20A-1',unit:'個'}];
 const rows=[{line:2,supplier:'A',label:'Y-SP20-1',quantity:10,unit_price:2,amount:20},{line:3,supplier:'A',label:'Y-SP20-1',quantity:5,unit_price:2,amount:10},{line:4,supplier:'B',label:'Y-SP20-1',quantity:8,unit_price:2,amount:null}];
 
+test('case-only receipt and query differences reconcile, preserving confirmed mapping and punctuation',()=>{
+ const label='f-Dtc-16-43cm',source=[{label,supplier:'QA',quantity:50,amount:0}];
+ const materials=[{id:'m',code:'F-DTC-16-43cm',unit:'個'}];
+ const pending=ledger.groups(source,[],materials);
+ assert.equal(ledger.filterGroups(pending,'exact').length,1);
+ assert.equal(pending[0].status,'pending');
+ const confirmed=ledger.groups(source,[{supplier:'QA',source_label:label,kind:'material',material_id:'m',factor:1}],materials);
+ const report={complete:true,rows:[{sku:'F-DTC-16-43CM',inbound:50},{sku:'F-DTC-1643CM',inbound:50}]};
+ assert.equal(ledger.pendingItems(confirmed,report).length,0);
+ report.rows[0].inbound=49;
+ assert.deepEqual(ledger.pendingItems(confirmed,report)[0].groups,[0]);
+ assert.equal(materials[0].code,'F-DTC-16-43cm');
+});
+
 test('pending work preserves confirmed mappings and separates group tasks from one SKU discrepancy',()=>{
  const maps=[{supplier:'A',source_label:'Y-SP20-1',kind:'material',material_id:'m1',factor:2}];
  const grouped=ledger.groups(rows,maps,materials),before=JSON.stringify(grouped);

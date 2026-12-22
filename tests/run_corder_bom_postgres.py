@@ -12,7 +12,7 @@ with psycopg.connect(os.environ['ERP_CAS_TEST_DB_URL']) as db:
     db.execute((Path(__file__).resolve().parents[1]/'supabase/migrations/20260922_017_corder_direct_self_component.sql').read_text())
     db.execute('create trigger validate before insert or update on bom_items for each row execute function app_private.validate_bom_item()')
     org=uuid4()
-    for sku,allowed in [('S-MACHINE',True),('F-MACHINE',False)]:
+    for sku,allowed in [('S-MACHINE',True),('s-DTC-43cm',True),('sMACHINE',False),('F-MACHINE',False)]:
         mid,hid=uuid4(),uuid4()
         db.execute('insert into materials(id,organization_id,sku) values(%s,%s,%s)',(mid,org,sku))
         db.execute('insert into bom_headers values(%s,%s,%s)',(hid,mid,org))

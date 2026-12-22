@@ -40,7 +40,7 @@ const conflict=r=>{
   if(!planner||planError||!r.workId||!['待排程','待領料','生產中'].includes(r.workStatus))return false;
   const p=plan(r),parent=plans.get(r.id);
   return !p||p.erpStatus!==r.workStatus||p.planned!==r.planned||
-    !!(p.sku&&r.sku&&p.sku!==r.sku)||!!(parent&&((parent.linkedAssembly?.id||r.id)!==r.workId))||
+    !!(p.sku&&r.sku&&String(p.sku).trim().toUpperCase()!==String(r.sku).trim().toUpperCase())||!!(parent&&((parent.linkedAssembly?.id||r.id)!==r.workId))||
     !!(p.progress?.quantity!=null&&r.done!=null&&p.progress.quantity!==r.done);
 };
 const directIssue=r=>['待領料','待排程'].includes(r.workStatus)&&['domestic','overseas'].includes(plan(r)?.kind||r.kind)&&/^S-/i.test(plan(r)?.sku||r.sku||'');
@@ -290,7 +290,7 @@ async function openPlanning(id,notice=''){
     const data=await planSnapshot(id);
     if(seq!==generation||!check())return;
     const r=jobs.find(row=>row.workId===id),s=data.source;
-    if(!r||planError||conflict(r)||r.review||!r.sku||s.sku!==r.sku||s.planned!==r.planned||s.erpStatus!==r.workStatus){
+    if(!r||planError||conflict(r)||r.review||!r.sku||String(s.sku||'').trim().toUpperCase()!==r.sku.trim().toUpperCase()||s.planned!==r.planned||s.erpStatus!==r.workStatus){
       retryRead('原單或排程已變更，請重新核對後再安排。');return;
     }
     snapshot=data;

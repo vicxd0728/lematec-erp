@@ -3,17 +3,18 @@
  'use strict';
  const key=(supplier,label)=>JSON.stringify([supplier,label]);
  const number=v=>v===null||v===undefined||v===''?null:Number.isFinite(Number(v))?Number(v):null;
+ const skuKey=v=>String(v||'').trim().toUpperCase();
  const candidateCache=new WeakMap();
  function candidates(label,materials){
   let cache=candidateCache.get(materials);if(!cache){cache=new Map();candidateCache.set(materials,cache);}
   if(cache.has(label))return cache.get(label);
-  const exact=materials.filter(m=>m.code===label||m.sku===label);
+  const exact=materials.filter(m=>skuKey(label)&&skuKey(m.code||m.sku)===skuKey(label));
   if(exact.length){const found=exact.map(m=>({...m,reason:'料號精確相符，待人工確認'}));cache.set(label,found);return found;}
   const normalize=v=>String(v||'').toUpperCase().replace(/[\s_()（）-]/g,'');
   const a=normalize(label);
   const grams=s=>new Set(Array.from({length:Math.max(0,s.length-1)},(_,i)=>s.slice(i,i+2)));
   const ga=grams(a);
-  const found=materials.filter(m=>!(m.code||m.sku||'').startsWith('S-')).map(m=>{
+  const found=materials.filter(m=>!skuKey(m.code||m.sku).startsWith('S-')).map(m=>{
    const code=m.code||m.sku,b=normalize(code),gb=grams(b);let common=0;for(const g of ga)if(gb.has(g))common++;
    const prefixMatch=!/^[YFZ]-/i.test(label)&&/^[YFZ]-/i.test(code)&&normalize(code.replace(/^[YFZ]-/i,''))===a;
    const score=a===b?3:prefixMatch?2:(ga.size+gb.size?2*common/(ga.size+gb.size):0);
@@ -47,7 +48,7 @@
    if(number(g.mapping.factor)===null)item.unknownUnits=true;else item.quantity+=g.quantity*Number(g.mapping.factor);
   }
   return [...items.values()].map(item=>{
-   const hits=(report.rows||[]).filter(r=>r.sku===item.sku);
+   const hits=(report.rows||[]).filter(r=>skuKey(r.sku)===skuKey(item.sku));
    const inbound=hits.some(r=>number(r.inbound)===null)?null:hits.reduce((s,r)=>s+Number(r.inbound),0);
    return {...item,inbound,inventoryRows:hits.length,difference:item.unknownUnits||inbound===null?null:item.quantity-inbound};
   });
@@ -58,7 +59,7 @@
  }
  function reviewCategory(g){
   if(g.status!=='pending')return '';
-  return g.candidates.some(m=>(m.code||m.sku)===g.label)?'exact':g.candidates.length?'similar':'unmatched';
+  return g.candidates.some(m=>skuKey(m.code||m.sku)===skuKey(g.label))?'exact':g.candidates.length?'similar':'unmatched';
  }
  function filterGroups(grouped,status='all',query=''){
   const q=query.toLowerCase();
@@ -89,7 +90,7 @@
    b.provisional ||= a.provisional;b.unitAssumed ||= a.unitAssumed;b.assignments.push(a);
   }
   return [...buckets.values()].map(b=>{
-   const hits=report?(report.rows||[]).filter(r=>r.sku===b.sku):[];
+   const hits=report?(report.rows||[]).filter(r=>skuKey(r.sku)===skuKey(b.sku)):[];
    const total=field=>!report?null:hits.some(r=>number(r[field])===null)?null:hits.reduce((s,r)=>s+Number(r[field]),0);
    const inbound=total('inbound');
    return {...b,amount:b.knownAmounts?b.amount:null,inbound,outbound:total('outbound'),opening:hits.length?total('opening'):null,closing:hits.length?total('closing'):null,
@@ -111,7 +112,7 @@
  }
  function trialTransactions(report,sku){
   if(!report?.complete||!Array.isArray(report.transactions))return null;
-  return report.transactions.filter(t=>t.materials?.sku===sku).sort((a,b)=>String(b.occurred_at||'').localeCompare(String(a.occurred_at||''))||String(b.id).localeCompare(String(a.id)));
+  return report.transactions.filter(t=>skuKey(t.materials?.sku)===skuKey(sku)).sort((a,b)=>String(b.occurred_at||'').localeCompare(String(a.occurred_at||''))||String(b.id).localeCompare(String(a.id)));
  }
  function pendingItems(grouped,report){
   const items=[];
@@ -121,7 +122,7 @@
   });
   if(report?.complete&&Array.isArray(report.rows))for(const item of compare(grouped,report)){
    if(item.unknownUnits||comparisonCategory(item)==='matched')continue;
-   items.push({key:'quantity:'+item.sku,type:item.difference===null?'data':'quantity',sku:item.sku,groups:grouped.map((g,i)=>g.status==='confirmed'&&(g.material.code||g.material.sku)===item.sku?i:-1).filter(i=>i>=0),difference:item.difference,quantity:item.quantity,inbound:item.inbound,unit:item.unit});
+   items.push({key:'quantity:'+item.sku,type:item.difference===null?'data':'quantity',sku:item.sku,groups:grouped.map((g,i)=>g.status==='confirmed'&&skuKey(g.material.code||g.material.sku)===skuKey(item.sku)?i:-1).filter(i=>i>=0),difference:item.difference,quantity:item.quantity,inbound:item.inbound,unit:item.unit});
   }
   return items;
  }
@@ -131,7 +132,7 @@
   const bySku=new Map();
   for(const row of report.rows){
    if(number(row.outbound)===null)continue;
-   const k=key(row.sku,row.unit||'未填單位');
+   const k=key(skuKey(row.sku),row.unit||'未填單位');
    if(!bySku.has(k))bySku.set(k,{sku:row.sku,name:row.name||'',unit:row.unit||'未填單位',quantity:0});
    bySku.get(k).quantity+=Number(row.outbound);
   }
@@ -433,7 +434,7 @@
   const visible=items.filter(x=>state.compareFilter==='all'||comparisonCategory(x)===state.compareFilter);
   const summary=`<div class="panel pl-coverage" aria-label="正式核對統計">${options.map(([k,label])=>`<div><b>${label}</b><div>${k==='all'?items.length:items.filter(x=>comparisonCategory(x)===k).length} 個料號</div></div>`).join('')}</div><div class="panel pl-toolbar"><label>核對結果<select class="inp" aria-label="正式核對結果篩選" onchange="purchaseLedgerChange('compareFilter',this.value)">${options.map(([value,label])=>`<option value="${value}" ${value===state.compareFilter?'selected':''}>${label}</option>`).join('')}</select></label><span>符合 ${visible.length} / ${items.length} 個已確認料號</span></div>`;
   return intro+`<p class="pl-muted">${esc(state.period)} · 總表產生 ${esc(state.report.generated_at)}；待處理 ${grouped.filter(g=>g.status==='pending'||g.status==='invalid').length} 組、非物料 ${grouped.filter(g=>g.status==='expense').length} 組未納入。只有料號與單位皆確認，才計算差異；一致也不代表實物盤點完成。</p>`+summary+`<div class="pl-list pl-comparison-list">${visible.map(x=>{
-   const sources=grouped.filter(g=>g.status==='confirmed'&&(g.material.code||g.material.sku)===x.sku);
+   const sources=grouped.filter(g=>g.status==='confirmed'&&skuKey(g.material.code||g.material.sku)===skuKey(x.sku));
    return `<article class="panel pl-record"><div class="pl-record-head"><b>${esc(x.sku)}</b><span class="badge">${esc(options.find(([k])=>k===comparisonCategory(x))[1])}</span></div><div class="pl-record-body"><div>帳務進貨換算數量：${x.unknownUnits?'單位尚未確認':fmt(x.quantity)} ${esc(x.unit)}</div><div>ERP 期間進貨入庫：${fmt(x.inbound)}</div><div>差異（帳務－入庫）：<b>${fmt(x.difference)}</b></div><div class="pl-muted">${x.sourceRows} 筆帳務列 · ${x.inventoryRows} 個倉庫彙總；請核對日期與收貨紀錄。</div><details class="pl-compare-sources"><summary>帳務來源與換算（${sources.length} 組）</summary>${sources.map(g=>`<div class="pl-trial-source"><b>${esc(g.label)}</b><div>${esc(g.supplier)} · Excel 第 ${g.rows.map(r=>r.line).join('、')} 列</div><div>原數量 ${fmt(g.quantity)} × ${fmt(g.mapping.factor)} → ${number(g.mapping.factor)===null?'單位待確認':fmt(g.quantity*Number(g.mapping.factor))+' '+esc(x.unit)}</div>${writeAllowed()?`<button class="btn btn-ghost" data-group="${grouped.indexOf(g)}" onclick="correctPurchaseTrial(Number(this.dataset.group),'unit')">核對這筆來源／換算</button>`:''}</div>`).join('')}</details>${renderTrialTransactions(x)}</div></article>`;
   }).join('')||`<div class="panel pl-message">${items.length?'目前篩選沒有符合的料號，可切回全部已確認料號。':'尚無人工確認的料號，請先完成料號對照。'}</div>`}</div>`;
  }

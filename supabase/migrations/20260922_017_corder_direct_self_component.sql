@@ -13,7 +13,7 @@ begin
   from public.bom_headers h where h.id=new.bom_header_id;
   select m.organization_id,m.sku into component_org,component_sku
   from public.materials m where m.id=new.component_material_id;
-  if parent_id=new.component_material_id and coalesce(component_sku,'') not like 'S-%' then
+  if parent_id=new.component_material_id and upper(coalesce(component_sku,'')) not like 'S-%' then
     raise exception 'BOM parent material cannot also be its own component';
   end if;
   if header_org is distinct from new.organization_id or component_org is distinct from new.organization_id then

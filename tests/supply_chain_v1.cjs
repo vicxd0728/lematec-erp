@@ -47,12 +47,12 @@ function harness({notionTypes=[],notionSuppliers=[],notionFails=false,enforceGlo
         const row=templates.get(id);if(!row||row.version!==version)return [];
         Object.assign(row,JSON.parse(options.body));return [{...row}];
       }
-      const id=params.get('id')?.slice(3),sku=params.get('material_sku')?.slice(3),name=params.get('name')?.slice(3);
-      return [...templates.values()].filter(row=>(!id||row.id===id)&&(!sku||row.material_sku===sku)&&(!name||row.name===name));
+      const id=params.get('id')?.slice(3),sku=params.get('material_sku')?.replace(/^ilike\./,''),name=params.get('name')?.slice(3);
+      return [...templates.values()].filter(row=>(!id||row.id===id)&&(!sku||row.material_sku?.toUpperCase()===sku)&&(!name||row.name===name));
     }
     if(url.pathname.endsWith('/materials')){
       const id=params.get('id')?.slice(3);if(id)return materialRows.has(id)?[materialRows.get(id)]:[];
-      const sku=params.get('sku')?.slice(3);return materials.has(sku)?[{sku}]:[];
+      const sku=params.get('sku')?.replace(/^ilike\./,'');return [...materials].filter(code=>code.toUpperCase()===sku).map(code=>({sku:code}));
     }
     if(url.pathname.endsWith('/erp_supply_work_types')){
       if(options.method==='POST'){const row=JSON.parse(options.body);if(!workTypes.has(row.id))workTypes.set(row.id,row);return null;}
@@ -94,6 +94,7 @@ function harness({notionTypes=[],notionSuppliers=[],notionFails=false,enforceGlo
     },
     taipeiISOString:()=> '2026-10-02T12:00:00+08:00',
   });
+  vm.runInContext(source.slice(source.indexOf('async function uniqueSkuRow('),source.indexOf('async function erpInventoryList(')),ctx);
   vm.runInContext(block,ctx);
   const call=async(body,env={},role='purchase')=>{
     if(body.action==='create'&&!Object.hasOwn(body,'due_date'))body={...body,due_date:'2026-10-10'};
@@ -122,6 +123,19 @@ test('supply receipt endpoint reads exact receipt and inventory proof without mu
   assert.equal((await h.receiptStatus(job,'warehouse')).status,403);
   let result=await h.receiptStatus(job,'purchase');assert.equal(result.data.state,'stocked');assert.equal(result.data.quantity,5);
   h.transactions.delete(tid);result=await h.receiptStatus(job);assert.equal(result.data.state,'unknown');
+  assert.equal(h.inventoryWrites.length,0);
+});
+
+test('replaying work creation accepts only a change in SKU case and keeps one receipt',async()=>{
+  const h=harness(),id=op(927);
+  h.materials.add('F-DTC-16-43cm');
+  const cmd={action:'create',operation_id:id,title:'加工',material_sku:'F-DTC-16-43cm',quantity:50,steps:[{type:'電鍍',supplier:'QA-SUPPLIER'}]};
+  assert.equal((await h.call(cmd)).status,200);
+  const retry=await h.call({...cmd,material_sku:'f-DTC-16-43CM'});
+  assert.equal(retry.data.existing,true);
+  assert.equal((await h.call({...cmd,material_sku:'F-DTC-16-44CM'})).status,409);
+  assert.equal((await h.call({...cmd,quantity:51})).status,409);
+  assert.equal(h.jobs.get(id).events.length,1);
   assert.equal(h.inventoryWrites.length,0);
 });
 
@@ -317,7 +331,7 @@ test('Notion outage leaves ERP catalog available and exposes a read error',async
 test('saving a fixed process binds an exact SKU and updates that SKU on later saves',async()=>{
   const h=harness(),id=op(200);h.materials.add('Y-A');
   await h.call({action:'create',operation_id:id,title:'Y-A',material_sku:'Y-A',steps:[{type:'沖壓',supplier:'甲廠',due_at:'2026-10-08T17:00:00+08:00'}]});
-  let result=await h.call({action:'save_template',operation_id:op(201),source_job_id:id,name:'Y-A 固定流程',material_sku:'Y-A'});
+  let result=await h.call({action:'save_template',operation_id:op(201),source_job_id:id,name:'Y-A 固定流程',material_sku:'y-a'});
   assert.equal(result.status,200);assert.equal(result.data.row.material_sku,'Y-A');
   assert.equal(result.data.row.steps[0].due_at,undefined);
   assert.equal(result.data.row.steps[0].started_at,undefined);

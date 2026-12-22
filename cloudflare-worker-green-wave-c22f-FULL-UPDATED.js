@@ -2516,9 +2516,7 @@ async function erpInventoryBomMigrate(request, env, cors) {
     const materialByNotion = new Map(
       existingMaterials.filter((row) => cleanText(row.notion_page_id)).map((row) => [cleanText(row.notion_page_id), row])
     );
-    const materialBySku = new Map(
-      existingMaterials.filter((row) => cleanSku(row.sku)).map((row) => [cleanSku(row.sku), row])
-    );
+    const materialBySku = inventorySkuIndex(existingMaterials);
     const archivedRequiredMaterialIds = existingMaterials
       .filter((row) => row.archived_at && requiredMaterialNotionIds.has(cleanText(row.notion_page_id)))
       .map((row) => cleanText(row.id));
@@ -2764,9 +2762,7 @@ async function erpInventoryBomUpsert(request, env, cors) {
       env,
       `/rest/v1/materials?organization_id=eq.${encodeURIComponent(organizationId)}&select=id,sku,name,material_type,unit,safety_stock,status,notes,notion_page_id,archived_at`
     );
-    const materialBySku = new Map(
-      existingMaterials.filter((row) => cleanSku(row.sku)).map((row) => [cleanSku(row.sku), row])
-    );
+    const materialBySku = inventorySkuIndex(existingMaterials);
     const requiredSkus = [...new Set(rows.flatMap((row) => [row.parentSku, row.childSku]))];
     let createdMaterials = 0;
 
@@ -3052,10 +3048,38 @@ async function erpInventoryPeriodReport(request,env,cors){
     return new Response(JSON.stringify({ok:true,complete:true,source:'inventory_transactions',timezone:'Asia/Taipei',...range,generated_at:generatedAt,rows:inventoryPeriodAggregate(rows),transactions:rows}),{headers:{...jh(cors),'Cache-Control':'no-store'}});
   }catch(e){return resp500(cors,e.message||'期間總表讀取失敗');}
 }
+// Import and reconciliation must not silently choose the first/last of two IDs.
+function inventorySkuIndex(rows) {
+  const index=new Map();
+  for(const row of rows){
+    const key=cleanSku(row.sku);
+    if(!key)continue;
+    if(index.has(key)&&index.get(key).id!==row.id)throw Error('料號對應多筆，請先核對：'+key);
+    index.set(key,row);
+  }
+  return index;
+}
+
+// ILIKE only narrows the server query. A wildcard must never select a different part.
+// Never choose the first row of a case collision, even when the caller asks for limit=1.
+async function uniqueSkuRow(env,sku,select,filter='',field='sku',includeArchived=false){
+  const key=String(sku||'').trim().toUpperCase();
+  if(!key)return null;
+  const table=field==='material_sku'?'erp_supply_templates':'materials';
+  const pattern=key.replace(/[\\%_]/g,'\\$&');
+  const path='/rest/v1/'+table+'?'+(filter?filter+'&':'')+(includeArchived?'':'archived_at=is.null&')+
+    field+'=ilike.'+encodeURIComponent(pattern)+'&select='+encodeURIComponent(select)+'&limit=100';
+  const rows=await supabaseFetch(env,path);
+  if(!Array.isArray(rows)||rows.length>=100)throw Error('料號查詢不完整，請重新核對');
+  const hits=rows.filter(row=>String(row[field]||'').trim().toUpperCase()===key);
+  if(hits.length>1)throw Error('料號忽略大小寫後對應多筆，請先核對：'+key);
+  return hits[0]||null;
+}
+
 async function erpInventoryList(request, env, cors) {
   try {
     const url = new URL(request.url);
-    const sku = cleanSku(url.searchParams.get('sku') || '');
+    const sku = cleanText(url.searchParams.get('sku') || '');
     const limit = Math.min(Math.max(Number(url.searchParams.get('limit') || 5000) || 5000, 1), 20000);
     const pageSize = Math.min(Number(url.searchParams.get('page_size') || 1000) || 1000, 1000);
     const rows = [];
@@ -3074,10 +3098,14 @@ async function erpInventoryList(request, env, cors) {
       'inventory_balances(quantity,reserved_quantity,updated_at,warehouses(code))',
     ].join(',');
 
-    for (let offset = 0; offset < limit; offset += pageSize) {
+    if(sku){
+      const hit=await uniqueSkuRow(env,sku,select);
+      if(hit)rows.push(hit);
+    }
+    for (let offset = 0; !sku && offset < limit; offset += pageSize) {
       const batch = await supabaseFetch(
         env,
-        `/rest/v1/materials?archived_at=is.null&${sku ? `sku=eq.${encodeURIComponent(sku)}&` : ''}select=${encodeURIComponent(select)}&order=sku.asc&limit=${pageSize}&offset=${offset}`
+        `/rest/v1/materials?archived_at=is.null&select=${encodeURIComponent(select)}&order=sku.asc&limit=${pageSize}&offset=${offset}`
       );
       const list = Array.isArray(batch) ? batch : [];
       rows.push(...list);
@@ -3143,8 +3171,13 @@ async function erpInventorySync(request, env, cors) {
     if (payload.notion_page_id) {
       material = await supabaseSingle(env, `/rest/v1/materials?notion_page_id=eq.${encodeURIComponent(payload.notion_page_id)}&select=id,sku,name,material_type,notion_page_id,organization_id&limit=1`, true);
     }
-    if (!material) {
-      material = await supabaseSingle(env, `/rest/v1/materials?organization_id=eq.${encodeURIComponent(organization.id)}&sku=eq.${encodeURIComponent(sku)}&select=id,sku,name,material_type,notion_page_id,organization_id&limit=1`, true);
+    if(material?.organization_id&&material.organization_id!==organization.id)throw Error('料件組織不符，請重新核對');
+    if (!material||cleanSku(material.sku)!==sku) {
+      const hit=await uniqueSkuRow(env,sku,'id,sku,name,material_type,notion_page_id,organization_id,archived_at','organization_id=eq.'+encodeURIComponent(organization.id),'sku',true);
+      if(hit&&((material&&hit.id!==material.id)||hit.archived_at||
+         (payload.notion_page_id&&hit.notion_page_id&&canonicalNotionId(hit.notion_page_id)!==canonicalNotionId(payload.notion_page_id))))
+        throw Error('料號已被其他料件使用或已封存，請核對原料件。');
+      material=material||hit;
     }
 
     const existedBeforeSync = !!material;
@@ -3290,7 +3323,7 @@ async function erpShopeeTransfer(request, env, cors) {
     if(!['蝦皮','shopee'].includes(p['訂單類型']?.select?.name)||!['待排程','已完成'].includes(status)||refs.length!==1||!Number.isSafeInteger(qty)||qty<=0)throw new Error('此單不適用一對一轉庫；已領料舊單請先核對，不可重扣');
     const ctx=await getSupabaseInventoryContext(env),org=ctx.organization.id;
     const target=await supabaseSingle(env,`/rest/v1/materials?organization_id=eq.${org}&notion_page_id=eq.${refs[0].id}&archived_at=is.null&select=id,sku,notion_page_id&limit=1`);
-    if(!target.sku.startsWith('S-')||target.sku.startsWith('S-S-'))throw new Error('蝦皮補庫目標須為單一 S- 前綴料號');
+    if(!/^S-/i.test(target.sku)||/^S-S-/i.test(target.sku))throw new Error('蝦皮補庫目標須為單一 S- 前綴料號');
     // Explicit user-approved sources; resolve from the server-read target, never the caller.
     const confirmedSources={"S-LEI-16":"LEI-16(碳化矽#100)","S-LEI-17":"LEI-17(棕剛玉#60)","S-LEI-17-1":"LEI-17-1(棕剛玉#120)","S-LEI-17-2":"LEI-17-2(棕剛玉#220)","S-Y-IS502-1":"Y-IS502-01","S-Y-IS502-2":"Y-IS502-02","S-Y-IS502-2A":"Y-IS502-02A","S-LEI-18-01":"LEI-18-1"};
     const sourceSku=confirmedSources[cleanSku(target.sku)]||target.sku.slice(2);
@@ -4267,11 +4300,7 @@ async function erpPickingMigrate(request, env, cors) {
         .filter((row) => canonicalNotionId(row.notion_page_id))
         .map((row) => [canonicalNotionId(row.notion_page_id), row])
     );
-    const materialBySku = new Map(
-      materials
-        .filter((row) => cleanSku(row.sku))
-        .map((row) => [cleanSku(row.sku), row])
-    );
+    const materialBySku = inventorySkuIndex(materials);
     const orderByNotion = new Map(
       orders
         .filter((row) => canonicalNotionId(row.notion_page_id))
@@ -4462,7 +4491,7 @@ async function verifiedCorderStockLogRepair(env,item) {
   const tx=await supabaseSingle(env,`/rest/v1/inventory_transactions?organization_id=eq.${encodeURIComponent(organization.id)}&id=eq.${id}&select=id,source_number,source_type,quantity_delta,quantity_before,quantity_after,materials(sku,notion_page_id)&limit=1`,true);
   const mat=tx?.materials;
   const matches=row=>tx&&mat&&/^SHPTW\d+$/.test(tx.source_number||'')&&String(tx.source_type||'').startsWith('corder_ship')&&Number(tx.quantity_delta)<0
-    &&row.ref_no===tx.source_number&&cleanSku(row.material_code)===mat.sku&&canonicalNotionId(row.material_id)===canonicalNotionId(mat.notion_page_id)
+    &&row.ref_no===tx.source_number&&cleanSku(row.material_code)===cleanSku(mat.sku)&&canonicalNotionId(row.material_id)===canonicalNotionId(mat.notion_page_id)
     &&Number(row.quantity)===Math.abs(Number(tx.quantity_delta))&&Number(row.before_stock)===Number(tx.quantity_before)&&Number(row.after_stock)===Number(tx.quantity_after);
   if(!matches(item))throw Error('修復明細與正式交易不符');
   return matches;
@@ -6056,7 +6085,9 @@ async function erpSupplyWrite(request, env, cors) {
     const action=supplyText(body?.action,40);
     const operationId=supplyText(body?.operation_id,40);
     if (!ERP_SUPPLY_ID.test(operationId)) return resp400(cors,'操作編號無效，請重新整理後再試');
-    const requestHash=await supplyRequestHash(body);
+    // Normalize the SKU alone. Titles, order IDs, quantities and step details remain exact.
+    const normalizedSku=action==='create'&&typeof body.material_sku==='string'?body.material_sku.trim().toUpperCase():'';
+    const requestHash=await supplyRequestHash(normalizedSku?{...body,material_sku:normalizedSku}:body);
     const role=supplyText(request.headers.get('X-ERP-Role')||'system',20).toLowerCase();
     const {organization}=await getSupabaseInventoryContext(env);
     const organizationId=organization.id;
@@ -6099,19 +6130,20 @@ async function erpSupplyWrite(request, env, cors) {
       const sourceJob=sourceJobId?await supplyGetJob(env,organizationId,sourceJobId):null;
       if (sourceJobId&&!sourceJob) return resp400(cors,'找不到來源工作單，請重新整理');
       const steps=sourceJob?.steps||(Array.isArray(body?.steps)?body.steps:[]);
-      const materialSku=supplyText(body?.material_sku,120);
+      let materialSku=supplyText(body?.material_sku,120);
       if (!name||!steps.length||steps.length>25) return resp400(cors,'範本名稱與 1–25 個工項為必填');
       if (materialSku) {
-        const material=await supabaseSingle(env,`/rest/v1/materials?${orgFilter}&sku=eq.${encodeURIComponent(materialSku)}&archived_at=is.null&select=sku&limit=1`,true);
+        const material=await uniqueSkuRow(env,materialSku,'sku',orgFilter);
         if (!material) return resp400(cors,'綁定料號不存在於正式庫存主檔，請選擇已建檔料號');
+        materialSku=material.sku;
       }
       const allowedTypes=await supplyAllowedTypes(env,organizationId);
       const cleanSteps=steps.map(step=>{const {type,supplier}=supplyStep(step,false,allowedTypes);return {type,supplier};});
       const select='id,name,steps,material_sku,version,last_operation_id,updated_at,created_at';
-      let existing=materialSku?await supabaseSingle(env,`/rest/v1/erp_supply_templates?${orgFilter}&material_sku=eq.${encodeURIComponent(materialSku)}&archived_at=is.null&select=${select}&limit=1`,true):null;
+      let existing=materialSku?await uniqueSkuRow(env,materialSku,select,orgFilter,'material_sku'):null;
       if (!existing) {
         const sameName=await supabaseSingle(env,`/rest/v1/erp_supply_templates?${orgFilter}&name=eq.${encodeURIComponent(name)}&archived_at=is.null&select=${select}&limit=1`,true);
-        if (sameName?.material_sku&&sameName.material_sku!==materialSku) return resp400(cors,'這個範本名稱已綁定其他料號，請換一個名稱');
+        if (sameName?.material_sku&&sameName.material_sku.toUpperCase()!==materialSku.toUpperCase()) return resp400(cors,'這個範本名稱已綁定其他料號，請換一個名稱');
         existing=sameName;
       }
       if (existing?.last_operation_id===operationId) return respOK(cors,{ok:true,existing:true,row:existing});
@@ -6134,7 +6166,13 @@ async function erpSupplyWrite(request, env, cors) {
     }
     if (action==='create') {
       const existing=await supplyGetJob(env,organizationId,operationId);
-      if (existing) return supplyReplay(cors,existing,(existing.events||[]).find(event=>event.event_id===operationId),'WORK_CREATED',requestHash,body);
+      if(existing){
+        const original=(existing.events||[]).find(event=>event.event_id===operationId);
+        // Older receipts used the original spelling. Reconstruct only that field for comparison.
+        const legacy=original?.request_hash!==requestHash&&normalizedSku&&existing.material_sku?.trim().toUpperCase()===normalizedSku;
+        const expected=legacy?await supplyRequestHash({...body,material_sku:existing.material_sku}):requestHash;
+        return supplyReplay(cors,existing,original,'WORK_CREATED',expected,body);
+      }
       const title=supplyText(body?.title,160);
       const steps=Array.isArray(body?.steps)?body.steps:[];
       if (!title||!steps.length||steps.length>25) return resp400(cors,'工作名稱與 1–25 個工項為必填');
@@ -6185,8 +6223,7 @@ async function erpSupplyWrite(request, env, cors) {
       if (current.related_order && !ERP_SUPPLY_ID.test(cleanText(current.related_order))) return supplyConflict(cors,'工作單有舊文字關聯，請先核對原紀錄');
       if (supplyLinkedOrders(current).some(link=>canonicalNotionId(link.order_id)===canonicalNotionId(orderId))) return respOK(cors,{ok:true,existing:true,row:current});
       if (!cleanText(current.material_sku)) return resp400(cors,'工作單尚未指定料號，請先核對');
-      const materialMatches=await supabaseFetch(env,`/rest/v1/materials?${orgFilter}&sku=eq.${encodeURIComponent(current.material_sku)}&archived_at=is.null&select=id,sku&limit=2`);
-      if (!Array.isArray(materialMatches)||materialMatches.length!==1||cleanSku(materialMatches[0].sku)!==cleanSku(current.material_sku)) return resp400(cors,'工作單料號無法唯一對應正式物料，請先核對');
+      if(!await uniqueSkuRow(env,current.material_sku,'id,sku',orgFilter))return resp400(cors,'工作單料號無法唯一對應正式物料，請先核對');
       const page=await corderRecoveryNotion(erpBearerToken(request),orderId);
       const order=workstationCandidate(page);
       if (!order||canonicalNotionId(order.id)!==canonicalNotionId(orderId)||order.erpStatus!=='待領料') return resp400(cors,'原訂單不存在或已不在待領料狀態，請重新讀取');
@@ -6340,10 +6377,9 @@ async function erpInboundCreate(request, env, cors) {
         env,
         `/rest/v1/materials?id=eq.${encodeURIComponent(currentItem.material_id)}&organization_id=eq.${encodeURIComponent(organizationId)}&select=id,sku,name,material_type,notion_page_id&limit=1`
       );
-      const sameMaterial = (
-        (materialNotionPageId && canonicalNotionId(currentMaterial?.notion_page_id) === canonicalNotionId(materialNotionPageId))
-        || (sku && cleanSku(currentMaterial?.sku) === sku)
-      );
+      const sameMaterial = (materialNotionPageId || sku)
+        && (!materialNotionPageId || canonicalNotionId(currentMaterial?.notion_page_id) === canonicalNotionId(materialNotionPageId))
+        && (!sku || cleanSku(currentMaterial?.sku) === sku);
       if (!sameMaterial || Number(currentItem.quantity) !== quantity) {
         return new Response(JSON.stringify({
           error: `Inbound number ${inboundNumber} already exists with different material or quantity`,
@@ -6776,9 +6812,7 @@ async function erpInboundMigrate(request, env, cors) {
     const materialByNotion = new Map(
       materials.filter((row) => canonicalNotionId(row.notion_page_id)).map((row) => [canonicalNotionId(row.notion_page_id), row])
     );
-    const materialBySku = new Map(
-      materials.filter((row) => cleanSku(row.sku)).map((row) => [cleanSku(row.sku), row])
-    );
+    const materialBySku = inventorySkuIndex(materials);
     const existingReceiptByNotion = new Map(
       existingReceipts.filter((row) => canonicalNotionId(row.notion_page_id)).map((row) => [canonicalNotionId(row.notion_page_id), row])
     );
@@ -6912,7 +6946,7 @@ function corderRecoverySnapshot(page) {
   if(page.archived||canonicalNotionId(page.parent?.database_id)!==canonicalNotionId(BOARD_DB.corders))throw Error('不是有效的 C端訂單');
   const no=text('訂單號碼'),sku=text('品名'),note=text('備註'),qty=page.properties?.['數量']?.number;
   const manualV3=note.includes('[ERP_CORDER_V3]');
-  if((!/^SHPTW\d+$/.test(no)&&!manualV3)||!no.trim()||no.length>100||!sku.startsWith('S-')||!Number.isSafeInteger(qty)||qty<=0)throw Error('訂單識別或數量不完整');
+  if((!/^SHPTW\d+$/.test(no)&&!manualV3)||!no.trim()||no.length>100||!/^S-/i.test(sku)||!Number.isSafeInteger(qty)||qty<=0)throw Error('訂單識別或數量不完整');
   if(!note.includes('[ERP_CORDER_V2]')&&!manualV3)throw Error('舊格式單據需人工核對原交易；系統未重新扣料');
   const refs=text('料件ID').split(';').filter(Boolean).map(entry=>{
     const [id,n,...extra]=entry.split(':');const quantity=Number(n);
@@ -6920,7 +6954,7 @@ function corderRecoverySnapshot(page) {
     return {id,qty:quantity};
   });
   if(!refs.length||refs.length>100||new Set(refs.map(r=>canonicalNotionId(r.id))).size!==refs.length)throw Error('原始扣料快照無效');
-  return {no,sku,qty,refs,manualV3,note,platform:text('蝦皮訂單號碼').normalize('NFKC').trim().toUpperCase(),buyer:text('買家帳號').trim(),status:page.properties?.['狀態']?.select?.name||'',signature:JSON.stringify([no,sku,qty,text('料件ID'),text('蝦皮訂單號碼'),text('買家帳號')])};
+  return {no,sku,qty,refs,manualV3,note,platform:text('蝦皮訂單號碼').normalize('NFKC').trim().toUpperCase(),buyer:text('買家帳號').trim(),status:page.properties?.['狀態']?.select?.name||'',signature:JSON.stringify([no,sku.toUpperCase(),qty,text('料件ID'),text('蝦皮訂單號碼'),text('買家帳號')])};
 }
 function assertCorderRecoveryReceipt(items,receipt) {
   const rows=receipt?.items;
@@ -6953,7 +6987,7 @@ async function assertCorderShipOriginal(token,page,snap,env,org){
     // Legacy direct Excel receipts retain the platform identity even when the old page was archived.
     const escaped=snap.platform;
     const rows=await supabaseAll(env,`/rest/v1/inventory_transactions?organization_id=eq.${encodeURIComponent(org)}&idempotency_key=like.${encodeURIComponent('erp:corder_ship:excel:*:'+escaped+':row-*')}&select=id,idempotency_key,source_number`);
-    const parent=await supabaseSingle(env,`/rest/v1/materials?organization_id=eq.${encodeURIComponent(org)}&sku=eq.${encodeURIComponent(snap.sku)}&archived_at=is.null&select=id,notion_page_id&limit=1`,true);
+    const parent=await uniqueSkuRow(env,snap.sku,'id,sku,notion_page_id','organization_id=eq.'+encodeURIComponent(org));
     if(parent&&rows.some(r=>String(r.idempotency_key).includes(':'+snap.platform+':row-')&&[parent.id,parent.notion_page_id].filter(Boolean).some(id=>String(r.idempotency_key).includes(':'+id+':'))))
       throw Error(`查到同一蝦皮單與品項的舊扣料憑證；請核對原單，未再次扣料`);
   }
@@ -6996,7 +7030,7 @@ async function erpCorderResume(request,env,cors) {
     const {organization,warehouse}=await getSupabaseInventoryContext(env),items=[],materials=[];
     for(const ref of snap.refs){
       const mat=await supabaseSingle(env,`/rest/v1/materials?organization_id=eq.${encodeURIComponent(organization.id)}&notion_page_id=eq.${encodeURIComponent(ref.id)}&archived_at=is.null&select=id,sku,name,notion_page_id&limit=1`,true);
-      if(!mat?.id||!mat.sku.startsWith('S-'))throw Error('原扣料快照包含不存在或非 S- 料號');
+      if(!mat?.id||!/^S-/i.test(mat.sku))throw Error('原扣料快照包含不存在或非 S- 料號');
       items.push({material_id:mat.id,delta:-ref.qty});materials.push(mat);
     }
     // A fixed page identity, independent of Excel row position/current BOM, is never recycled.
@@ -7146,10 +7180,21 @@ function corderReversalSnapshot(page) {
   const snap={no:text('訂單號碼'),sku:text('品名'),qty:page.properties?.['數量']?.number,refs:text('料件ID'),note:text('備註'),status:page.properties?.['狀態']?.select?.name||'',shopee:text('蝦皮訂單號碼'),buyer:text('買家帳號'),archived:!!page.archived};
   let returned=0;for(const m of snap.note.matchAll(/退貨\s+(\d+)\s*\/\s*(\d+)/g)){if(Number(m[2])!==snap.qty)throw Error('歷史退貨數量不一致，需人工核對');returned+=Number(m[1]);}
   if(snap.status==='已退貨')returned=snap.qty;
-  if(!snap.no||!snap.sku.startsWith('S-')||!Number.isSafeInteger(snap.qty)||snap.qty<=0||returned<0||returned>snap.qty)throw Error('原訂單識別或退貨數量無效');
+  if(!snap.no||!/^S-/i.test(snap.sku)||!Number.isSafeInteger(snap.qty)||snap.qty<=0||returned<0||returned>snap.qty)throw Error('原訂單識別或退貨數量無效');
   snap.returned=returned;
   snap.signature=JSON.stringify([snap.no,snap.sku,snap.qty,snap.refs,snap.status,returned,snap.shopee,snap.buyer,snap.archived]);
   return snap;
+}
+// Old pending receipts keep the original spelling. Compare only the SKU slot case-insensitively.
+function sameReversalSignature(current,saved){
+  if(current===saved)return true;
+  try{
+    const a=JSON.parse(current),b=JSON.parse(saved);
+    if(!Array.isArray(a)||!Array.isArray(b)||a.length!==9||b.length!==9||
+       typeof a[1]!=='string'||typeof b[1]!=='string'||a[1].toUpperCase()!==b[1].toUpperCase())return false;
+    b[1]=a[1];
+    return JSON.stringify(b)===current;
+  }catch{return false;}
 }
 async function erpCorderReversal(request,env,cors) {
   let pending=null;
@@ -7193,7 +7238,7 @@ async function erpCorderReversal(request,env,cors) {
         if(extra.length||!isUuid(id)||!Number.isSafeInteger(total)||total<=0||!Number.isSafeInteger(delta)||ids.has(canonicalNotionId(id)))throw Error('原扣料清單無法按組數回補，需人工核對');
         ids.add(canonicalNotionId(id));
         const mat=await supabaseSingle(env,`/rest/v1/materials?organization_id=eq.${org}&notion_page_id=eq.${encodeURIComponent(id)}&archived_at=is.null&select=id,sku,name,notion_page_id&limit=1`,true);
-        if(!mat?.sku?.startsWith('S-'))throw Error('原扣料清單包含不存在或非 S- 料號，已停止回料');
+        if(!/^S-/i.test(mat?.sku||''))throw Error('原扣料清單包含不存在或非 S- 料號，已停止回料');
         if(delta>0)refs.push({...mat,delta});
       }
       if(n>0&&!refs.length)throw Error('缺少本筆原始扣料清單，不能按共用單號猜測回料');
@@ -7204,7 +7249,7 @@ async function erpCorderReversal(request,env,cors) {
         await supabaseFetch(env,'/rest/v1/erp_corder_reversals?on_conflict=organization_id,page_id',{method:'POST',headers:{Prefer:'resolution=ignore-duplicates'},body:JSON.stringify({organization_id:organization.id,page_id:pageId,head_signature:snap.signature})});
         ledger=(await supabaseFetch(env,`${path}&select=*`))[0];
       }
-      if(ledger.pending||ledger.head_signature!==snap.signature)throw Error('原單正在另一個作業中或狀態已變更，請重新讀取後續接');
+      if(ledger.pending||!sameReversalSignature(snap.signature,ledger.head_signature))throw Error('原單正在另一個作業中或狀態已變更，請重新讀取後續接');
       const note=[snap.note,body.action==='return'?`退貨 ${n}/${snap.qty}：${reason}${body.stock_mode==='return'?'（回補庫存）':'（不回補庫存）'}`:`${body.action==='cancel'?'取消':'封存'} ${n}/${snap.qty}：${body.stock_mode==='return'?'依原扣料清單回庫':'報銷不回庫'}`].filter(Boolean).join(' / ');
       corderReversalRichText(note);
       const status=body.action==='return'?(snap.returned+n===snap.qty?'已退貨':'部分退貨'):body.action==='cancel'?'已取消':snap.status;
@@ -7213,8 +7258,8 @@ async function erpCorderReversal(request,env,cors) {
       const claimed=await supabaseFetch(env,`${path}&version=eq.${ledger.version}&pending=is.null`,{method:'PATCH',headers:{Prefer:'return=representation'},body:JSON.stringify({pending,version:ledger.version+1,updated_at:new Date().toISOString()})});
       if(!claimed.length){pending=null;throw Error('其他裝置已先開始回料，請重新讀取並續接原作業');}ledger=claimed[0];
     }
-    const validBefore=snap.signature===pending.before.signature&&snap.note===pending.before.note;
-    const validAfter=snap.signature===pending.after_signature&&snap.note===pending.note;
+    const validBefore=sameReversalSignature(snap.signature,pending.before.signature)&&snap.note===pending.before.note;
+    const validAfter=sameReversalSignature(snap.signature,pending.after_signature)&&snap.note===pending.note;
     if(!validBefore&&!validAfter)throw Error('原單資料在回料中途被變更；原憑證保留，需人工核對');
     if(pending.refs.length){
       const items=pending.refs.map(x=>({material_id:x.id,delta:x.delta})),key=`corder-reversal:${pending.id}`;
@@ -7231,14 +7276,14 @@ async function erpCorderReversal(request,env,cors) {
       }
     }
     page=await corderRecoveryNotion(token,pageId);snap=corderReversalSnapshot(page);
-    if(!((snap.signature===pending.before.signature&&snap.note===pending.before.note)||(snap.signature===pending.after_signature&&snap.note===pending.note)))throw Error('原單已變更，回料憑證保留，需人工核對');
+    if(!((sameReversalSignature(snap.signature,pending.before.signature)&&snap.note===pending.before.note)||(sameReversalSignature(snap.signature,pending.after_signature)&&snap.note===pending.note)))throw Error('原單已變更，回料憑證保留，需人工核對');
     if(!validAfter){
       if(pending.action==='delete'){
         const res=await fetch(`https://api.notion.com/v1/pages/${pageId}`,{method:'PATCH',headers:{Authorization:`Bearer ${token}`,'Notion-Version':'2022-06-28','Content-Type':'application/json'},body:JSON.stringify({archived:true,properties:{'備註':{rich_text:corderReversalRichText(pending.note)}}})});if(!res.ok)throw Error('回料已處理，原單封存未確認，請續接原回料');
       }else await corderRecoveryNotion(token,pageId,{'狀態':{select:{name:pending.status}},'備註':{rich_text:corderReversalRichText(pending.note)}});
     }
     const saved=corderReversalSnapshot(await corderRecoveryNotion(token,pageId));
-    if(saved.status!==pending.status||saved.note!==pending.note||saved.archived!==(pending.action==='delete'))throw Error('回料後原單狀態回讀未確認，請續接原回料');
+    if(!sameReversalSignature(saved.signature,pending.after_signature)||saved.status!==pending.status||saved.note!==pending.note||saved.archived!==(pending.action==='delete'))throw Error('回料後原單狀態回讀未確認，請續接原回料');
     await supabaseFetch(env,`${path}&version=eq.${ledger.version}&pending->>id=eq.${pending.id}`,{method:'PATCH',headers:{Prefer:'return=representation'},body:JSON.stringify({head_signature:saved.signature,pending:null,completed:[...(ledger.completed||[]),{id:pending.id,action:pending.action,qty:pending.qty,stock_mode:pending.stock_mode}],version:ledger.version+1,updated_at:new Date().toISOString()})});
     return respOK(cors,{ok:true,page_id:pageId,status:saved.status,note:saved.note,archived:saved.archived,returned_qty:saved.returned,stock_mode:pending.stock_mode,qty:pending.qty});
   }catch(e){return new Response(JSON.stringify({ok:false,error:e.message,pending:!!pending,inventory_committed:null}),{status:409,headers:jh(cors)});}
@@ -7344,11 +7389,16 @@ async function getSupabaseInventoryContext(env) {
 async function resolveSupabaseMaterial(env, organizationId, payload, sku, createIfMissing = true) {
   let material = null;
   if (payload.notion_page_id) {
-    material = await supabaseSingle(env, `/rest/v1/materials?notion_page_id=eq.${encodeURIComponent(payload.notion_page_id)}&select=id,sku,name,material_type,notion_page_id,organization_id&limit=1`, true);
+    material = await supabaseSingle(env, `/rest/v1/materials?notion_page_id=eq.${encodeURIComponent(payload.notion_page_id)}&select=id,sku,name,material_type,notion_page_id,organization_id,archived_at&limit=1`, true);
+    if(material&&(material.archived_at||(organizationId&&material.organization_id&&material.organization_id!==organizationId)||
+       (sku&&cleanSku(material.sku)!==cleanSku(sku))))throw Error('原料件已封存或料號與 ID 不符，已停止異動。');
   }
   if (!material) {
-    const organizationFilter = organizationId ? `organization_id=eq.${encodeURIComponent(organizationId)}&` : '';
-    material = await supabaseSingle(env, `/rest/v1/materials?${organizationFilter}sku=eq.${encodeURIComponent(sku)}&select=id,sku,name,material_type,notion_page_id,organization_id&limit=1`, true);
+    const filter = organizationId ? 'organization_id=eq.'+encodeURIComponent(organizationId) : '';
+    material=await uniqueSkuRow(env,sku,'id,sku,name,material_type,notion_page_id,organization_id,archived_at',filter,'sku',true);
+    if(material?.archived_at)throw Error('料件已封存，請核對原料件。');
+    if(material&&payload.notion_page_id&&material.notion_page_id&&canonicalNotionId(material.notion_page_id)!==canonicalNotionId(payload.notion_page_id))
+      throw Error('料號與原料件 ID 不符，已停止異動。');
   }
   if (!material && createIfMissing) {
     material = await upsertSupabaseMaterial(env, organizationId, null, {...payload, sku});
@@ -7365,7 +7415,8 @@ async function getSupabaseBalance(env, organizationId, warehouseId, materialId) 
 }
 
 async function upsertSupabaseMaterial(env, organizationId, existing, payload) {
-  const sku = cleanSku(payload.sku || payload.code || payload.name || '');
+  const requested = cleanSku(payload.sku || payload.code || payload.name || '');
+  const sku = existing?.sku&&cleanSku(existing.sku)===requested?existing.sku:requested;
   const row = {
     organization_id: organizationId,
     sku,

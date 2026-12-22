@@ -2356,7 +2356,7 @@ function canTransferShopeeStockRole(){
 function isShopeeProductionOrder(o){
   if(!o)return false;
   const type=String(o.orderType||'').trim().toLowerCase();
-  return type==='shopee'||type==='蝦皮'||(!type&&(o.matCode||o.product||'').startsWith('S-'));
+  return type==='shopee'||type==='蝦皮'||(!type&&/^S-/i.test(o.matCode||o.product||''));
 }
 function isDirectSSale(o){
   if(!['國內','國外','domestic','overseas'].includes(String(o?.orderType||'').trim().toLowerCase()))return false;
@@ -2832,7 +2832,7 @@ function buildInventoryBatchPreview(entries,mode){
   const bySku=new Map();
   sourceRows.forEach(mat=>{
     const sku=normalizeSku(mat.code||mat.name||'');
-    if(sku&&!bySku.has(sku))bySku.set(sku,mat);
+    if(sku)bySku.set(sku,bySku.has(sku)?null:mat);
   });
   const seen=new Set();
   return entries.map(entry=>{
@@ -2845,7 +2845,7 @@ function buildInventoryBatchPreview(entries,mode){
     if(!error&&!Number.isInteger(entry.value))error='數量必須是整數';
     if(!error&&seen.has(sku))error='同批次料號重複';
     if(sku)seen.add(sku);
-    if(!error&&!mat)error='Supabase 找不到此料號';
+    if(!error&&!mat)error=bySku.has(sku)?'料號對應多筆，請先核對':'Supabase 找不到此料號';
     const notionId=mat?.notionId||(!String(mat?.id||'').startsWith('supabase:')?mat?.id:'');
     if(!error&&!notionId)error='尚未建立 Notion 鏡像，暫不可批量調整';
     const delta=mode==='set'?Number(entry.value)-before:Number(entry.value);
@@ -8772,7 +8772,7 @@ function mapSupabaseInventoryBomRows(rows,materialRows){
     const notionId=String(mat.notionId||mat.id||'').trim();
     const sku=normalizeSku(mat.code||mat.name);
     if(notionId)byNotionId.set(notionId,mat);
-    if(sku&&!bySku.has(sku))bySku.set(sku,mat);
+    if(sku)bySku.set(sku,bySku.has(sku)?null:mat);
   });
   const mapped=[];
   const pairs=new Set();
@@ -9621,8 +9621,11 @@ function findMaterialByReference(value){
   if(!key) return null;
   const byId=mats.find(m=>m.id===value);
   if(byId) return byId;
-  const direct=mats.find(m=>normalizeSku(m.code)===key)||
-    mats.find(m=>normalizeSku(m.name)===key);
+  const exact=mats.filter(m=>String(m.code||'').trim().toUpperCase()===String(value).trim().toUpperCase());
+  if(exact.length)return exact.length===1?exact[0]:null;
+  const codes=mats.filter(m=>normalizeSku(m.code)===key);
+  if(codes.length)return codes.length===1?codes[0]:null;
+  const direct=mats.find(m=>normalizeSku(m.name)===key);
   if(direct) return direct;
   return mats.find(m=>materialReferenceKeys(m).has(key))||null;
 }
@@ -9767,7 +9770,7 @@ function getShopeeBomRows(mat){
 }
 function getShopeeBomItems(mat,qty){
   const code=String(mat?.code||mat?.name||'').trim(),need=Number(qty);
-  if(!code.startsWith('S-')||code.startsWith('S-S-')||!Number.isSafeInteger(need)||need<=0)throw new Error('蝦皮轉庫料號或數量無效');
+  if(!/^S-/i.test(code)||/^S-S-/i.test(code)||!Number.isSafeInteger(need)||need<=0)throw new Error('蝦皮轉庫料號或數量無效');
   // Preserve warehouse source when a confirmed S- material is renamed; never infer aliases.
   const confirmedSources={"S-LEI-16":"LEI-16(碳化矽#100)","S-LEI-17":"LEI-17(棕剛玉#60)","S-LEI-17-1":"LEI-17-1(棕剛玉#120)","S-LEI-17-2":"LEI-17-2(棕剛玉#220)","S-Y-IS502-1":"Y-IS502-01","S-Y-IS502-2":"Y-IS502-02","S-Y-IS502-2A":"Y-IS502-02A","S-LEI-18-01":"LEI-18-1"};
   const sourceCode=confirmedSources[code.toUpperCase()]||code.slice(2),matches=mats.filter(m=>String(m.code||m.name||'').trim().toUpperCase()===sourceCode.toUpperCase());
@@ -11249,7 +11252,10 @@ async function applyInventoryBatchAndMirror(changes,{reason='',refNo='',sourceTy
     if(rows.length!==normalized.length) throw new Error('Supabase 批次庫存回傳筆數異常');
     const output=[];
     for(const item of normalized){
-      const row=rows.find(x=>x.notion_page_id===item.pageId||x.sku===item.snap.sku);
+      const matches=rows.filter(x=>
+        (!x.notion_page_id||canonicalPageId(x.notion_page_id)===canonicalPageId(item.pageId))&&
+        (!x.sku?!!x.notion_page_id:String(x.sku).trim().toUpperCase()===item.snap.sku.toUpperCase()));
+      const row=matches.length===1?matches[0]:null;
       const after=Number(row?.after_stock);
       const before=Number(row?.before_stock);
       if(!Number.isFinite(after)||!Number.isFinite(before)){
@@ -12166,26 +12172,27 @@ async function readInventoryConflictNow(code,pageId){
     notionProxyRequest({token:TOKEN,role:ROLE,method:'GET',endpoint:`pages/${pageId}`,body:null,cacheEpoch:_inventoryConflictReadEpoch},'重新讀取庫存鏡像'),
   ]);
   if(!page||page.object!=='page'||page.archived||page.in_trash)throw new Error('Notion 鏡像無法讀取，已停止處理');
-  const matches=rows.filter(row=>row.code===code);
+  const matches=rows.filter(row=>String(row.code||'').toUpperCase()===code.toUpperCase());
   const notion=mapNotionMaterialPage(page);
-  if(matches.length!==1||notion.code!==code||canonicalPageId(matches[0].notionId)!==canonicalPageId(pageId))throw new Error('料號或鏡像關聯已變更，請重新比對並人工確認');
+  if(matches.length!==1||String(notion.code||'').toUpperCase()!==code.toUpperCase()||canonicalPageId(matches[0].notionId)!==canonicalPageId(pageId))throw new Error('料號或鏡像關聯已變更，請重新比對並人工確認');
   return {supabase:matches[0],notion,version:JSON.stringify([inventoryConflictSignature(matches[0]),matches[0].updatedAt||'',inventoryConflictSignature(notion),page.last_edited_time||''])};
 }
 async function resolveInventoryConflict(code,direction){
   if(!(isAdminRole()||ROLE==='warehouse')){showToast('此功能限 Vic、管理者或倉管使用','warn');return;}
   if(!['supabase','notion'].includes(direction))return;
-  if(_inventoryConflictLocks.has(code)){showToast('此料號正在處理中，請勿重複點擊','warn');return;}
-  _inventoryConflictLocks.add(code);
+  const lockKey=code.trim().toUpperCase();
+  if(_inventoryConflictLocks.has(lockKey)){showToast('此料號正在處理中，請勿重複點擊','warn');return;}
+  _inventoryConflictLocks.add(lockKey);
   try{
     const run=()=>performInventoryConflictResolution(code,direction);
-    if(globalThis.navigator?.locks)await navigator.locks.request(`erp-conflict:${code}`,run);
+    if(globalThis.navigator?.locks)await navigator.locks.request(`erp-conflict:${lockKey}`,run);
     else await run();
-  }finally{_inventoryConflictLocks.delete(code);}
+  }finally{_inventoryConflictLocks.delete(lockKey);}
 }
 async function performInventoryConflictResolution(code,direction){
-  const item=(_inventoryConflictReport.conflicts||[]).find(row=>row.code===code);
+  const item=(_inventoryConflictReport.conflicts||[]).find(row=>String(row.code||'').toUpperCase()===code.toUpperCase());
   if(!item?.notion||item.manual){showToast('此差異需要在庫存主檔人工確認','warn');return;}
-  const storageKey=INVENTORY_CONFLICT_OPERATION_KEY+encodeURIComponent(code);
+  const storageKey=INVENTORY_CONFLICT_OPERATION_KEY+encodeURIComponent(item.code);
   let operation;
   try{
     operation=JSON.parse(localStorage.getItem(storageKey)||'null');
@@ -12197,7 +12204,7 @@ async function performInventoryConflictResolution(code,direction){
         if(inventoryConflictDiff(fresh.supabase,fresh.notion).length)throw new Error('上次寫入已完成，但仍有差異；請先檢查補同步中心，不會再次調整庫存');
         await loadSupabaseInventoryForPage(true);
         const report=await scanInventoryNotionConflicts({quiet:true});
-        if(!report||report.error||[...(report.conflicts||[]),...(report.pending||[])].some(row=>row.code===code))throw new Error('回讀總檢尚未完成或仍有差異，請再次確認');
+        if(!report||report.error||[...(report.conflicts||[]),...(report.pending||[])].some(row=>String(row.code||'').toUpperCase()===code.toUpperCase()))throw new Error('回讀總檢尚未完成或仍有差異，請再次確認');
         localStorage.removeItem(storageKey);
         showToast(`✅ ${code} 回讀一致，上次操作已確認`,'ok');
         return;
@@ -12213,7 +12220,7 @@ async function performInventoryConflictResolution(code,direction){
     const diffs=inventoryConflictDiff(fresh.supabase,fresh.notion);
     if(!diffs.length){
       const report=await scanInventoryNotionConflicts({quiet:true});
-      if(!report||report.error||[...(report.conflicts||[]),...(report.pending||[])].some(row=>row.code===code))throw new Error('回讀總檢尚未完成或仍有差異，請再次確認');
+      if(!report||report.error||[...(report.conflicts||[]),...(report.pending||[])].some(row=>String(row.code||'').toUpperCase()===code.toUpperCase()))throw new Error('回讀總檢尚未完成或仍有差異，請再次確認');
       localStorage.removeItem(storageKey);
       showToast(`✅ ${code} 回讀已一致，無需寫入`,'ok');return;
     }
@@ -12264,7 +12271,7 @@ async function performInventoryConflictResolution(code,direction){
     await loadSupabaseInventoryForPage(true);
     const report=await scanInventoryNotionConflicts({quiet:true});
     if(!report||report.error)throw new Error('寫入後總檢未完成，請重新比對確認結果');
-    if([...(report.conflicts||[]),...(report.pending||[])].some(row=>row.code===code))throw new Error('回讀仍有差異或待補同步，尚未完成');
+    if([...(report.conflicts||[]),...(report.pending||[])].some(row=>String(row.code||'').toUpperCase()===code.toUpperCase()))throw new Error('回讀仍有差異或待補同步，尚未完成');
     localStorage.removeItem(storageKey);
     if(CURRENT_TAB==='health')renderTab('health');
     showToast(`✅ ${code} 差異已處理`,'ok');
@@ -13059,7 +13066,7 @@ function stockLogAuditHasReversalBetween(a,b,moves){
   return (moves||[]).some(row=>{
     if(row===a||row===b)return false;
     if((row.ref||'')!==(a.ref||''))return false;
-    if((row.matCode||'')!==(a.matCode||''))return false;
+    if(String(row.matCode||'').trim().toUpperCase()!==String(a.matCode||'').trim().toUpperCase())return false;
     const t=stockLogAuditTime(row);
     return t>start&&t<end&&Number(row.before)===after&&Number(row.after)===before;
   });
@@ -13068,7 +13075,7 @@ function stockLogAuditPickMovesReversed(orderNo,pickMoves,inventoryMoves){
   if(!orderNo||!Array.isArray(pickMoves)||!pickMoves.length) return false;
   const picked=new Map();
   pickMoves.forEach(row=>{
-    const code=String(row.matCode||stockLogDisplayName(row)||'').trim();
+    const code=String(row.matCode||stockLogDisplayName(row)||'').trim().toUpperCase();
     if(!code) return;
     picked.set(code,(picked.get(code)||0)+Math.abs(Number(row.qty)||0));
   });
@@ -13077,7 +13084,7 @@ function stockLogAuditPickMovesReversed(orderNo,pickMoves,inventoryMoves){
   (inventoryMoves||[]).forEach(row=>{
     if(String(row.ref||'')!==String(orderNo)) return;
     if(!stockLogDisplayType(row).includes('領料沖銷')) return;
-    const code=String(row.matCode||stockLogDisplayName(row)||'').trim();
+    const code=String(row.matCode||stockLogDisplayName(row)||'').trim().toUpperCase();
     if(!code) return;
     reversed.set(code,(reversed.get(code)||0)+Math.abs(Number(row.qty)||0));
   });
@@ -13104,7 +13111,7 @@ function buildStockLogAuditReport(logs=stockLogs){
   inventoryMoves
     .filter(s=>(s.source||'')==='erp_frontend')
     .forEach(s=>{
-      const key=[s.ref||'',s.matCode||'',s.type||'',Number(s.qty)||0,Number(s.before)||0,Number(s.after)||0].join('|');
+      const key=[s.ref||'',String(s.matCode||'').trim().toUpperCase(),s.type||'',Number(s.qty)||0,Number(s.before)||0,Number(s.after)||0].join('|');
       const group=exactMoveGroups.get(key)||[];
       group.push(s);
       exactMoveGroups.set(key,group);
@@ -13186,7 +13193,7 @@ function buildStockLogAuditReport(logs=stockLogs){
     }
   });
   inventoryMoves.forEach(s=>{
-    if(/^ORD-/i.test(s.ref||'')&&(s.matCode||'').startsWith('S-')){
+    if(/^ORD-/i.test(s.ref||'')&&/^S-/i.test(s.matCode||'')){
       const order=ensureOrder(s.ref);
       order.completeMoves.push(s);
       order.sku=order.sku||s.matCode;
@@ -13235,7 +13242,7 @@ function buildStockLogAuditReport(logs=stockLogs){
         });
         return;
       }
-      const canRepair=!!order.sku&&Number(order.qty)>0&&mats.some(m=>m.code===order.sku);
+      const canRepair=!!order.sku&&Number(order.qty)>0&&mats.filter(m=>String(m.code||'').toUpperCase()===order.sku.toUpperCase()).length===1;
       addIssue({
         key:`shopee-picked-no-stock-in:${order.no}:${order.sku}:${order.qty}`,
         level:'error',
@@ -13376,7 +13383,8 @@ async function repairShopeeStockInFromAudit(orderNo,sku,qty){
     return;
   }
   const amount=Number(qty)||0;
-  const mat=mats.find(m=>m.code===sku);
+  const matches=mats.filter(m=>String(m.code||'').toUpperCase()===String(sku||'').toUpperCase());
+  const mat=matches.length===1?matches[0]:null;
   if(!orderNo||!sku||amount<=0||!mat){
     showToast('找不到可補入庫的 S- 料號，請先同步庫存主檔','err');
     return;
@@ -15353,27 +15361,33 @@ function supplyApplyTemplate(selectedTemplate=null,automatic=false){
   const hint=document.getElementById('supplyAutoFlowHint');
   if(hint)hint.textContent=`${automatic?'已依料號自動帶入':'已套用'}「${template.name}」共 ${steps.length} 站；可確認後調整。`;
 }
+function supplySkuKey(value){return String(value||'').trim().toUpperCase();}
+function supplySkuMatches(value,rows=mats,key='code'){
+  const sku=supplySkuKey(value);
+  return sku?rows.filter(row=>supplySkuKey(row[key])===sku):[];
+}
 function supplyTitleChanged(value){
-  const title=String(value||'').trim(),material=mats.find(mat=>mat.code===title);
+  const found=supplySkuMatches(value),material=found.length===1?found[0]:null;
   const sku=material?.code||'';
   supplyRefreshOrderChoices(sku);
-  if(supplyAutoBoundSku&&supplyAutoBoundSku!==sku){
+  if(supplyAutoBoundSku&&supplySkuKey(supplyAutoBoundSku)!==supplySkuKey(sku)){
     supplyAutoBoundSku='';supplyCreateSteps=[];supplyCreateStepsRender();
     for(const id of ['supplyType','supplyCreateSupplier','supplyTemplate','supplyFirstDue']){const field=document.getElementById(id);if(field)field.value='';}
   }
-  const template=sku?supplyTemplates.find(item=>item.material_sku===sku):null;
+  const templates=supplySkuMatches(sku,supplyTemplates,'material_sku');
+  const template=templates.length===1?templates[0]:null;
   const hint=document.getElementById('supplyAutoFlowHint');
-  if(template&&supplyAutoBoundSku!==sku){supplyApplyTemplate(template,true);return;}
+  if(template&&supplySkuKey(supplyAutoBoundSku)!==supplySkuKey(sku)){supplyApplyTemplate(template,true);return;}
   if(hint&&!template)hint.textContent=sku?'此料號尚無固定流程，請指定第一站；完成後可儲存並綁定。':'可輸入暫稱，或選擇既有料號自動帶入固定流程。';
 }
 function supplyOrderCandidates(sku){
-  const exact=mats.filter(item=>item.code===sku);
+  const exact=supplySkuMatches(sku);
   if(exact.length!==1||!exact[0].id)return [];
   const mat=exact[0];
   return orders.filter(order=>order?.id&&order.status!=='已完成'&&order.status!=='取消'&&
     (progressIsCustomerOrder(order)||isSfgProductionOrder(order))).map(order=>{
       const assembly=isSfgProductionOrder(order);
-      const direct=order.productId===mat.id||(!order.productId&&order.matCode===sku);
+      const direct=order.productId===mat.id||(!order.productId&&supplySkuKey(order.matCode)===supplySkuKey(sku));
       const child=assembly&&_bomDataReady&&boms.some(row=>row.parentId===order.productId&&row.childId===mat.id&&Number(row.qty)>0);
       return direct?{order,basis:assembly?'組立母件':'訂購料號'}:child?{order,basis:'組立子件'}:null;
     }).filter(Boolean).sort((a,b)=>(a.order.deadline||'9999-99-99').localeCompare(b.order.deadline||'9999-99-99'));
@@ -15415,7 +15429,7 @@ function supplyOrderSelectionChanged(select){
 }
 function supplyOrderChooser(sku,current='',id='supplyRelatedOrder'){
   const matches=supplyOrderCandidates(sku),saved=String(current||'').trim();
-  const skuCount=sku?mats.filter(item=>item.code===sku).length:0;
+  const skuCount=supplySkuMatches(sku).length;
   const selectedIsMatch=matches.some(({order})=>order.id===saved);
   const legacy=saved&&!selectedIsMatch?`<option value="${escapeHtml(saved)}" selected>保留既有關聯：${escapeHtml(supplyRelatedOrderLabel(saved))}</option>`:'';
   const options=matches.map(({order,basis})=>`<option value="${escapeHtml(order.id)}" ${order.id===saved?'selected':''}>${escapeHtml(order.no||'未編號')} · ${escapeHtml(order.customer||order.cust||'客戶未填')} · ${escapeHtml(basis)} · ${escapeHtml(order.status||'狀態未填')}${order.deadline?' · 交期 '+escapeHtml(order.deadline):''}</option>`).join('');
@@ -15441,7 +15455,7 @@ function supplyAddCreateStep(){
 function supplyOpenCreate(){
   if(!canWriteSupplyChain())return denyViewOnlyAction();
   supplyCreateSteps=[];supplyAutoBoundSku='';
-  const materialOptions=mats.filter(mat=>mat.code).slice(0,2000).map(mat=>`<option value="${escapeHtml(mat.code)}">${escapeHtml(mat.name||mat.code)}</option>`).join('');
+  const materialOptions=mats.filter(mat=>mat.code).map(mat=>`<option value="${escapeHtml(mat.code)}">${escapeHtml(mat.name||mat.code)}</option>`).join('');
   supplyModal(`<h3>＋ 新增外包工作</h3><div class="info-warn" style="margin-bottom:12px">填工作名稱、第一道工項與供應商後，建立即記錄送交第一站。料號與後續工序可以稍後確認；此單不會扣庫存。</div>
     <div class="form-row"><div><label class="field-label" for="supplyTitle">工作名稱或既有料號 *</label><input class="inp" id="supplyTitle" maxlength="160" list="supplyMaterials" placeholder="可手打暫稱，例如：新款接頭原料製作" oninput="supplyTitleChanged(this.value)" onchange="supplyTitleChanged(this.value)"><datalist id="supplyMaterials">${materialOptions}</datalist><div id="supplyAutoFlowHint" style="font-size:.73rem;color:var(--cyan2);margin-top:5px">選既有料號後，若已存固定流程會自動帶入。</div></div></div>
     <div class="form-row" style="grid-template-columns:1fr 1fr"><div><label class="field-label" for="supplyType">第一道工項 *</label>${supplyWorkTypeField('supply')}</div><div><label class="field-label" for="supplyCreateSupplier">供應商 *</label>${supplySupplierField('supplyCreate')}</div></div>
@@ -15461,7 +15475,9 @@ async function supplyCreateJob(){
   const dueAt=supplyDueIso(document.getElementById('supplyDue')?.value||'');
   if(!dueAt)return showToast('請填整段流程預計完成日期與時間','warn');
   const quantity=document.getElementById('supplyQuantity')?.value||'';
-  const exact=mats.find(mat=>mat.code===title);
+  const candidates=supplySkuMatches(title);
+  if(candidates.length>1)return showToast('料號對應多筆，請核對主檔後再建立工作單','warn');
+  const exact=candidates[0];
   const button=document.getElementById('supplyCreateButton');if(button)button.disabled=true;
   try{
     const relatedOrder=document.getElementById('supplyRelatedOrder')?.value||'';
@@ -15604,11 +15620,13 @@ async function supplyPrepareInbound(id){
 function supplyContinueInbound(id){
   const job=supplyFind(id);if(!job||job.status!=='待入料')return showToast('此工作不在待入料狀態，請重新整理','warn');
   if(!(isAdminRole()||ROLE==='purchase'||ROLE==='warehouse'))return denyViewOnlyAction();
+  const candidates=supplySkuMatches(job.material_sku);
+  if(candidates.length>1)return showToast('料號對應多筆，請先核對工作單料號','warn');
   openModal('newInbound');
   window._supplyInboundJobId=id;
   const note=document.getElementById('ib_note');
   if(note)note.value=`供應鏈工作單 ${job.work_number}`;
-  const mat=mats.find(item=>item.code===job.material_sku);
+  const mat=candidates[0];
   if(mat&&Number(job.quantity)>0){
     window._ibItems=[{matId:mat.id,code:mat.code,name:mat.name||mat.code,qty:Number(job.quantity),isNew:false}];
     renderIbItems();
@@ -15620,17 +15638,17 @@ function supplyContinueInbound(id){
 }
 function supplyOpenSaveTemplate(id){
   const job=supplyFind(id);if(!job)return;
-  const existing=supplyTemplates.find(item=>item.material_sku===job.material_sku);
-  const options=mats.filter(mat=>mat.code).slice(0,2000).map(mat=>`<option value="${escapeHtml(mat.code)}">${escapeHtml(mat.name||mat.code)}</option>`).join('');
+  const existing=supplySkuMatches(job.material_sku,supplyTemplates,'material_sku')[0];
+  const options=mats.filter(mat=>mat.code).map(mat=>`<option value="${escapeHtml(mat.code)}">${escapeHtml(mat.name||mat.code)}</option>`).join('');
   supplyModal(`<h3>儲存為固定流程</h3><p style="color:var(--text2);font-size:.78rem">綁定料號後，下次選這個料號會自動帶入目前 ${job.steps?.length||0} 站工序與供應商。重新儲存同一料號會更新固定流程，不會改動舊工作單。</p><div class="form-row" style="margin-top:12px"><div><label class="field-label" for="supplyTemplateSku">綁定料號</label><input class="inp" id="supplyTemplateSku" list="supplyTemplateMaterials" maxlength="120" value="${escapeHtml(job.material_sku||'')}" placeholder="選擇已建檔料號，才能下次自動帶入"><datalist id="supplyTemplateMaterials">${options}</datalist><div style="font-size:.72rem;color:var(--text3);margin-top:4px">未填料號只會儲存通用範本，必須手動套用。</div></div><div><label class="field-label" for="supplyTemplateName">流程名稱 *</label><input class="inp" id="supplyTemplateName" maxlength="120" value="${escapeHtml(existing?.name||(job.material_sku?job.material_sku+' 固定流程':''))}" placeholder="例如：金屬接頭製作流程"></div></div><div class="form-actions"><button class="btn btn-ghost" onclick="supplyOpenDetail('${id}')">返回</button><button class="btn btn-blue" onclick="supplySaveTemplate('${id}')">儲存固定流程</button></div>`);
 }
 async function supplySaveTemplate(id){
   const job=supplyFind(id),name=document.getElementById('supplyTemplateName')?.value.trim(),sku=document.getElementById('supplyTemplateSku')?.value.trim()||'';
   if(!name)return showToast('請填範本名稱','warn');
-  if(sku&&!mats.some(mat=>mat.code===sku))return showToast('請選擇已建檔的正確料號','warn');
+  if(sku&&supplySkuMatches(sku).length!==1)return showToast('請選擇已建檔的正確料號','warn');
   try{
     const row=await supplyWrite('save_template',null,{name,source_job_id:job.id,material_sku:sku});
-    supplyTemplates=supplyTemplates.filter(item=>item.id!==row.id&&(!sku||item.material_sku!==sku));
+    supplyTemplates=supplyTemplates.filter(item=>item.id!==row.id&&(!sku||supplySkuKey(item.material_sku)!==supplySkuKey(sku)));
     supplyTemplates.push(row);
     showToast(sku?`✅ ${sku} 的固定流程已儲存；下次選料號會自動帶入`:'✅ 通用範本已儲存；日後需手動套用','ok');supplyOpenDetail(id);
   }catch(error){showToast('範本儲存失敗：'+error.message,'err');}
@@ -21188,7 +21206,7 @@ function inventoryRecordLogs(mat){
   const name=String(mat.name||'').trim();
   const uniqueName=name&&mats.filter(m=>String(m.name||'').trim()===name).length===1;
   return (stockLogs||[]).filter(log=>code
-    ?String(log.matCode||'').trim()===code
+    ?String(log.matCode||'').trim().toUpperCase()===code.toUpperCase()
     :uniqueName&&String(log.matName||'').trim()===name)
     .sort((a,b)=>String(b.date||'').localeCompare(String(a.date||''))||String(b.createdAt||'').localeCompare(String(a.createdAt||'')));
 }
@@ -23409,7 +23427,7 @@ async function importGeneralBomExcel(input){
 async function ensureShopeeParentMaterial(sku){
   const code=(sku||'').trim().toUpperCase();
   if(!code) throw new Error('請輸入 S-料號');
-  if(!code.startsWith('S-')) throw new Error('蝦皮料號需 S- 開頭');
+  if(!/^S-/i.test(code)) throw new Error('蝦皮料號需 S- 開頭');
   let mat=findMatBySku(code);
   if(mat) return mat;
   showToast('⏳ 建立蝦皮料號 '+code+'...','warn',5000);
@@ -23518,7 +23536,7 @@ function buildFullBomAuditReport(materials,bomRows){
     if(!Number.isFinite(qty)||qty<=0)
       parent.row.issues.push(`${label}：用量不是正數`);
     if(parent.row.id===child.row.id){
-      if(parent.row.sku.startsWith('S-')&&String(bom.notes||'').includes('C端直接扣料'))parent.row.directStock++;
+      if(/^S-/i.test(parent.row.sku)&&String(bom.notes||'').includes('C端直接扣料'))parent.row.directStock++;
       else parent.row.issues.push(`${label}：母件與子件相同，請確認是否為刻意直接扣料`);
     }
     const pair=`${parent.row.id}|${child.row.id}`;
@@ -23536,7 +23554,7 @@ function buildFullBomAuditReport(materials,bomRows){
     rows,globalIssues,bomRows:bomRows.length,
     bomParents:rows.filter(row=>row.children.length>0).length,
     noBom:rows.filter(row=>row.children.length===0).length,
-    needsBom:rows.filter(row=>row.children.length===0&&!row.sku.startsWith('S-')&&['成品','半成品'].includes(row.type)).length,
+    needsBom:rows.filter(row=>row.children.length===0&&!/^S-/i.test(row.sku)&&['成品','半成品'].includes(row.type)).length,
     review:rows.filter(row=>row.issues.length>0).length,
     similar:rows.filter(row=>row.similar.length>0).length,
     directStock:rows.filter(row=>row.directStock>0).length,
@@ -23602,7 +23620,7 @@ function renderFullBomAuditResults(){
     if(audit.status==='review'&&!row.issues.length)return false;
     if(audit.status==='similar'&&!row.similar.length)return false;
     if(audit.status==='direct'&&!row.directStock)return false;
-    if(audit.status==='needs_bom'&&(row.children.length||row.sku.startsWith('S-')||!['成品','半成品'].includes(row.type)))return false;
+    if(audit.status==='needs_bom'&&(row.children.length||/^S-/i.test(row.sku)||!['成品','半成品'].includes(row.type)))return false;
     if(audit.status==='has_bom'&&!row.children.length)return false;
     if(audit.status==='no_bom'&&row.children.length)return false;
     return !q||[row.sku,row.name,...row.children.map(child=>child.sku)].some(value=>String(value).toLowerCase().includes(q));
@@ -23614,12 +23632,12 @@ function renderFullBomAuditResults(){
   box.innerHTML=`<div style="font-size:.75rem;color:var(--text3);margin-bottom:8px">符合 ${filtered.length} / ${audit.rows.length} 筆 · 第 ${audit.page} / ${pages} 頁（每頁 50 筆）</div>
     <div style="max-height:420px;overflow:auto;border:1px solid var(--border);border-radius:10px">
       ${visible.map(row=>`<details style="border-bottom:1px solid var(--border);padding:9px 11px;font-size:.76rem">
-        <summary style="cursor:pointer;display:flex;gap:8px;justify-content:space-between;flex-wrap:wrap"><b style="font-family:var(--f-mono)">${escapeHtml(row.sku)}</b><span>${escapeHtml(row.type||'未分類')} · 庫存 ${row.stock} · BOM ${row.children.length} 件 · 被引用 ${row.usedIn} 次 · ${row.issues.length?'⚠ 關聯需查驗':row.directStock?'C 端直接扣料':row.children.length?'有 BOM':!row.sku.startsWith('S-')&&['成品','半成品'].includes(row.type)?'待確認補 BOM':'未設 BOM'}${row.similar.length?' · 相近候選':''}</span></summary>
+        <summary style="cursor:pointer;display:flex;gap:8px;justify-content:space-between;flex-wrap:wrap"><b style="font-family:var(--f-mono)">${escapeHtml(row.sku)}</b><span>${escapeHtml(row.type||'未分類')} · 庫存 ${row.stock} · BOM ${row.children.length} 件 · 被引用 ${row.usedIn} 次 · ${row.issues.length?'⚠ 關聯需查驗':row.directStock?'C 端直接扣料':row.children.length?'有 BOM':!/^S-/i.test(row.sku)&&['成品','半成品'].includes(row.type)?'待確認補 BOM':'未設 BOM'}${row.similar.length?' · 相近候選':''}</span></summary>
         ${row.name&&row.name!==row.sku?`<div style="margin-top:5px">名稱：${escapeHtml(row.name)}</div>`:''}
         ${row.issues.length?`<div style="color:var(--amber);margin-top:5px">${row.issues.map(escapeHtml).join('<br>')}</div>`:''}
         ${row.similar.length?`<div style="color:var(--cyan2);margin-top:5px">相近料號候選：${row.similar.map(escapeHtml).join('、')}（僅提示，不會自動合併）</div>`:''}
         ${row.directStock?'<div style="color:var(--green2);margin-top:5px">此 S-料號依既有 C 端規則直接扣本料號，屬於預期關聯。</div>':''}
-        <div style="color:var(--text2);margin-top:5px">${row.children.length?row.children.map(child=>`${escapeHtml(child.sku)} × ${escapeHtml(child.quantity)}`).join('、'):!row.sku.startsWith('S-')&&['成品','半成品'].includes(row.type)?'此倉庫成品／半成品尚未設 BOM；若需要組立或生產領料，請補建關聯。':'沒有母件 BOM 關聯；請依實際用途判斷是否需要。'}</div>
+        <div style="color:var(--text2);margin-top:5px">${row.children.length?row.children.map(child=>`${escapeHtml(child.sku)} × ${escapeHtml(child.quantity)}`).join('、'):!/^S-/i.test(row.sku)&&['成品','半成品'].includes(row.type)?'此倉庫成品／半成品尚未設 BOM；若需要組立或生產領料，請補建關聯。':'沒有母件 BOM 關聯；請依實際用途判斷是否需要。'}</div>
         ${row.updatedAt?`<div style="color:var(--text3);margin-top:5px">資料更新：${escapeHtml(row.updatedAt)}</div>`:''}
       </details>`).join('')||'<div style="padding:18px;color:var(--text3)">沒有符合的料號</div>'}
     </div>
@@ -23635,7 +23653,7 @@ function downloadFullBomAuditCsv(){
     return `"${cell.replace(/"/g,'""')}"`;
   };
   const data=[['料號','名稱','類型','庫存','BOM子件數','被引用次數','資料更新時間','查驗結果','BOM子件','關聯待查事項','相近料號候選'],
-    ...audit.rows.map(row=>[row.sku,row.name,row.type,row.stock,row.children.length,row.usedIn,row.updatedAt,row.issues.length?'關聯需查驗':row.directStock?'C 端直接扣料':row.children.length?'有 BOM':!row.sku.startsWith('S-')&&['成品','半成品'].includes(row.type)?'待確認補 BOM':'未設 BOM',row.children.map(child=>`${child.sku}*${child.quantity}`).join('; '),row.issues.join('; '),row.similar.join('; ')])];
+    ...audit.rows.map(row=>[row.sku,row.name,row.type,row.stock,row.children.length,row.usedIn,row.updatedAt,row.issues.length?'關聯需查驗':row.directStock?'C 端直接扣料':row.children.length?'有 BOM':!/^S-/i.test(row.sku)&&['成品','半成品'].includes(row.type)?'待確認補 BOM':'未設 BOM',row.children.map(child=>`${child.sku}*${child.quantity}`).join('; '),row.issues.join('; '),row.similar.join('; ')])];
   const csv='\uFEFF'+data.map(line=>line.map(quote).join(',')).join('\r\n');
   const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));
   const link=document.createElement('a');link.href=url;link.download=`ERP_BOM_全料號查驗_${todayStr()}.csv`;
@@ -29070,7 +29088,7 @@ function _renderShopeeList(q){
     if(m.id===prev) opt.selected=true;
     sel.appendChild(opt);
   });
-  if(newCode.startsWith('S-')&&!findMatBySku(newCode)){
+  if(/^S-/i.test(newCode)&&!findMatBySku(newCode)){
     const opt=document.createElement('option');
     opt.value='NEW::'+newCode;
     opt.textContent='＋ 建立新蝦皮料號：'+newCode;
@@ -29080,7 +29098,7 @@ function _renderShopeeList(q){
   if(items.length===0){
     const opt=document.createElement('option');
     opt.disabled=true;
-    opt.textContent=newCode.startsWith('S-')?'可選擇上方建立新料號':'（無符合結果，輸入 S-料號可建立）';
+    opt.textContent=/^S-/i.test(newCode)?'可選擇上方建立新料號':'（無符合結果，輸入 S-料號可建立）';
     sel.appendChild(opt);
   }
 }
@@ -29221,10 +29239,11 @@ function addNewInboundItem(){
   const type=document.getElementById('ib_new_type')?.value||'';
   const qty=Number(document.getElementById('ib_new_qty')?.value);
   if(!code){showToast('請填入料號','warn');return;}
+  if(mats.some(m=>String(m.code||'').trim().toUpperCase()===code.toUpperCase())){showToast('已有相同料號，請從既有料件選取，不需新增。','warn');return;}
   if(!['零件','半成品','成品','蝦皮用','蝦皮用(S-)'].includes(type)){showToast('請選擇新料號的類型','warn');return;}
   if(!Number.isFinite(qty)||qty<=0){showToast('入料數量須大於 0','warn');return;}
   if(!window._ibItems) window._ibItems=[];
-  if(window._ibItems.find(x=>x.code===code)){showToast('已在清單中','warn');return;}
+  if(window._ibItems.find(x=>String(x.code||'').trim().toUpperCase()===code.toUpperCase())){showToast('已在清單中','warn');return;}
   window._ibItems.push({matId:null, code, name:'（新建）', qty, isNew:true, newType:type});
   renderIbItems();
   document.getElementById('ib_new_code').value='';
@@ -31033,7 +31052,8 @@ async function completeShopeeOrder(orderId, orderNo, skuCode, qty){
       showToast(`訂單 ${orderNo} 已完成，已停止重複入庫`,'warn');
       return;
     }
-    const sku = mats.find(m=>m.code===skuCode);
+    const matches=mats.filter(m=>String(m.code||'').toUpperCase()===String(skuCode||'').toUpperCase());
+    const sku=matches.length===1?matches[0]:null;
     if(!sku) throw new Error(`找不到蝦皮成品料號 ${skuCode}，已停止完成入庫`);
     const addQty = qty||1;
     stockMove=await applyInventoryDeltaAndMirror(sku.id,{

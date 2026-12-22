@@ -45,6 +45,7 @@ function harness(options={}){
  },supabaseAll:async()=>options.legacy||[],supabaseSingle:async(_e,path)=>path.includes('/materials?')?{id:matId,sku:options.nonS?'Y-X':'S-X',notion_page_id:notionMat,name:'X'}:{occurred_at:'2026-10-20T12:00:00Z'},
  supabaseFetch:async(_e,path,request={})=>{
    state.calls.push(path);
+   if(path.includes('/materials?')&&path.includes('sku=ilike.S-X'))return [{id:matId,sku:'s-X',notion_page_id:notionMat}];
    if(path.includes('/inventory_transactions?'))return state.tx;
    if(path.includes('/rpc/apply_corder_ship_once')){
      if(options.rpcMissing)throw Error('identity RPC unavailable');
@@ -60,6 +61,7 @@ function harness(options={}){
    if(path==='/rest/v1/erp_stock_logs'){if(options.logFail){options.logFail=false;throw Error('log unavailable');}state.logs=[{id:1}];}
    return [];
  }});
+ vm.runInContext(worker.slice(worker.indexOf('async function uniqueSkuRow('),worker.indexOf('async function erpInventoryList(')),c);
  vm.runInContext(worker.slice(worker.indexOf('function corderRecoverySnapshot('),worker.indexOf('async function erpCorderNumberState(')),c);
  const run=()=>c.erpCorderResume(new Request('https://local/api/corder/resume',{method:'POST',headers:{'X-ERP-Role':'sales'},body:JSON.stringify({page_id:pageId})}),{},{});
  return {c,state,run};

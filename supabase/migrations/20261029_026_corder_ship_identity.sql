@@ -25,7 +25,7 @@ declare
 begin
   if p_page_id is null or p_organization_id is null or p_warehouse_id is null
     or coalesce(btrim(p_order_number),'')='' or length(p_order_number)>100
-    or coalesce(btrim(p_sku),'') not like 'S-%' or length(p_sku)>200
+    or upper(coalesce(btrim(p_sku),'')) not like 'S-%' or length(p_sku)>200
     or length(coalesce(p_platform_order,''))>200 or p_quantity is null or p_quantity<=0
     or jsonb_typeof(p_items) is distinct from 'array' or jsonb_array_length(p_items) not between 1 and 100 then
     raise exception 'Invalid C-end shipment identity';

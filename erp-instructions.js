@@ -557,7 +557,7 @@
           checking=true;
           try{
             const next=await check();
-            if(next.product.fingerprint===d.product.fingerprint&&next.current?.n===d.current?.n&&next.product.sku===d.product.sku&&
+            if(next.product.fingerprint===d.product.fingerprint&&next.current?.n===d.current?.n&&next.product.sku.toUpperCase()===d.product.sku.toUpperCase()&&
               next.batch?.id===d.batch?.id&&next.candidate?.version===d.candidate?.version)return;
           }catch{/* An unverified open copy must not keep presenting steps. */}
           finally{checking=false;}
@@ -937,7 +937,7 @@
         if(t.hasAttribute('data-import')){
           if(f.size>1300000)throw Error('檔案過大，請縮減圖片。');
           const {format,doc:d}=JSON.parse(await f.text());
-          if(format!=='LEMATEC-WI-DRAFT-1'||!d||d.sample||d.code!==state.product.sku||!Array.isArray(d.steps)||!d.steps.length||d.steps.length>50||
+          if(format!=='LEMATEC-WI-DRAFT-1'||!d||d.sample||String(d.code||'').trim().toUpperCase()!==state.product.sku.toUpperCase()||!Array.isArray(d.steps)||!d.steps.length||d.steps.length>50||
             d.steps.some(s=>!s||typeof s.action!=='string'||s.photo&&!/^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]+=*$/.test(s.photo)))
             throw Error('草稿格式或料號不符，示範資料也不可匯入。');
           if(d.scope?.trim())throw Error('含限定適用範圍，請先人工確認是否能作為此料號的通用版。');
