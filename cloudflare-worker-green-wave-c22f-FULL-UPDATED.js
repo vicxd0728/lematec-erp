@@ -3300,7 +3300,13 @@ async function erpShopeeTransfer(request, env, cors) {
     const source=matches[0]||null;
     if(!source?.notion_page_id)throw new Error('一般倉庫來源尚未建檔：'+sourceSku);
     const expected=[{...source,delta:-qty},{...target,delta:qty}];
-    if(!Array.isArray(payload.items)||payload.items.length!==2||expected.some(m=>!payload.items.some(x=>x.sku===m.sku&&Number(x.delta)===m.delta)))throw new Error('訂單料號或數量已變更，請重新預覽轉庫');
+    // The browser snapshot uppercases SKUs. Keep punctuation, page identity and signed quantities exact.
+    // The two authoritative materials below still come from the original order and its unique warehouse match.
+    const matchesLeg=(x,m)=>typeof x?.sku==='string'&&x.sku.toUpperCase()===m.sku.toUpperCase()&&
+      (x.notion_page_id===undefined||canonicalNotionId(x.notion_page_id)===canonicalNotionId(m.notion_page_id))&&
+      Number(x.delta)===m.delta;
+    if(!Array.isArray(payload.items)||payload.items.length!==2||expected.some(m=>!payload.items.some(x=>matchesLeg(x,m))))
+      throw new Error('轉庫預覽與原單的料號、料件或數量不符。請重新整理後核對轉出與轉入明細。');
     const key=`shopee_transfer:${orderId}`;
     const prior=await supabaseFetch(env,`/rest/v1/inventory_transactions?organization_id=eq.${org}&idempotency_key=like.${encodeURIComponent(key+':*')}&select=id,material_id,quantity_delta`);
     if(prior.length&&(prior.length!==2||expected.some(m=>!prior.some(tx=>tx.material_id===m.id&&Number(tx.quantity_delta)===m.delta))))throw new Error('既有轉庫交易與訂單不一致，已停止重複轉庫');

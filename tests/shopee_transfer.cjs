@@ -60,6 +60,29 @@ test('changed client demand, old picks, missing source and legacy completed orde
 });
 test('insufficient source never partially adds destination',async()=>{const h=setup({short:true});assert.equal((await h.run()).status,400);assert.deepEqual(h.balances,[2,2]);});
 test('pending legacy pick reaches atomic database handoff without separate cancellation writes',async()=>{const h=setup({pending:true});assert.equal((await h.run()).status,200);assert.equal(h.calls,1);assert.deepEqual(h.balances,[7,5]);});
+test('browser snapshot uppercases warehouse cm before submitting a transfer; a retry must not move stock twice',async()=>{
+ const opts={sourceSku:'F-DTC-16-43cm',targetSku:'S-F-DTC-16-43CM'};
+ const c=vm.createContext({mats:[{id:'wp',code:opts.sourceSku,stock:10},{id:'sp',code:opts.targetSku,stock:2}]});
+ for(const [start,end] of [['function normalizeSku(','function isSupabaseShadowId('],
+    ['function getShopeeBomItems(','async function deductShopeeBom('],
+    ['function materialSnapshotFromState(','function buildInventoryMirrorTask(']])
+   vm.runInContext(html.slice(html.indexOf(start),html.indexOf(end,html.indexOf(start))),c);
+ const [source]=c.getShopeeBomItems(c.mats[1],3);
+ const items=[{...c.materialSnapshotFromState(source.id),delta:-source.needed},
+              {...c.materialSnapshotFromState('sp'),delta:source.needed}];
+ assert.equal(items[0].sku,'F-DTC-16-43CM');
+ const h=setup(opts);
+ const first=await h.run(items);
+ assert.equal(first.status,200,JSON.stringify(await first.json()));
+ assert.equal((await h.run(items)).status,200);
+ assert.deepEqual(h.balances,[7,5]);
+ for(const change of [{sku:'F-DTC-16-43F'},{sku:'F-DTC16-43CM'},{sku:'F-DTC-16-43 CM'},
+     {delta:-4},{notion_page_id:'other-page'}]){
+   const invalid=setup(opts);
+   assert.equal((await invalid.run([{...items[0],...change},items[1]])).status,400);
+   assert.equal(invalid.calls,0);
+ }
+});
 test('mixed-case warehouse source transfers to canonical S stock without guessing a duplicate',async()=>{
  const h=setup({sourceSku:'F-DTC-16-43cm',targetSku:'S-F-DTC-16-43CM'});
  assert.equal((await h.run()).status,200);assert.deepEqual(h.balances,[7,5]);
