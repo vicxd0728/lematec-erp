@@ -2213,6 +2213,60 @@ html[data-theme="warm"] #themePanel{
  .inv-period-table td{display:flex!important;justify-content:space-between;gap:10px;width:100%!important;max-width:none!important;box-sizing:border-box;overflow-wrap:anywhere}
  .inv-period-table td:before{content:attr(data-label);color:var(--text3);flex-shrink:0}
 }
+
+.inv-overview{padding:14px 16px;margin-bottom:6px}
+.inv-heading{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:.8rem;color:var(--text2)}
+.inv-heading h2{margin:0;font-size:1.1rem;color:var(--text)}
+.inv-heading button{margin-left:auto}
+.inv-overview .inv-stock-links{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:10px 0}
+.inv-stock-links button{display:flex;justify-content:space-between;align-items:center;padding:10px 14px;cursor:pointer;gap:4px;color:var(--text);background:transparent;border:1px solid var(--border);border-inline-start:3px solid var(--tone);border-radius:9px;font:inherit;font-size:.87rem}
+.inv-stock-links button:hover,.inv-stock-links button:focus-visible{border-color:var(--tone)}
+.inv-stock-links b{font-size:1.3rem;font-variant-numeric:tabular-nums;color:var(--tone)}
+.inv-summary-hint{font-size:.76rem;color:var(--text2);line-height:1.6}
+.inventory-analysis{margin-bottom:8px}
+.inventory-analysis summary{cursor:pointer;padding:12px;color:var(--text2);font-size:.84rem}
+.inv-fields{display:flex;align-items:flex-end;flex-wrap:wrap;gap:8px;padding:12px 16px}
+.inv-fields .inp{width:100%;min-width:0}
+.inv-fields>div:not(.inventory-filter-actions)>div:first-child{font-size:.76rem!important;color:var(--text2)!important}
+.inv-tools summary{cursor:pointer}
+.inv-tools summary::before{content:'▸';margin-right:5px}
+.inv-tools[open] summary::before{content:'▾'}
+.inv-tools[open]{flex-basis:100%}
+.inv-tools>div{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.inventory-filter-actions:has(.inv-tools[open]){flex-basis:100%}
+.inv-fields>div:nth-child(3),.inv-fields>div:nth-child(4){flex:0 1 110px}
+.inv-controls .inv-quick{margin:0;padding:10px 16px;border-block:1px solid var(--border);display:flex;flex-wrap:wrap;gap:6px}
+.inv-quick .filter-chip{display:flex;align-items:center;justify-content:space-between;gap:6px;min-height:36px}
+.inv-quick .filter-chip.active{box-shadow:inset 0 -2px currentColor}
+[data-source-scope]{scroll-margin-block-start:100px}
+#invResults .panel-hdr>div{flex-wrap:wrap}
+@media(max-width:960px){
+ .inv-fields{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding:10px}
+ .inv-fields>div{min-width:0!important}
+ .inv-fields>div:first-child{grid-column:span 3}
+ .inv-fields>div:nth-child(5){grid-column:span 2}
+ .inv-fields .inventory-filter-actions{grid-column:1/-1}
+ .inv-fields .inp{min-height:44px;font-size:16px!important}
+ .inv-controls .inv-quick{padding:10px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+ .inv-controls .inv-quick .filter-label{grid-column:1/-1}
+ .inv-controls .inv-quick button{min-height:44px}
+}
+@media(max-width:600px){
+ .inv-overview{padding:10px}
+ .inv-heading{display:grid;grid-template-columns:1fr auto;gap:3px;font-size:.74rem}
+ .inv-heading button{grid-column:2;grid-row:1/3}
+ .inv-fields .inventory-filter-actions{align-items:center!important}
+ .inv-fields .inventory-filter-actions .btn{font-size:.8rem!important;padding-inline:8px}
+ .inv-controls .inv-quick .filter-label{display:none}
+ .inv-overview .inv-stock-links{gap:5px}
+ .inv-stock-links button{flex-direction:column;font-size:.73rem;padding:8px 2px}
+ .inv-fields{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .inv-fields>div:first-child{grid-column:1/-1}
+ .inv-fields>div:nth-child(2){grid-column:1;grid-row:3}
+ .inv-fields>div:nth-child(5){grid-column:2;grid-row:3}
+ .inv-controls .inv-quick{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .inv-quick .filter-chip{min-width:0;white-space:normal;font-size:.76rem;padding:6px 8px}
+}
 </style>
 <link rel="stylesheet" href="./erp-themes.css?v=16">
 </head>
@@ -8240,7 +8294,7 @@ async function startApp(){
     entry.get('board')==='1'&&ROLES[ROLE].tabs.includes('ops')?'ops':'dashboard';
   CURRENT_TAB=homepage;
   if(shortageEntry){
-    Object.assign(getOrderFilters(),{q:'',type:'all',status:'shortage',date:'0',hide:true,deadline:''});
+    Object.assign(getOrderFilters({resetSource:true}),{q:'',type:'all',status:'shortage',date:'0',hide:true,deadline:''});
     setOrderSearchDraft('');
     window._ORD_SUB='list';
   }
@@ -9834,8 +9888,10 @@ function applyDateFilterValue(val,data,dateKey='created'){
     return d>=cs;
   });
 }
-function getOrderFilters(){
-  return window._ORDER_FILTERS||(window._ORDER_FILTERS={q:'',type:'all',status:'all',date:'0',hide:false,deadline:''});
+function getOrderFilters({resetSource=false}={}){
+  const filters=window._ORDER_FILTERS||(window._ORDER_FILTERS={q:'',type:'all',status:'all',date:'0',hide:false,deadline:''});
+  if(resetSource)delete filters.sourceOrderId;
+  return filters;
 }
 function getOrderSearchDraft(){
   const f=getOrderFilters();
@@ -9855,7 +9911,7 @@ function clearOrderSearch(){
   updateOrderFilter('q','','ordSearchQ');
 }
 function resetOrderListFilters(){
-  Object.assign(getOrderFilters(),{q:'',type:'all',status:'all',date:'0',hide:false,deadline:''});
+  Object.assign(getOrderFilters({resetSource:true}),{q:'',type:'all',status:'all',date:'0',hide:false,deadline:''});
   clearOrderOverdueFilter();
   setOrderSearchDraft('');
   clearTimeout(window._orderFilterTimer);
@@ -9953,6 +10009,7 @@ function clearStockLogSearch(){
 }
 function updateOrderFilter(key,value,focusId=''){
   const f=getOrderFilters();
+  if(key==='q')delete f.sourceOrderId;
   f[key]=value;
   const render=()=>{
     if(CURRENT_TAB!=='orders')return;
@@ -10042,7 +10099,7 @@ function openActionReceipt(id){
   }else if(target==='corders'){
     window._CO_Q=row.reference;setCorderSearchDraft(row.reference);
   }else{
-    const filters=getOrderFilters();filters.q=row.reference;filters.type='all';filters.status='all';filters.date='0';filters.hide=false;filters.deadline='';setOrderSearchDraft(row.reference);
+    const filters=getOrderFilters({resetSource:true});filters.q=row.reference;filters.type='all';filters.status='all';filters.date='0';filters.hide=false;filters.deadline='';setOrderSearchDraft(row.reference);
   }
   switchTab(target);
   showToast('已開啟正式清單；請核對料號、數量與狀態後再決定是否重試','warn',8000);
@@ -13787,7 +13844,7 @@ function analyticsGo(tab,action='',value=''){
   }
   try{
     if(tab==='orders'){
-      const f=getOrderFilters();
+      const f=getOrderFilters({resetSource:true});
       f.date='0'; f.hide=false; f.deadline=''; f.type='all';
       if(action==='status'){f.status=value||'all';f.q='';window._ORD_SUB='list';}
       else if(action==='overdue'){f.status='all';f.q='';f.deadline='overdue';window._ORD_SUB='list';}
@@ -14503,7 +14560,7 @@ function progressCompareStatus(){
 function progressOpenOrderComparison(){
   const status=progressCompareStatus();
   if(!status||!ROLES[ROLE]?.tabs.includes('orders'))return;
-  const filters=getOrderFilters();
+  const filters=getOrderFilters({resetSource:true});
   const type=['domestic','overseas'].includes(progressCenterFilter)?progressCenterFilter:progressOrderType;
   Object.assign(filters,{q:progressCenterSearch,type,status,date:'0',hide:true,deadline:''});
   setOrderSearchDraft(filters.q);
@@ -14553,6 +14610,8 @@ function progressOpenNextStep(id){
   }
   const filters=getOrderFilters();
   filters.q=order.no||'';filters.type='all';filters.status='all';filters.date='0';filters.hide=false;filters.deadline='';
+  filters.sourceOrderId=order.id;
+  if(typeof clearOrderOverdueFilter==='function')clearOrderOverdueFilter();
   setOrderSearchDraft(filters.q);
   window._ORD_SUB='list';
   switchTab('orders');
@@ -14918,7 +14977,7 @@ function openProductionQueuePick(orderId,pickId){
 }
 function openProductionQueueInOrders(){
   if(!canViewProductionQueue()||!ROLES[ROLE]?.tabs.includes('orders'))return;
-  Object.assign(getOrderFilters(),{q:'',type:'sfg',status:'待排程',date:'0',hide:false,deadline:''});
+  Object.assign(getOrderFilters({resetSource:true}),{q:'',type:'sfg',status:'待排程',date:'0',hide:false,deadline:''});
   setOrderSearchDraft('');
   window._ORD_SUB='list';
   switchTab('orders');
@@ -19076,7 +19135,7 @@ function dashboardGo(tab,sub=''){
   }
   if(tab==='orders'){
     clearOrderOverdueFilter();
-    Object.assign(getOrderFilters(),{q:'',type:'all',status:'all',date:'0',hide:false,deadline:''});
+    Object.assign(getOrderFilters({resetSource:true}),{q:'',type:'all',status:'all',date:'0',hide:false,deadline:''});
     setOrderSearchDraft('');window._ORD_SUB='list';
   }
   if(tab==='picking'){
@@ -19098,23 +19157,23 @@ function dashboardGo(tab,sub=''){
   }
   if(sub==='deadline')window._ORD_SUB='deadline';
   if(sub==='overdue'){
-    const filters=getOrderFilters();
+    const filters=getOrderFilters({resetSource:true});
     filters.date='0';filters.hide=false;filters.type='all';filters.status='all';filters.q='';filters.deadline='overdue';
     setOrderSearchDraft('');
     window._ORD_SUB='list';
   }
   if(sub==='production-active'){
-    const filters=getOrderFilters();
+    const filters=getOrderFilters({resetSource:true});
     filters.date='0';filters.hide=false;filters.type='all';filters.status='production-active';filters.q='';filters.deadline='';
     setOrderSearchDraft('');window._ORD_SUB='list';
   }
   if(sub.startsWith('status:')){
-    const filters=getOrderFilters();
+    const filters=getOrderFilters({resetSource:true});
     filters.date='0';filters.hide=false;filters.type='all';filters.status=sub.slice('status:'.length);filters.q='';filters.deadline='';
     setOrderSearchDraft('');window._ORD_SUB='list';
   }
   if(sub==='shopee-pending'){
-    const filters=getOrderFilters();
+    const filters=getOrderFilters({resetSource:true});
     filters.date='0';filters.hide=false;filters.type='shopee';filters.status='待排程';filters.q='';filters.deadline='';
     setOrderSearchDraft('');window._ORD_SUB='list';
   }
@@ -19457,7 +19516,8 @@ function locateDeadlineOrder(id){
   const order=orders.find(o=>o.id===id);if(!order)return showToast('訂單尚未載入，請重新整理','warn');
   const filters=getOrderFilters();
   Object.assign(filters,{q:order.no||order.matCode||order.product||'',type:'all',status:'all',date:'0',hide:false,deadline:''});
-  clearOrderOverdueFilter();
+  if(typeof clearOrderOverdueFilter==='function')clearOrderOverdueFilter();
+  filters.sourceOrderId=order.id;
   setOrderSearchDraft(filters.q);window._ORD_SUB='list';renderTab('orders');
 }
 function renderOrders(){
@@ -19504,7 +19564,8 @@ function openShortageSourceOrder(orderId){
   if(!order)return showToast('來源訂單尚未載入，請重新整理','warn');
   const filters=getOrderFilters();
   filters.q=order.no||'';filters.type='all';filters.status='all';filters.date='0';filters.hide=false;filters.deadline='';
-  clearOrderOverdueFilter();
+  if(typeof clearOrderOverdueFilter==='function')clearOrderOverdueFilter();
+  filters.sourceOrderId=order.id;
   setOrderSearchDraft(filters.q);window._ORD_SUB='list';
   closeModal();switchTab('orders');
 }
@@ -19658,7 +19719,10 @@ function _renderOrdersList(tabs, soonOrders=[]){
   const _ordDraft = getOrderSearchDraft();
   const _ordType = ROLE==='production'&&filters.type==='shopee'?'all':filters.type||'all';
   const _ordStatus = filters.status||'all';
-  if(_ordQ) data=data.filter(o=>searchIncludesAll(orderSearchBlob(o),_ordQ));
+  // An explicit source link must never fall back to a similar order number.
+  const sourceId=filters.sourceOrderId;
+  if(sourceId)data=data.filter(o=>canonicalPageId(o.id)===canonicalPageId(sourceId));
+  else if(_ordQ) data=data.filter(o=>searchIncludesAll(orderSearchBlob(o),_ordQ));
   if(_ordType!=='all') data=data.filter(o=>erpOrderMatchesType(o,_ordType));
   if(filters.deadline==='overdue'){
     const today=todayStr();
@@ -19682,6 +19746,8 @@ function _renderOrdersList(tabs, soonOrders=[]){
   }).join('');
   const orderBrief=filters.deadline==='overdue'?`<div class="source-strip"><span>分析帶入：目前顯示所有類型逾期且未完成的正式訂單。</span><button class="btn btn-ghost btn-xs" onclick="updateOrderFilter('deadline','')">清除分析條件</button></div>`:'';
 
+  const match=sourceId&&data[0];
+  const sourceNotice=sourceId?`<div class="source-strip" role="status" data-source-scope><span><b>只看來源訂單</b> · ${escapeHtml(match?.no||_ordQ)} · ${escapeHtml(match?.matCode||match?.product||'')}<br>${match?'已按原單 ID 定位，同號的其他訂單已排除。':'目前條件未顯示原單，請核對篩選或重新同步。'}</span><button type="button" class="btn btn-ghost btn-sm" onclick="applyOrderSearch()">改用關鍵字搜尋</button></div>`:'';
   return `<div class="order-workbench" data-order-overdue-list>${orderBrief}${tabs}<div class="order-action-panel">
     <div class="order-action-head">
       <div>
@@ -19732,6 +19798,7 @@ function _renderOrdersList(tabs, soonOrders=[]){
     ${_ordQ||_ordType!=='all'||_ordStatus!=='all'||dateVal!=='0'||hideComp||filters.deadline?`<div class="source-strip"><span>已套用：${escapeHtml([_ordQ?'搜尋「'+_ordQ+'」':'',_ordType!=='all'?'類型 '+({overseas:'國外',domestic:'國內',sfg:'半成品',shopee:'蝦皮'}[_ordType]||_ordType):'',_ordStatus!=='all'?'狀態 '+({'production-active':'待排程／生產中','needs-picking':'待領料（含舊單）',shortage:'缺料訂單'}[_ordStatus]||_ordStatus):'',dateVal!=='0'?'日期限制':'',hideComp?'隱藏完成／取消':'',filters.deadline?'逾期未完成':''].filter(Boolean).join(' · '))}</span><button class="btn btn-ghost btn-sm" onclick="resetOrderListFilters()">重設全部篩選</button></div>`:''}
     <div class="order-action-note">資料來源仍是 Notion 訂單；領料扣庫與庫存交易維持既有 Supabase 正式流程。</div>
   </div>
+  ${sourceNotice}
   <div class="panel"><div class="panel-hdr"><span class="panel-title">訂單列表 <span class="badge" data-order-list-count data-total="${orders.length}">${data.length}/${orders.length}</span></span>
   <div class="order-overdue-tools"><span class="work-caption" role="status" data-overdue-status></span><label class="order-overdue-date" data-overdue-date-label hidden>報工日期 <select class="inp" data-overdue-date></select></label><button type="button" class="btn btn-ghost btn-sm" data-overdue-filter aria-pressed="false" hidden></button><button type="button" class="btn btn-ghost btn-sm" data-overdue-retry onclick="refreshOrderOverdueList(true)" hidden>重試核對</button></div></div>
   <div class="order-mobile-sort"><label for="orderMobileSort">排序</label><select class="inp" id="orderMobileSort" onchange="setOrderMobileSort(this.value)">${[['created','建立日'],['no','訂單號'],['customer','客戶'],['product','品項'],['deadline','交期'],['status','狀態']].map(([key,label])=>['desc','asc'].map(dir=>`<option value="${key}:${dir}" ${(SORT.orders?.col||'created')===key&&(SORT.orders?.dir||'desc')===dir?'selected':''}>${label} ${dir==='desc'?'降冪 ↓':'升冪 ↑'}</option>`).join('')).join('')}</select></div><div class="table-wrap">
@@ -20857,13 +20924,13 @@ function renderInventoryStockVisual(rows,sourceLabel){
   const counts={out:0,low:0,ok:0,unset:0,unknown:0};
   for(const row of rows)counts[inventoryVisualStatus(row)]++;
   const statusRows=[
-    {label:'缺貨／零庫存',count:counts.out,color:'var(--red2)',action:"_invFilter('stockStatus','out')"},
-    {label:'低於或等於安全庫存',count:counts.low,color:'var(--amber)',action:"_invFilter('stockStatus','low')"},
-    {label:'高於安全庫存',count:counts.ok,color:'var(--green2)',action:"_invFilter('stockStatus','ok')"},
-    {label:'未設定安全庫存',count:counts.unset,color:'var(--cyan2)',action:"_invFilter('stockStatus','unset')"},
-    {label:'庫存數值不明',count:counts.unknown,color:'var(--text3)',action:"_invFilter('stockStatus','unknown')"}
+    {label:'缺貨／零庫存',count:counts.out,color:'var(--red2)',action:"_invReset('out')"},
+    {label:'低於或等於安全庫存',count:counts.low,color:'var(--amber)',action:"_invReset('low')"},
+    {label:'高於安全庫存',count:counts.ok,color:'var(--green2)',action:"_invReset('ok')"},
+    {label:'未設定安全庫存',count:counts.unset,color:'var(--cyan2)',action:"_invReset('unset')"},
+    {label:'庫存數值不明',count:counts.unknown,color:'var(--text3)',action:"_invReset('unknown')"}
   ];
-  return `<section class="erp-visual-panel" aria-label="庫存狀態分布"><div class="erp-visual-head"><div><h3>庫存狀態分布</h3><p>全部 ${rows.length} 筆料號；依同一份快照統計，點項目篩選下方明細。安全庫存未設定會單獨列出。</p></div><span class="module-pill">來源 <b>${escapeHtml(sourceLabel)}</b></span></div>${rows.length?renderErpVisualRows(statusRows):'<div class="empty">目前沒有可統計的料號</div>'}</section>`;
+  return `<section class="erp-visual-panel" aria-label="庫存狀態分布"><div class="erp-visual-head"><div><h3>庫存狀態分布</h3><p>全部 ${rows.length} 筆料號。點選項目會清除其他篩選並顯示對應明細。</p></div><span class="module-pill">來源 <b>${escapeHtml(sourceLabel)}</b></span></div>${rows.length?renderErpVisualRows(statusRows):'<div class="empty">目前沒有可統計的料號</div>'}</section>`;
 }
 function inventoryReportState(){
   const t=todayStr();return window._inventoryReport||(window._inventoryReport={start:t.slice(0,7)+'-01',end:t,busy:false,data:null,error:'',q:'',draft:'',page:1});
@@ -20980,13 +21047,10 @@ function renderInventory(){
   if(getInventoryReadSource()==='supabase'&&!_supabaseInventoryState.loaded&&!_supabaseInventoryState.running&&!_supabaseInventoryState.error){
     setTimeout(()=>loadSupabaseInventoryForPage(false),0);
   }
-  const low=invMats.filter(m=>inventoryVisualStatus(m)!=='unknown'&&(Number(m.safe)||0)>0&&Number(m.stock)<=Number(m.safe));
-  const outOfStock=invMats.filter(m=>inventoryVisualStatus(m)==='out').length;
-  const pendingMirror=invMats.filter(m=>!m.notionId).length;
+  const totals={out:0,low:0,ok:0,unset:0,unknown:0};
+  for(const row of invMats)totals[inventoryVisualStatus(row)]++;
   const bomParentIds=new Set(boms.map(b=>b.parentId).filter(Boolean));
   const bomChildIds=new Set(boms.map(b=>b.childId).filter(Boolean));
-  const sLayer=invMats.filter(m=>normalizeSku(m.code||m.name).startsWith('S-')).length;
-  const yParts=invMats.filter(m=>normalizeSku(m.code||m.name).startsWith('Y-')).length;
   const canEditStock=!isViewOnly()&&(ROLE==='warehouse'||ROLE==='purchase'||ROLE==='sales'||isAdminRole());
   const canEditMat=!isViewOnly()&&(ROLE==='warehouse'||ROLE==='purchase'||isAdminRole());
 
@@ -20995,7 +21059,7 @@ function renderInventory(){
   const rangeError=inventoryRangeError(INV);
 
   // ── 套用篩選
-  let data = applySort('inventory', invMats);
+  let data = invMats;
   if(String(INV.q).trim()){
     const q=String(INV.q).trim().toLowerCase();
     data=data.filter(m=>(m.name||'').toLowerCase().includes(q)||(m.code||'').toLowerCase().includes(q));
@@ -21005,13 +21069,19 @@ function renderInventory(){
   if(INV.stockMax!=='') data=data.filter(m=>inventoryVisualStatus(m)!=='unknown'&&Number(m.stock)<=Number(INV.stockMax));
   if(INV.stockStatus==='attention')data=data.filter(m=>dashboardStockStatus(m)!=='ok');
   else if(INV.stockStatus!=='all')data=data.filter(m=>inventoryVisualStatus(m)===INV.stockStatus);
-  if(INV.quick==='s') data=data.filter(m=>normalizeSku(m.code||m.name).startsWith('S-'));
-  if(INV.quick==='y') data=data.filter(m=>normalizeSku(m.code||m.name).startsWith('Y-'));
-  if(INV.quick==='mirror') data=data.filter(m=>!m.notionId);
-  if(INV.quick==='bomParent') data=data.filter(m=>bomParentIds.has(m.id));
-  if(INV.quick==='bomChild') data=data.filter(m=>bomChildIds.has(m.id));
   if(rangeError)data=[];
-
+  // Count only selectable results in this search, before applying the quick filter.
+  const quickRows={all:data,s:[],y:[],mirror:[],bomParent:[],bomChild:[]};
+  for(const m of data){
+    const sku=normalizeSku(m.code||m.name);
+    if(sku.startsWith('S-'))quickRows.s.push(m);
+    if(sku.startsWith('Y-'))quickRows.y.push(m);
+    if(!m.notionId)quickRows.mirror.push(m);
+    if(bomParentIds.has(m.id))quickRows.bomParent.push(m);
+    if(bomChildIds.has(m.id))quickRows.bomChild.push(m);
+  }
+  if(!Object.prototype.hasOwnProperty.call(quickRows,INV.quick))INV.quick='all';
+  data=applySort('inventory',quickRows[INV.quick]);
   const total=data.length;
   const ps=INV.pageSize;
   const maxPage=Math.max(1,Math.ceil(total/ps));
@@ -21040,42 +21110,32 @@ function renderInventory(){
     btns.push(`<button class="btn btn-ghost btn-xs" ${p>=maxPage?'disabled':''} onclick="_invGo(${p+1})">›</button>`);
     return btns.join('');
   }
-  function quickChip(value,label,count){
+  function quickChip(value,label){
     const active=INV.quick===value;
-    return `<button class="filter-chip${active?' active':''}" onclick="_invQuick('${value}')">${label} <b>${count}</b></button>`;
+    return `<button type="button" class="filter-chip${active?' active':''}" aria-pressed="${active}" onclick="_invQuick('${value}')">${label} <b>${unavailable?'—':quickRows[value].length}</b></button>`;
   }
-
+  const sourceProblem=usingSupabase&&(_supabaseInventoryState.error||!_supabaseInventoryState.loaded);
+  const unavailable=sourceProblem&&!invMats.length;
+  const tools=isAdminRole()||canAuditBomRole()||canImportBomRole()||(usingSupabase&&canEditStock);
   let html = `${inventoryReportTabs('stock')}
-  <div class="module-brief">
-    <div>
-      <h2>庫存</h2>
-      <p>搜尋料號或名稱，篩選庫存後查看明細；庫存分布與原始記錄可展開查閱。</p>
+  <section class="inv-overview panel" aria-label="庫存總覽">
+    <div class="inv-heading"><h2>庫存</h2><span>${unavailable?'尚未取得庫存':`主檔 ${invMats.length} 筆 · ${escapeHtml(readSet.label)}`}</span>
+      ${usingSupabase?`<button class="btn btn-ghost btn-sm" onclick="switchTab('stocklog')">查看異動</button>`:''}
     </div>
-    <div class="module-brief-actions">
-      <span class="module-pill">主檔 <b>${invMats.length}</b></span>
-      <span class="module-pill">低庫存 <b>${low.length}</b></span>
-      <span class="module-pill">缺貨／零庫存 <b>${outOfStock}</b></span>
-      <span class="module-pill">待鏡像 <b>${pendingMirror}</b></span>
-      <span class="module-pill">目前來源 <b>${usingSupabase?'Supabase':'Notion'}</b></span>
-      ${usingSupabase?`<button class="btn btn-ghost btn-xs" onclick="switchTab('stocklog')">查看異動記錄</button>`:''}
+    <div class="module-brief-actions inv-stock-links" aria-label="全庫存快速查詢">
+      <button type="button" ${unavailable?'disabled':''} onclick="_invReset('out')" style="--tone:var(--red2)">缺貨／零庫存 <b>${unavailable?'—':totals.out}</b></button>
+      <button type="button" ${unavailable?'disabled':''} onclick="_invReset('low')" style="--tone:var(--amber)">低庫存 <b>${unavailable?'—':totals.low}</b></button>
+      <button type="button" ${unavailable?'disabled':''} onclick="_invReset('unknown')" style="--tone:var(--text2)">數量不明 <b>${unavailable?'—':totals.unknown}</b></button>
     </div>
-  </div>
-  ${renderInventorySourceSwitch()}
-  <details class="inventory-analysis" style="margin-bottom:12px"><summary style="cursor:pointer;padding:10px 14px;color:var(--cyan2)">庫存分布與原始記錄（展開查閱）</summary>${renderInventoryStockVisual(invMats,readSet.label)}${_notionBar}</details>
-
-  <div class="filter-bar" style="margin-bottom:12px" data-contract="INVENTORY_SCAN_FILTERS_V1">
-    <span class="filter-label">快速掃描：</span>
-    ${quickChip('all','全部',invMats.length)}
-    ${quickChip('s','S- 蝦皮層',sLayer)}
-    ${quickChip('y','Y- 零件',yParts)}
-    ${quickChip('mirror','缺 Notion 鏡像',pendingMirror)}
-    ${quickChip('bomParent','作為母件',bomParentIds.size)}
-    ${quickChip('bomChild','作為子件',bomChildIds.size)}
-  </div>
-
-  <!-- 搜尋 & 篩選列 -->
-  <div class="panel" style="margin-bottom:12px">
-    <div style="padding:12px 16px;display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end">
+    <div class="inv-summary-hint">${unavailable?'暫時無法統計，請檢查資料來源。':'低庫存不含缺貨。點數字可重設篩選並查看明細。'}</div>
+  </section>
+  <details class="inventory-analysis" ${sourceProblem||_supabaseInventoryState.running||window._invAnalysisOpen?'open':''} ontoggle="if(this.isConnected)window._invAnalysisOpen=this.open">
+    <summary>庫存分布、資料來源與同步${sourceProblem?' · 請確認資料來源':''}</summary>
+    ${renderInventorySourceSwitch()}
+    ${unavailable?'':renderInventoryStockVisual(invMats,readSet.label)}${_notionBar}
+  </details>
+  <div class="panel inv-controls" style="margin-bottom:12px">
+    <div class="inv-fields">
       <!-- 關鍵字搜尋 -->
       <div style="flex:1;min-width:160px">
         <div style="font-size:0.625rem;color:var(--text3);text-transform:uppercase;letter-spacing:.8px;margin-bottom:4px">搜尋料件名稱 / 料件編號</div>
@@ -21116,19 +21176,30 @@ function renderInventory(){
       <!-- 清除篩選 -->
       <div class="inventory-filter-actions" style="display:flex;align-items:flex-end;flex-wrap:wrap;gap:6px;min-width:0">
         <button class="btn btn-ghost btn-sm" onclick="_invReset()">✕ 清除</button>
+        ${canEditMat?`<button class="btn btn-blue btn-sm" onclick="openModal('newInbound')">＋ 入料</button>`:''}
+        ${tools?`<details class="inv-tools" ${window._invToolsOpen?'open':''} ontoggle="if(this.isConnected)window._invToolsOpen=this.open"><summary class="btn btn-ghost btn-sm">BOM／批量工具</summary><div>
         ${isAdminRole()?`<button class="btn btn-yellow btn-sm" onclick="openDeepInventoryAudit()">🧪 深度檢視</button>`:''}
         ${canAuditBomRole()?`<button class="btn btn-ghost btn-sm" onclick="auditAllBomInventory()">🔍 全料號 BOM 查驗</button>`:''}
         ${canImportBomRole()?`<button class="btn btn-ghost btn-sm" onclick="downloadGeneralBomTemplate()">下載BOM範本</button><button class="btn btn-cyan btn-sm" onclick="document.getElementById('bomExcelInput')?.click()">🔩 匯入BOM Excel</button><input id="bomExcelInput" type="file" accept=".xlsx,.xls" style="display:none" onchange="importGeneralBomExcel(this)">`:''}
         ${usingSupabase&&canEditStock?`<button class="btn btn-cyan btn-sm" onclick="openInventoryBatchAdjust()">Excel/貼表批量</button>`:''}
         ${usingSupabase&&canEditStock?`<button class="btn btn-green btn-sm" onclick="openSelectedSafetyStockBatch()" ${selectedCount?'':'disabled'}>勾選改安全庫存</button>`:''}
-        ${canEditMat?`<button class="btn btn-blue btn-sm" onclick="openModal('newInbound')">＋ 入料</button>`:''}
+        </div></details>`:''}
       </div>
+    </div>
+    <div class="filter-bar inv-quick" id="invQuickFilters" data-contract="INVENTORY_SCAN_FILTERS_V1">
+      <span class="filter-label">篩選結果內</span>
+      ${quickChip('all','全部')}
+      ${quickChip('s','S- 蝦皮層')}
+      ${quickChip('y','Y- 零件')}
+      ${quickChip('mirror','缺 Notion 鏡像')}
+      ${quickChip('bomParent','作為母件')}
+      ${quickChip('bomChild','作為子件')}
     </div>
     <!-- 結果摘要 + 每頁筆數 -->
     <div id="invResultSummary" style="padding:6px 16px 10px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;border-top:1px solid var(--border)" aria-live="polite">
       ${rangeError?`<div class="info-box info-warn" role="alert" style="flex-basis:100%;margin:4px 0">${escapeHtml(rangeError)} <button class="btn btn-ghost btn-sm" onclick="clearInventoryRange()">清除數量範圍</button></div>`:''}
       <span style="font-size:0.75rem;color:var(--text3)">
-        共 <b style="color:var(--text)">${total}</b> 筆 / 全部 ${invMats.length} 筆
+        ${unavailable?'尚無可用快照':`共 <b style="color:var(--text)">${total}</b> 筆 / 全部 ${invMats.length} 筆`}
         ${total&&(INV.page>1||total<invMats.length)?`（第 ${INV.page} 頁，顯示 ${(INV.page-1)*ps+1}–${Math.min(INV.page*ps,total)}）`:''}
         ${usingSupabase&&canEditStock&&selectedCount?`　已勾選 <b style="color:var(--green2)">${selectedCount}</b> 筆（目前篩選 ${selectedFilteredCount} 筆，其他篩選 ${selectedCount-selectedFilteredCount} 筆）`:''}
       </span>
@@ -21150,7 +21221,7 @@ function renderInventory(){
   <!-- 表格 -->
   <div class="panel">
     <div class="panel-hdr">
-      <span class="panel-title">料件主檔 <span class="badge">${total}</span></span>
+      <span class="panel-title">料件主檔 <span class="badge">${unavailable?'—':total}</span></span>
       <div style="display:flex;gap:4px">${pageBtns()}</div>
     </div>
     <div class="inventory-table-hint">表格內可上下／左右捲動，欄位標題會固定顯示。</div>
@@ -21167,11 +21238,12 @@ function renderInventory(){
         <th>操作</th>
       </tr>
       ${pageData.length?pageData.map(m=>{
-        const unknownStock=inventoryVisualStatus(m)==='unknown';
+        const state=inventoryVisualStatus(m);
+        const unknownStock=state==='unknown';
         const stock=Number(m.stock)||0;
         const safe=Number(m.safe)||0;
-        const pct=safe>0?Math.min(100,(stock/(safe*2))*100):(stock>0?80:0);
-        const fill=unknownStock?'var(--text3)':stock<=0?'var(--red)':safe>0&&stock<=safe?'var(--yellow)':'var(--green)';
+        const pct=safe>0?Math.max(0,Math.min(100,(stock/(safe*2))*100)):(stock>0?80:0);
+        const fill=({unknown:'var(--text3)',unset:'var(--text2)',out:'var(--red)',low:'var(--yellow)',ok:'var(--green)'})[state];
         const sc=fill;
         return`<tr>
         ${usingSupabase&&canEditStock?`<td class="inventory-row-select"><label style="display:inline-flex;align-items:center;gap:8px;min-height:44px;min-width:32px"><input type="checkbox" aria-label="勾選 ${escapeHtml(m.code||m.name||'料件')}" ${m.notionId?'':'disabled'} ${selectedIds.has(String(m.id))?'checked':''} onclick="event.stopPropagation()" onchange='toggleInvSelect(${JSON.stringify(String(m.id))},this.checked)' style="width:16px;height:16px;accent-color:var(--green)"><span class="m-only">勾選此料件</span></label></td>`:''}
@@ -21185,7 +21257,7 @@ function renderInventory(){
           </div>
         </td>
         <td class="hide-m" style="font-family:monospace;color:var(--text3)">${safe}</td>
-        <td class="hide-m" style="color:${sc};font-size:0.8125rem;font-weight:700">${unknownStock?'數值不明':stock<=0?'❌':safe>0&&stock<=safe?'⚠':'✓'}</td>
+        <td class="hide-m" style="color:${sc};font-size:0.8125rem;font-weight:700">${({unknown:'數值不明',unset:'未設安全量',out:'缺貨',low:'低庫存',ok:'正常'})[state]}</td>
         <td data-label="操作" class="inventory-row-actions" style="white-space:nowrap">
           <button type="button" class="btn btn-ghost btn-sm" data-material-id="${escapeHtml(m.id)}" onclick="openInventoryRecordDetails(this.dataset.materialId)">料件明細</button>
           ${canEditStock&&m.notionId!==''?`<button class="btn btn-yellow btn-sm" onclick="openEditStock('${m.id}')" style="margin-right:4px">✏庫存</button>`:''}${canEditMat&&m.notionId!==''?`<button class="btn btn-ghost btn-sm" onclick="openEditMat('${m.id}')" style="margin-right:4px">✏料件</button>`:''}
@@ -21193,7 +21265,7 @@ function renderInventory(){
           ${usingSupabase&&!m.notionId?`<span class="pill" style="background:rgba(245,158,11,.12);color:var(--amber)">待同步鏡像</span>`:''}
         </td>
       </tr>`;}).join('')
-      :`<tr><td colspan="${usingSupabase&&canEditStock?8:7}" style="text-align:center;padding:28px;color:var(--text3)">無符合條件的料件<div style="margin-top:8px"><button class="btn btn-ghost btn-sm" onclick="_invReset()">清除篩選並顯示全部</button></div></td></tr>`}
+      :`<tr><td colspan="${usingSupabase&&canEditStock?8:7}" style="text-align:center;padding:28px;color:var(--text3)">${rangeError?'請先調整上方庫存範圍':sourceProblem&&!invMats.length?'資料尚未讀取完成，請檢查上方資料來源':'無符合條件的料件'}<div style="margin-top:8px"><button class="btn btn-ghost btn-sm" onclick="_invReset()">清除篩選並顯示全部</button></div></td></tr>`}
     </table>
     </div>
     ${maxPage>1?`<div style="padding:10px 16px;border-top:1px solid var(--border);display:flex;justify-content:center;gap:4px">${pageBtns()}</div>`:''}
@@ -21377,8 +21449,8 @@ function _invGo(page){
   _invRender();
   document.getElementById('mainContent')?.scrollTo?.(0,0);
 }
-function _invReset(){
-  window._invState = {q:'',type:'all',stockMin:'',stockMax:'',stockStatus:'all',quick:'all',selectedId:'',page:1,pageSize:window._invState?.pageSize||100};
+function _invReset(stockStatus='all'){
+  window._invState = {q:'',type:'all',stockMin:'',stockMax:'',stockStatus,quick:'all',selectedId:'',page:1,pageSize:window._invState?.pageSize||100};
   _invRender();
 }
 function _invRender(preserveInputs=false){
@@ -21391,6 +21463,9 @@ function _invRender(preserveInputs=false){
       const nextSummary=template.content.querySelector('#invResultSummary');
       const nextResults=template.content.querySelector('#invResults');
       if(nextSummary&&nextResults){
+        const chips=document.getElementById('invQuickFilters');
+        const nextChips=template.content.querySelector('#invQuickFilters');
+        if(chips&&nextChips)chips.innerHTML=nextChips.innerHTML;
         summary.innerHTML=nextSummary.innerHTML;
         results.innerHTML=nextResults.innerHTML;
         return;
@@ -21733,18 +21808,27 @@ function refreshOperationalListRegions(ids,render){
   targets.forEach((node,index)=>{node.innerHTML=replacements[index].innerHTML;});
   return true;
 }
-function pickingSearchRows(rows,query){
+function pickingSearchRows(rows,query,index){
   const q=String(query||'').normalize('NFKC').trim().toLocaleLowerCase();
   if(!q)return rows;
-  const byOrder=new Map(orders.map(o=>[canonicalPageId(o.id),o]));
+  const byOrder=index||pickingOrderIndex();
+  const terms=q.split(/\s+/);
   const byMaterial=new Map(mats.map(m=>[m.id,m]));
   return rows.filter(p=>{
     const order=byOrder.get(canonicalPageId(p.orderId))||{},material=byMaterial.get(order.productId)||{};
     const values=[p.no,p.product,p.note,p.person,order.no,order.customer,order.cust,order.product,order.matCode,material.code,material.name];
     for(const item of p.items||[]){const mat=byMaterial.get(item.matId)||{};values.push(item.code,item.name,item.matCode,item.matName,mat.code,mat.name);}
     const blob=values.map(value=>String(value||'')).join(' ').normalize('NFKC').toLocaleLowerCase();
-    return q.split(/\s+/).every(term=>blob.includes(term));
+    return terms.every(term=>blob.includes(term));
   });
+}
+function pickingOrderIndex(){
+  const index=new Map();
+  for(const o of orders){
+    const key=canonicalPageId(o.id);
+    if(key&&!index.has(key))index.set(key,o);
+  }
+  return index;
 }
 function updatePickingSearch(input){
   if(input._composing)return;
@@ -21774,6 +21858,8 @@ function openPickingSourceOrder(orderId){
   if(!order.no)return showToast('來源訂單缺少單號，請先同步確認','warn');
   const filters=getOrderFilters();
   Object.assign(filters,{q:order.no,type:'all',status:'all',date:'0',hide:false,deadline:''});
+  if(typeof clearOrderOverdueFilter==='function')clearOrderOverdueFilter();
+  filters.sourceOrderId=order.id;
   setOrderSearchDraft(filters.q);window._ORD_SUB='list';
   closeModal();switchTab('orders');
 }
@@ -21802,10 +21888,10 @@ function showPickingRecordDetails(p,source,state={}){
   document.getElementById('modalInner').innerHTML=`<h3>領料明細 · ${escapeHtml(p.no||'未編號')}</h3><div class="picking-record-summary"><span>${escapeHtml(p.product||p.note||'用途未記錄')}</span><span>數量：${escapeHtml(p.qty??'未記錄')}</span><span>日期：${escapeHtml(p.date||p.created||'未記錄')}</span><span>狀態：${escapeHtml(p.status||'未記錄')}</span></div><p style="font-size:.78rem;color:var(--text3)">來源：${source}${state.loading?' · 更新中，以下為上次載入紀錄':state.error?' · 更新失敗，以下為上次載入紀錄':''}</p>${pickingRecordDetails(p)}<div class="form-actions"><button class="btn btn-ghost picking-record-close" onclick="closeModal()">關閉明細</button></div>`;
   openSharedModal();
 }
-function pickingSourceOrderLink(p){
+function pickingSourceOrderLink(p,index){
   const context=`<div class="m-only picking-mobile-context" style="margin-top:6px;font-size:.72rem;color:var(--text3);white-space:normal;overflow-wrap:anywhere">${p.orderId?'成品':'用途／備註'}：${escapeHtml(p.product||p.note||'—')}<br>日期：${escapeHtml(p.date||p.created||'—')}</div>`;
   if(!p.orderId)return context;
-  const order=orders.find(o=>canonicalPageId(o.id)===canonicalPageId(p.orderId));
+  const order=(index||pickingOrderIndex()).get(canonicalPageId(p.orderId));
   if(!order)return '<div style="font-size:.7rem;color:var(--text3)">來源訂單未載入，請同步確認</div>'+context;
   const label=`${order.no||'未編號'}${order.customer||order.cust?' · '+(order.customer||order.cust):''}`;
   return (typeof ROLES!=='undefined'&&typeof ROLE!=='undefined'&&ROLES[ROLE]?.tabs.includes('orders')?`<div><button class="btn btn-ghost btn-xs" style="margin-top:5px;white-space:normal;text-align:left" data-order-id="${escapeHtml(p.orderId)}" onclick="openPickingSourceOrder(this.dataset.orderId)">${escapeHtml(label)}</button></div>`:`<div style="font-size:.7rem;color:var(--text3)">${escapeHtml(label)}</div>`)+context;
@@ -21820,25 +21906,27 @@ function renderPicking(){
   const _notionBar='<div class="notion-bar"><span class="notion-bar-label">📌 Notion：</span><a href="https://www.notion.so/55552dd1eb314d68812763cc062a93f8" target="_blank" class="notion-link">📄 領料主單</a><a href="https://www.notion.so/267f16cfe88a41ed8049d39d618a1275" target="_blank" class="notion-link">📝 領料明細</a><a href="https://www.notion.so/6b67dc8dbafb49e89c39bf66046a99fe" target="_blank" class="notion-link">🔩 BOM清單</a></div>';
   const dateVal=window._PICK_DATE||'6';
   const allData=applySort('picking',applyDateFilterValue(dateVal,picks,'date'));
-  const searchedData=pickingSearchRows(allData,window._PICK_Q||'');
+  const orderIndex=pickingOrderIndex();
+  const searchedData=pickingSearchRows(allData,window._PICK_Q||'',orderIndex);
   const autoData=searchedData.filter(p=>p.orderId);
   const manualData=searchedData.filter(p=>!p.orderId);
   const focusOrder=window._PICK_FOCUS_ORDER||'';
   const scopedAutoData=focusOrder?autoData.filter(p=>canonicalPageId(p.orderId)===focusOrder):autoData;
-  const filteredAutoData=statusFilter==='all'?scopedAutoData:scopedAutoData.filter(p=>pickingVisualStage(p)===statusFilter);
+  const groups={return:[],picked:[],reversed:[],shortage:[],other:[]};
+  for(const row of scopedAutoData)groups[pickingVisualStage(row)].push(row);
+  const filteredAutoData=Object.prototype.hasOwnProperty.call(groups,statusFilter)?groups[statusFilter]:scopedAutoData;
   const data=sub==='manual'?manualData:filteredAutoData;
   const pageSize=100,pageCount=Math.max(1,Math.ceil(data.length/pageSize));
   window._PICK_PAGE=Math.min(Math.max(1,Number(window._PICK_PAGE)||1),pageCount);
   const pageRows=data.slice((window._PICK_PAGE-1)*pageSize,window._PICK_PAGE*pageSize);
   const fallback=window._pickingDataSource==='notion-fallback'||picks.some(p=>p.fallback);
   const canOperate=!isViewOnly()&&!fallback&&!readState.loading&&!readState.error;
-  const returnRequests=scopedAutoData.filter(isPickingReturnRequest);
-  const pickedRows=scopedAutoData.filter(isPickingPicked);
-  const reversedRows=scopedAutoData.filter(isPickingReversed);
-  const shortageRows=scopedAutoData.filter(isPickingShortage);
-  const otherRows=scopedAutoData.filter(p=>pickingVisualStage(p)==='other');
-  const returnQty=buildPickingReversalRows(returnRequests).reduce((sum,row)=>sum+Number(row.qty||0),0);
-  const roleAction=fallback?'主資料連線恢復後再操作':isViewOnly()?'目前職務僅可檢視':canConfirmOrderReturnRequest()?'倉管確認實物已回倉':'業務只需送出申請';
+  const {return:returnRequests,picked:pickedRows,reversed:reversedRows,shortage:shortageRows,other:otherRows}=groups;
+  const focused=focusOrder&&orderIndex.get(focusOrder);
+  const review={incomplete:false};
+  const returnKinds=buildPickingReversalRows(returnRequests,review).length;
+  const missingReturnDetails=review.incomplete;
+  const roleAction=fallback?'主資料連線恢復後再操作':missingReturnDetails?'先同步並核對實領明細':isViewOnly()?'目前職務僅可檢視':canConfirmOrderReturnRequest()?'倉管確認實物已回倉':'業務只需送出申請';
   const tabs=`<div class="module-tabs" style="grid-template-columns:repeat(2,minmax(0,1fr))">
     <button class="module-tab${sub==='auto'?' active':''}" onclick="setPickingView('auto')">🧾 訂單領料</button>
     <button class="module-tab${sub==='manual'?' active':''}" onclick="setPickingView('manual')">🧰 臨時補料</button>
@@ -21847,10 +21935,10 @@ function renderPicking(){
     <div class="picking-flow-card is-action">
       <div class="picking-flow-label">目前卡關待辦</div>
       <div class="picking-flow-value">${returnRequests.length}</div>
-      <div class="picking-flow-sub">${returnRequests.length?`有 ${returnRequests.length} 張領料單等待倉管確認，預計回倉數量 ${returnQty}`:'目前沒有等待回料確認的領料單'}</div>
+      <div class="picking-flow-sub">${returnRequests.length?`等待倉管確認 · ${missingReturnDetails?'實領明細不完整，請先同步核對':`已載入 ${returnKinds} 種實領料號，請逐項核對`}`:'目前沒有等待回料確認的領料單'}</div>
       <div class="picking-flow-actions">
-        <button class="btn btn-yellow btn-xs" onclick="setPickingView('auto','return',true)">只看待回料</button>
-        ${canOperate&&canConfirmOrderReturnRequest()?'<span class="pill" style="background:rgba(46,196,138,.12);color:var(--green2)">倉管可確認</span>':'<span class="pill" style="background:rgba(245,185,66,.12);color:var(--yellow)">僅供查詢／等待倉管</span>'}
+        <button class="btn btn-yellow btn-xs" onclick="setPickingView('auto','return')">只看待回料</button>
+        ${returnRequests.length&&canOperate&&!missingReturnDetails&&canConfirmOrderReturnRequest()?'<span class="pill" style="background:rgba(46,196,138,.12);color:var(--green2)">倉管可確認</span>':'<span class="pill" style="background:rgba(245,185,66,.12);color:var(--yellow)">僅供查詢／等待倉管</span>'}
       </div>
     </div>
     <div class="picking-flow-card">
@@ -21889,12 +21977,12 @@ function renderPicking(){
     <span id="pickingCreateAction">${sub==='manual'&&canOperate?`<button class="btn btn-blue btn-sm" style="margin-left:auto" onclick="openManualPickModal()">＋ 建立臨時領料單</button>`:''}</span>
   </div>
   <div id="pickingResults" class="operational-results">
-  ${sub==='auto'&&focusOrder?`<div class="source-strip" style="margin-bottom:12px"><span><b>已自動定位相關領料單</b>：目前只顯示這張訂單的領料紀錄，回料沖銷後即可回訂單修改或刪除。</span><button class="btn btn-ghost btn-xs" onclick="setPickingView('auto','all',true)">顯示全部領料</button></div>`:''}
+  ${sub==='auto'&&focusOrder?`<div class="source-strip" style="margin-bottom:12px"><span><b>已自動定位相關領料單</b> · ${escapeHtml(focused?.no||'原單尚未載入')} · ${escapeHtml(focused?.matCode||focused?.product||'')}<br>只顯示這張原單的領料紀錄。</span><button class="btn btn-ghost btn-xs" onclick="resetPickingFilters()">顯示全部領料</button></div>`:''}
   <div class="panel"><div class="panel-hdr"><span class="panel-title">${sub==='manual'?'臨時補料單':'訂單領料主單'} <span class="badge">${data.length}</span></span><span style="font-size:.7rem;color:var(--text3)">已載入 ${picks.length} 筆 · 符合 ${data.length} 筆 · 第 ${window._PICK_PAGE}/${pageCount} 頁；搜尋限已載入資料</span></div>
   ${data.length?`<div class="order-mobile-sort"><label for="pickingMobileSort">排序</label><select class="inp" id="pickingMobileSort" onchange="setPickingMobileSort(this.value)"><option value="" ${typeof SORT==='undefined'||!SORT.picking?'selected':''}>原始順序</option>${[['no','領料單號'],['product',sub==='manual'?'用途／備註':'成品'],['qty','數量'],['date','日期'],['status','狀態']].map(([key,label])=>['desc','asc'].map(dir=>`<option value="${key}:${dir}" ${typeof SORT!=='undefined'&&SORT.picking?.col===key&&SORT.picking?.dir===dir?'selected':''}>${label} ${dir==='desc'?'降冪 ↓':'升冪 ↑'}</option>`).join('')).join('')}</select></div>`:''}
   ${!data.length?`<div class="loading-row">${picks.length||focusOrder?'目前篩選條件沒有領料紀錄；請調整搜尋、日期或狀態，無須重新建立訂單。':sub==='manual'?'尚無臨時補料紀錄':'尚無訂單領料記錄，請從訂單頁面產出'}<div style="margin-top:8px"><button class="btn btn-ghost btn-sm" onclick="resetPickingFilters()">清除篩選並顯示全部</button></div></div>`:`<div class="table-wrap"><table class="picking-list-table">
   <tr>${TH('picking','no','領料單號')}${TH('picking','product',sub==='manual'?'用途/備註':'成品','str','hide-m')}${TH('picking','qty','數量','num')}${TH('picking','date','日期','str','hide-m')}${TH('picking','status','狀態')}${canOperate?'<th>操作</th>':''}</tr>
-  ${pageRows.map(p=>{const isFocus=focusOrder&&canonicalPageId(p.orderId)===focusOrder;const isReturnRequest=String(p.status||'')===ORDER_RETURN_REQUEST_STATUS;const canReverse=sub==='auto'&&completedOrderPickingRows([p]).length&&p.supabaseId;const orderNo=(orders.find(o=>canonicalPageId(o.id)===canonicalPageId(p.orderId))||{}).no||p.no||'';let action='—';if(sub==='manual'&&p.status!=='已領料'&&p.status!=='已確認扣料'){action=`<button class="btn btn-green btn-sm" onclick="completeManualPick('${p.id}')">✓ 已領料扣庫存</button>`;}else if(canReverse&&isReturnRequest&&canConfirmOrderReturnRequest()){action=`<button class="btn btn-green btn-sm" onclick='confirmOrderReturnRequestAndContinue(${JSON.stringify(String(p.orderId||''))},${JSON.stringify(orderNo)},${JSON.stringify(orderReturnRequestActionFromPick(p)||'修改或刪除訂單')})'>確認已回料</button>`;}else if(canReverse&&isReturnRequest){action='<span style="color:var(--text3);font-size:.75rem">等待倉管確認</span>';}else if(canReverse){action=`<button class="btn btn-blue btn-sm" onclick='openOrderPickingReversalAssist(${JSON.stringify(String(p.orderId||''))},${JSON.stringify(orderNo)},${JSON.stringify('修改或刪除訂單')})'>送出回料申請</button>`;}return`<tr class="${isFocus?'picking-focus-row':''}"><td style="font-family:monospace;color:var(--text);font-size:0.8125rem">${escapeHtml(p.no||'—')}${pickingSourceOrderLink(p)}<div><button class="btn btn-ghost btn-sm" style="margin-top:6px" data-pick-id="${escapeHtml(p.id)}" onclick="openPickingRecordDetails(this.dataset.pickId)">查看領料明細</button></div></td><td class="hide-m" style="font-size:0.8125rem">${escapeHtml(p.product||p.note||'—')}</td><td style="font-family:monospace">${Number(p.qty)||0}</td><td class="hide-m" style="font-family:monospace;font-size:0.8125rem">${escapeHtml(p.date||p.created||'—')}</td><td>${pill(p.status)}</td>${canOperate?`<td>${action}</td>`:''}</tr>`}).join('')}
+  ${pageRows.map(p=>{const isFocus=focusOrder&&canonicalPageId(p.orderId)===focusOrder;const isReturnRequest=String(p.status||'')===ORDER_RETURN_REQUEST_STATUS;const canReverse=sub==='auto'&&completedOrderPickingRows([p]).length&&p.supabaseId;const orderNo=orderIndex.get(canonicalPageId(p.orderId))?.no||p.no||'';let action='—';if(sub==='manual'&&p.status!=='已領料'&&p.status!=='已確認扣料'){action=`<button class="btn btn-green btn-sm" onclick="completeManualPick('${p.id}')">✓ 已領料扣庫存</button>`;}else if(canReverse&&isReturnRequest&&canConfirmOrderReturnRequest()){action=`<button class="btn btn-green btn-sm" onclick='confirmOrderReturnRequestAndContinue(${JSON.stringify(String(p.orderId||''))},${JSON.stringify(orderNo)},${JSON.stringify(orderReturnRequestActionFromPick(p)||'修改或刪除訂單')})'>確認已回料</button>`;}else if(canReverse&&isReturnRequest){action='<span style="color:var(--text3);font-size:.75rem">等待倉管確認</span>';}else if(canReverse){action=`<button class="btn btn-blue btn-sm" onclick='openOrderPickingReversalAssist(${JSON.stringify(String(p.orderId||''))},${JSON.stringify(orderNo)},${JSON.stringify('修改或刪除訂單')})'>送出回料申請</button>`;}return`<tr class="${isFocus?'picking-focus-row':''}"><td style="font-family:monospace;color:var(--text);font-size:0.8125rem">${escapeHtml(p.no||'—')}${pickingSourceOrderLink(p,orderIndex)}<div><button class="btn btn-ghost btn-sm" style="margin-top:6px" data-pick-id="${escapeHtml(p.id)}" onclick="openPickingRecordDetails(this.dataset.pickId)">查看領料明細</button></div></td><td class="hide-m" style="font-size:0.8125rem">${escapeHtml(p.product||p.note||'—')}</td><td style="font-family:monospace">${Number(p.qty)||0}</td><td class="hide-m" style="font-family:monospace;font-size:0.8125rem">${escapeHtml(p.date||p.created||'—')}</td><td>${pill(p.status)}</td>${canOperate?`<td>${action}</td>`:''}</tr>`}).join('')}
   </table></div>`}
   ${pageCount>1?`<div style="display:flex;justify-content:flex-end;align-items:center;gap:8px;padding:10px 14px"><button class="btn btn-ghost btn-xs" ${window._PICK_PAGE===1?'disabled':''} onclick="changePickingPage(-1)">上一頁</button><span style="font-size:.75rem">${window._PICK_PAGE} / ${pageCount}</span><button class="btn btn-ghost btn-xs" ${window._PICK_PAGE===pageCount?'disabled':''} onclick="changePickingPage(1)">下一頁</button></div>`:''}
   </div></div>`;
@@ -21909,7 +21997,7 @@ function pickingStatusFilterLabel(v){
 }
 function pickingStatusChip(value,label,current,count){
   const active=value===current;
-  return `<button class="filter-chip ${active?'active':''}" onclick="setPickingView('auto','${value}')">${label} <b>${count}</b></button>`;
+  return `<button class="filter-chip ${active?'active':''}" aria-pressed="${active}" onclick="setPickingView('auto','${value}')">${label} <b>${count}</b></button>`;
 }
 function setPickingView(sub,status='all',clearFocus=false){
   window._PICK_SUB=sub;
@@ -27145,15 +27233,25 @@ function renderOrderPickingRows(rows){
 function completedOrderPickingRows(rows){
   return (rows||[]).filter(p=>/已領料|已確認|完成|待回料確認/.test(String(p.status||''))&&!ORDER_PICKING_INACTIVE_STATUSES.has(String(p.status||'').trim()));
 }
-function buildPickingReversalRows(rows){
+function buildPickingReversalRows(rows,review={}){
   const grouped=new Map();
-  for(const pick of completedOrderPickingRows(rows)){
-    for(const item of pick.items||[]){
-      const matId=item.matId||'';
-      const qty=Number(item.pickedQty||item.qty||0);
-      if(!matId||!qty) continue;
-      const mat=mats.find(m=>canonicalPageId(m.id)===canonicalPageId(matId));
-      const row=grouped.get(matId)||{
+  const materials=new Map();
+  const completed=completedOrderPickingRows(rows);
+  if(!completed.length)return [];
+  for(const m of mats){
+    const key=canonicalPageId(m.id);
+    if(key&&!materials.has(key))materials.set(key,m);
+  }
+  for(const pick of completed){
+    if(!Array.isArray(pick.items)||!pick.items.length){review.incomplete=true;continue;}
+    for(const item of pick.items){
+      const matId=item?.matId||'';
+      // A required quantity is not proof of a withdrawal, even if pickedQty is zero.
+      const qty=Number(item?.pickedQty);
+      const key=canonicalPageId(matId);
+      if(!key||!Number.isFinite(qty)||qty<=0){review.incomplete=true;continue;}
+      const mat=materials.get(key);
+      const row=grouped.get(key)||{
         pageId:matId,
         code:item.code||mat?.code||mat?.name||'',
         name:item.name||mat?.name||item.code||'',
@@ -27162,26 +27260,27 @@ function buildPickingReversalRows(rows){
       };
       row.qty+=qty;
       row.picks.push(pick.no||pick.id);
-      grouped.set(matId,row);
+      grouped.set(key,row);
     }
   }
   return [...grouped.values()];
 }
 function renderPickingReversalPreview(rows){
-  const reversalRows=buildPickingReversalRows(rows);
-  return `<div class="picking-reversal-guide">
+  const review={incomplete:false};
+  const reversalRows=buildPickingReversalRows(rows,review);
+  return `${review.incomplete?'<div class="info-warn" role="alert">有明細缺少料號或沒有正數實領量，未列入下表。請先同步並核對原單，勿依需求量回料。</div>':''}<div class="picking-reversal-guide">
     <div><b>1. 檢查領料</b><br>系統已找到完成領料單，不讓人員直接刪訂單。</div>
     <div><b>2. 業務送出申請</b><br>先通知倉管確認實物回來，這一步不改庫存。</div>
     <div><b>3. 倉管確認回料</b><br>確認後系統才補庫存、寫異動紀錄，再放行訂單處理。</div>
   </div>
   <div class="table-wrap" style="max-height:220px"><table>
-    <tr><th>需確認料號</th><th>名稱</th><th>回倉數量</th><th>來源領料</th></tr>
+    <tr><th>需確認料號</th><th>名稱</th><th>實領量（待核對）</th><th>來源領料</th></tr>
     ${reversalRows.map(row=>`<tr>
       <td style="font-family:var(--f-mono)">${escapeHtml(row.code||row.pageId)}</td>
       <td>${escapeHtml(row.name||'')}</td>
       <td style="font-family:var(--f-mono);color:var(--green2);font-weight:800">+${row.qty}</td>
       <td style="font-family:var(--f-mono);font-size:.72rem;color:var(--text3)">${escapeHtml([...new Set(row.picks)].join('、'))}</td>
-    </tr>`).join('')||'<tr><td colspan="4">找不到可沖銷明細，請先同步領料資料</td></tr>'}
+    </tr>`).join('')||'<tr><td colspan="4">未查到正數實領量，請先同步並核對領料明細</td></tr>'}
   </table></div>`;
 }
 function goToOrderPickingRows(orderId){
@@ -27320,7 +27419,7 @@ function openOrderPickingBlockedModal(oid,no,rows,actionLabel='修改訂單'){
     </div>
     ${completed?`<div class="order-reversal-summary">
       <div class="kpi-card kpi-yellow" style="min-height:76px"><div class="kpi-label">領料單</div><div class="kpi-num" style="font-size:1.7rem">${rows.length}</div><div class="kpi-sub">已建立紀錄</div></div>
-      <div class="kpi-card kpi-cyan" style="min-height:76px"><div class="kpi-label">需補回料號</div><div class="kpi-num" style="font-size:1.7rem">${reversalRows.length}</div><div class="kpi-sub">系統已算好</div></div>
+      <div class="kpi-card kpi-cyan" style="min-height:76px"><div class="kpi-label">需補回料號</div><div class="kpi-num" style="font-size:1.7rem">${reversalRows.length}</div><div class="kpi-sub">僅列已載入且實領大於零的料件</div></div>
       <div class="kpi-card ${hasReturnRequest&&!canConfirmReturn?'kpi-amber':'kpi-green'}" style="min-height:76px"><div class="kpi-label">下一步</div><div style="font-weight:900;color:var(--green2);margin-top:7px">${escapeHtml(nextStep)}</div><div class="kpi-sub">${escapeHtml(roleHint)}</div></div>
     </div>`:''}
     ${completed?`<div class="picking-role-note">

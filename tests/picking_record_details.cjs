@@ -10,6 +10,20 @@ function setup(picks=[]){
     document:{getElementById:()=>modal},openSharedModal:()=>opened++,showToast:()=>{},canonicalPageId:v=>String(v||'').replaceAll('-','')});
   vm.runInContext(html.slice(start,end),ctx);return {ctx,modal,opened:()=>opened};
 }
+test('return preview uses only positive, finite quantities actually picked, grouped by material ID',()=>{
+  const {ctx}=setup();
+  ctx.ORDER_PICKING_INACTIVE_STATUSES=new Set(['已沖銷']);
+  vm.runInContext(html.slice(html.indexOf('function completedOrderPickingRows('),html.indexOf('function goToOrderPickingRows(')),ctx);
+  const rows=[{status:'待回料確認',no:'PK-1',items:[
+    {matId:'material',qty:15,pickedQty:0},{matId:'other',qty:5},{matId:'other',pickedQty:-2},
+    {matId:'other',pickedQty:'Infinity'},{matId:'mate-rial',qty:10,pickedQty:0.0085},
+    {matId:'material',pickedQty:1}
+  ]},{status:'已沖銷',no:'PK-2',items:[{matId:'material',pickedQty:3}]}];
+  const before=JSON.stringify(rows),result=ctx.buildPickingReversalRows(rows);
+  assert.equal(result.length,1);assert.equal(result[0].qty,1.0085);
+  assert.match(ctx.renderPickingReversalPreview(rows),/\+1\.0085</);
+  assert.equal(JSON.stringify(rows),before);
+});
 test('stored picking quantities remain historical and zero is not replaced by required quantity',()=>{
   const f=setup();const out=f.ctx.pickingRecordDetails({items:[{matId:'material',code:'Y-SNAPSHOT',qty:2.5,pickedQty:0,status:'缺料'}]});
   assert.match(out,/Y-SNAPSHOT/);assert.doesNotMatch(out,/Y-CURRENT/);
