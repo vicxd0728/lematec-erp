@@ -1,6 +1,7 @@
 import {mirrorOne,prepareMirror,notionCall} from './erp-mirror-cron.mjs';
 import {syncCatalog,catalog} from './erp-catalog-cron.mjs';
 import {inspect,reconcile} from './ops/receipt-watch/check.mjs';
+import {centerStatus} from './erp-cloud-sync.mjs';
 
 const minute=60000, interval=360*minute;
 const jobs={video:12,mirror:17};
@@ -23,6 +24,7 @@ async function send(env,job,path,t=0){
 }
 export async function scheduled(control,env){
  const t=control.scheduledTime;
+ if(control.cron==='*/5 * * * *')return send(env,'mirror','sweep',t);
  for(const job of Object.keys(jobs)){
   if(control.cron===jobs[job]+' */6 * * *')return send(env,job,'start',t);
  }
@@ -38,12 +40,13 @@ export async function auditSummary(env){
  if(!reports.every(r=>Array.isArray(r?.incidents)))throw Error('CRON_RECEIPT');
  return {checkedAt:new Date().toISOString(),incidents:[...new Set(reports.flatMap(r=>r.incidents))].sort()};
 }
-async function audit(s,job,start,now,save){
+async function audit(s,job,start,now,save,env){
  const report=await status(s,job,start,now);
  const previous=await s.get('receiptAudit')||{};
  const result=reconcile([inspect(job,report,now,start)],previous.seen);
  if(save)await s.put('receiptAudit',{...result,checked:now});
- return {incidents:result.incidents};
+ const incident=job==='mirror'&&(await centerStatus(s,env,now)).incident;
+ return {incidents:incident?[...result.incidents,incident]:result.incidents};
 }
 async function status(s,job,start,now){
  const history=[];
@@ -64,10 +67,14 @@ export async function receive(storage,url,env,now=Date.now()){
  const t=Math.floor(Number(url.searchParams.get('t'))/minute)*minute;
  const start=Date.parse(env.ERP_CRON_START);
  if(!Object.hasOwn(jobs,job)||!Number.isFinite(start))throw Error('CRON_CONFIG');
- if(url.pathname.endsWith('/status'))return status(storage,job,start,now);
- if(url.pathname.endsWith('/audit'))return audit(storage,job,start,now,false);
+ if(url.pathname.endsWith('/status')){
+  const result=await status(storage,job,start,now);
+  if(job==='mirror')result.center=await centerStatus(storage,env,now,true);
+  return result;
+ }
+ if(url.pathname.endsWith('/audit'))return audit(storage,job,start,now,false,env);
  if(url.pathname.endsWith('/watch')){
-  const {incidents}=await audit(storage,job,start,now,true);
+  const {incidents}=await audit(storage,job,start,now,true,env);
   await storage.put('watch',{at:now,alerts:incidents.length});
   if(incidents.length)console.warn('ERP_CRON_ALERT',job,incidents[0]);
   return {alerts:incidents.length};

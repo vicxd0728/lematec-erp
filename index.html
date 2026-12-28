@@ -12889,10 +12889,26 @@ function cronRow(j,r){
    (r.ended?'<div>結束 '+cronTime(r.ended)+' · '+detail+'</div>':'')+
    (warn?'<div>'+(why?why+' · ':'')+(j.job==='mirror'?'請核對原交易、操作明細及 Notion 頁，勿重複扣庫。':'請核對頻道來源與影片庫回執，勿重複匯入。')+'</div>':'')+'</div>';
 }
+function syncCenterCard(center){
+  if(!center)return '';
+  const label=s=>({success:'完成',running:'執行中',waiting:'等待首次執行',failed:'連線或執行失敗',review:'需人工核對',retry:'將自動重試',timeout:'執行逾時',missing:'超過 12 分鐘未收到回執'})[s]||'待確認';
+  const line=row=>{
+    const c=row.counts||{},n=x=>Number.isSafeInteger(x)?x:0;
+    return '<div style="padding:8px 0;border-top:1px solid var(--border)">'+cronTime(row.slot)+' · '+label(row.state)+
+      (row.ended?'<br>已核對完成 '+n(c.completed)+' · 補異動連結 '+n(c.linked)+'<br>本輪重試排隊 '+n(c.retry)+' · 轉人工 '+n(c.review):'')+
+      (c.more?'<br>尚有待查項目，下輪續查':'')+(c.deferred?'<br>異動明細留待下輪查核':'')+'</div>';
+  };
+  const history=center.history||[], current=center.current;
+  const recent=history.filter(r=>r.slot!==current?.slot);
+  return '<section style="min-width:0;padding:12px;border:1px solid var(--border);border-radius:12px;overflow-wrap:anywhere"><strong>自動補同步 · 每 5 分鐘</strong>'+
+    (center.incident?'<div class="info-box info-warn">'+label(center.state)+' · '+(center.state==='review'?'請至補同步中心核對原單及鏡像，勿重新扣庫。':'請稍後更新回執，勿重複送出原交易。')+'</div>':'')+
+    (current?line(current):'<p>等待首次執行</p>')+'<div>下次 '+cronTime(center.next)+'</div>'+
+    (recent.length?'<details><summary style="cursor:pointer;padding:12px 0">先前回執 '+recent.length+' 期</summary>'+recent.map(line).join('')+'</details>':'')+'</section>';
+}
 function cronPanel(){
   if(!isAdminRole())return '';
   const data=cronSnapshot;
-  const body=!data?'正在讀取雲端回執…':data.error?'目前無法確認排程狀態，請檢查連線再更新。':data.jobs.map(j=>{
+  const body=!data?'正在讀取雲端回執…':data.error?'目前無法確認排程狀態，請檢查連線再更新。':syncCenterCard(data.jobs.find(j=>j.job==='mirror')?.center)+data.jobs.map(j=>{
     const issue=cronIssue(j,data.checked),older=j.history.slice(1);
     const issues=older.filter(r=>['failed','review','timeout','missing'].includes(r.state)).length;
     return '<section style="min-width:0;padding:12px;border:1px solid var(--border);border-radius:12px;overflow-wrap:anywhere"><strong>'+cronName(j)+'</strong>'+
@@ -12920,6 +12936,7 @@ async function refreshCronNotice(){
     const recent=j.history.slice(1,5).filter(r=>['missing','failed','timeout','review'].includes(r.state));
     return issue?cronName(j)+' · '+issue:recent.length?cronName(j)+' · 前四期有 '+recent.length+' 期異常':'';
   }).filter(Boolean);
+  if(next.jobs?.some(j=>j.center?.incident))notes.unshift('自動補同步有異常');
   const box=document.getElementById('cronNotice');
   if(box)box.innerHTML=notes.length?'<button class="btn btn-amber" style="white-space:normal;width:100%;min-height:44px" onclick="switchTab(\'health\')">⚠ '+notes.join(' ／ ')+'　查看回執 ›</button>':'';
   const panel=document.getElementById('cronPanel');

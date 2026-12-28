@@ -12,7 +12,7 @@ GH={'ERP 每日健康檢查':('erp-daily-quality.yml','15 22 * * *',300),
     'Supabase 保活':('supabase-heartbeat.yml','17 2 * * 1,4',300)}
 START='2026-12-28T06:00:00Z'
 MOVED={'異動鏡像':('17 */6 * * *',35),'影片庫同步':('12 */6 * * *',35),'雲端巡檢':('52 * * * *',35)}
-CF={**MOVED,'現場抽檢':('*/10 0-9 * * *',20),'指導書補同步':('7,37 * * * *',35)}
+CF={**MOVED,'現場抽檢':('*/10 0-9 * * *',20),'指導書補同步':('7,37 * * * *',35),'自動補同步':('*/5 * * * *',12)}
 TZ=timezone(timedelta(hours=8))
 def dates(s):
     return datetime.fromisoformat(s.replace('Z','+00:00'))
@@ -78,11 +78,11 @@ def cloud(wr,now):
     aid=acct['id']
     active={x['cron'] for x in fetch(f'accounts/{aid}/workers/scripts/{WORKER}/schedules')['result']['schedules']}
     start=(now-timedelta(hours=19)).strftime('%Y-%m-%dT%H:%M:%SZ')
-    query='{viewer{accounts(filter:{accountTag:"'+aid+'"}){workersInvocationsScheduled(limit:150,orderBy:[datetime_DESC],filter:{scriptName:"'+WORKER+'",datetime_geq:"'+start+'"}){cron scheduledDatetime datetime status}}}}'
+    query='{viewer{accounts(filter:{accountTag:"'+aid+'"}){workersInvocationsScheduled(limit:500,orderBy:[datetime_DESC],filter:{scriptName:"'+WORKER+'",datetime_geq:"'+start+'"}){cron scheduledDatetime datetime status}}}}'
     response=fetch('graphql',{'query':query})
     if response.get('errors'):raise ValueError('analytics')
     rows=response['data']['viewer']['accounts'][0]['workersInvocationsScheduled']
-    if len(rows)>=150 and min(dates(r['scheduledDatetime']) for r in rows)>now-timedelta(hours=18):
+    if len(rows)>=500 and min(dates(r['scheduledDatetime']) for r in rows)>now-timedelta(hours=18):
         raise ValueError('incomplete history')
     return active,rows
 def window(expr, grace, runs, now, start, end=None):
@@ -135,8 +135,8 @@ def window(expr, grace, runs, now, start, end=None):
 def inspect_runs(label,expr,grace,runs,now):
     summary=assess(expr,grace,runs,now)
     since=now-timedelta(days=7) if label in GH else now-timedelta(hours=18)
-    if label in MOVED:
-        since=max(since,dates(START))
+    if label in MOVED or label=='自動補同步':
+        since=max(since,dates('2026-12-28T07:00:00Z' if label=='自動補同步' else START))
         if slot(expr,now)<since:
             summary.update(state='等待回執',due='首次執行前')
     history=window(expr,grace,runs,now,since)
@@ -194,7 +194,7 @@ def save(folder,report):
     p,small{font-size:14px;color:#435b6d}.stats{font-weight:bold}strong,b,.bad{color:#a32334}strong{font-size:14px}
     .ok{color:#006648;background:#e0f6ef}.wait{color:#804803;background:#fff3cf}span{padding:5px 10px;border-radius:6px;font-weight:bold}
     a,summary{display:block;padding:12px 0;color:#155989;cursor:pointer}li{font-size:14px}ul{padding-left:16px}</style>
-    <h1>ERP 排程監控 · V.598</h1>台灣時間 <time>"""+esc(report['checked'])+"""</time> <b id="alert"></b>
+    <h1>ERP 排程監控 · V.599</h1>台灣時間 <time>"""+esc(report['checked'])+"""</time> <b id="alert"></b>
     <p>GitHub 依建立時間歸入排定時段，延遲跨期可能造成偏差。Cloudflare 依排定時間。執行回執不代表業務已完成。請先核對原紀錄，避免重送。</p>
     <main>"""+''.join(cards)+"""</main><script>if(Date.now()-Date.parse(document.querySelector('time').textContent)>35*60000)document.getElementById('alert').textContent='已逾 35 分鐘未更新，請查電腦與監控排程。'</script></html>"""
     for name,text in [('latest.json',content),('index.html',page)]:

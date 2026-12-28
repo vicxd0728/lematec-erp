@@ -16,7 +16,7 @@ export default {
       const {organization}=await getSupabaseInventoryContext(env);
       return repairInstructionDrive(env,organization.id,path=>supabaseAll(env,path));
     }
-    if(['12 */6 * * *','17 */6 * * *','52 * * * *'].includes(_controller?.cron)){
+    if(['*/5 * * * *','12 */6 * * *','17 */6 * * *','52 * * * *'].includes(_controller?.cron)){
       const maintenance=await import('./erp-maintenance-cron.mjs');
       return maintenance.scheduled(_controller,env);
     }
@@ -642,6 +642,15 @@ export class ProductionScheduleGuard {
   async fetch(request) {
     const url=new URL(request.url);
     if(url.hostname==='internal'&&url.pathname.startsWith('/maintenance/')){
+      if(url.pathname==='/maintenance/sweep' && request.method==='POST' && url.searchParams.get('job')==='mirror'){
+        const sync=await import('./erp-cloud-sync.mjs');
+        return Response.json(await sync.sweep(this.storage,Number(url.searchParams.get('t')),{
+          context:()=>getSupabaseInventoryContext(this.env),
+          db:(path,opts)=>supabaseFetch(this.env,path,opts),
+          protectedNote:j=>historicalNotesMirrorJob(this.env,j.dedupe_key,j),
+          isTest:isStockLogTestRow,token:this.env.NOTION_TOKEN
+        }));
+      }
       const maintenance=await import('./erp-maintenance-cron.mjs');
       return Response.json(await maintenance.receive(this.storage,url,this.env));
     }
