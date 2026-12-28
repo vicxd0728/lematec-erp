@@ -30,11 +30,13 @@ const fs=require('node:fs'),path=require('node:path'),assert=require('node:asser
    };
    openEditStock(matId);
   });
-  await page.fill('#newStock','4168');await page.fill('#editStockReason','QA 盤點');
+  assert.equal(await page.locator('#stockOperator').count(),0);
+  assert.match(await page.locator('#stockAccount').innerText(),/倉管.*warehouse/);
+  await page.fill('#newStock','4168');
   await page.click('#stockSetConfirm');
   assert.equal(await page.evaluate(()=>qa.requests.length),0);
-  assert.match(await page.evaluate(()=>qa.messages.at(-1)),/姓名/);
-  await page.fill('#stockOperator','測試人員');
+  assert.match(await page.evaluate(()=>qa.messages.at(-1)),/原因/);
+  await page.fill('#editStockReason','QA 盤點');
   assert.ok(await page.locator('#modalInner').evaluate(p=>p.scrollWidth<=p.clientWidth+1));
   if(process.env.ERP_QA_OUTPUT){
    fs.mkdirSync(process.env.ERP_QA_OUTPUT,{recursive:true});
@@ -45,7 +47,9 @@ const fs=require('node:fs'),path=require('node:path'),assert=require('node:asser
   const q=await page.evaluate(()=>qa);
   assert.equal(q.requests.length,1);assert.equal(q.logs.length,1);
   const p=q.requests[0],log=q.logs[0];
-  assert.equal(p.expected_stock,4048);assert.equal(p.stock,4168);assert.equal(p.operator_name,'測試人員');
+  assert.equal(p.expected_stock,4048);assert.equal(p.stock,4168);assert.equal(p.operator_name,undefined);
+  assert.equal(log['修改人員'].rich_text[0].text.content,'warehouse');
+  assert.match(log['備註'].rich_text[0].text.content,/操作帳號 warehouse/);
   assert.equal(log['料件編號'].rich_text[0].text.content,'QA-01');
   assert.ok(log['備註'].rich_text[0].text.content.includes('ADJ-'+p.operation_id));
   assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);

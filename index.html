@@ -2694,9 +2694,8 @@ function openEditStock(id, name, cur){
     <input class="inp" type="number" id="newStock" value="${cur}" min="0" inputmode="numeric">
   </div>
   <div style="margin-bottom:10px">
-    <label for="stockOperator">經手人（必填）</label>
-    <input class="inp" id="stockOperator" maxlength="48" autocomplete="off" placeholder="請填本人姓名">
-    <small>登入角色為 ${escapeHtml(ROLES[ROLE]?.label||ROLE)}，姓名由經手人填報。</small>
+    <span style="color:var(--text2)">操作帳號</span>
+    <strong id="stockAccount">${escapeHtml(ROLES[ROLE]?.label||ROLE)}（${escapeHtml(ROLE)}）</strong>
   </div>
   <div style="margin-bottom:12px">
     <label style="font-size:0.625rem;color:var(--red);display:block;margin-bottom:4px">✳ 修改原因（必填）</label>
@@ -2720,16 +2719,15 @@ async function doEditStock(id, name, oldStock){
   const reason = (document.getElementById('editStockReason')?.value||'').trim();
   if(rawValue===''||!Number.isSafeInteger(newVal)||newVal<0){showToast('庫存數量需為 0 以上整數','warn');return;}
   const input=document.getElementById('newStock'),ticket=input?.stockTicket;
-  const operatorName=(document.getElementById('stockOperator')?.value||'').trim();
-  if(!/\p{L}/u.test(operatorName)){showToast('請填寫經手人姓名','warn');document.getElementById('stockOperator')?.focus();return;}
   if(!ticket||ticket.busy||ticket.done)return;
+  if(!ticket.role||ticket.role!==ROLE){showToast('登入帳號已變更，請關閉後重新開啟修改。','warn');return;}
   if(ticket.before===newVal){showToast('數量未變更，沒有送出。','warn');return;}
   if(!reason || !/[一-龥a-zA-Z0-9]/.test(reason)){
     showToast('⚠ 請填寫修改原因（需包含中文或英數字）','warn');
     document.getElementById('editStockReason')?.focus();
     return;
   }
-  const signature=JSON.stringify([newVal,reason,operatorName]);
+  const signature=JSON.stringify([newVal,reason,ticket.role]);
   if(ticket.signature&&ticket.signature!==signature){showToast('上次送出結果未確認，請先查異動紀錄或按原內容重試。','warn');return;}
   ticket.signature=signature;ticket.busy=true;
   const submit=document.getElementById('stockSetConfirm');
@@ -2738,7 +2736,7 @@ async function doEditStock(id, name, oldStock){
   let stockMove;
   try{
     stockMove=await applyInventorySetAndMirror(id,newVal,{
-      reason,operatorName,ticket,
+      reason,ticket,
       sourceType:'manual_stock_edit',
       sourceId:id
     });
@@ -2753,7 +2751,7 @@ async function doEditStock(id, name, oldStock){
       matId:id, matName:name, matCode:ticket.sku,
       changeType:'庫存數量修改',
       before:String(stockMove.before), after:String(stockMove.after),
-      delta:stockMove.delta, reason, operator:ticket.role, receipt:stockMove.ref,operatorName,
+      delta:stockMove.delta, reason, operator:ticket.role, receipt:stockMove.ref,
   });
   const mat=mats.find(m=>m.id===id);
   if(mat&&mat.balanceVersion===ticket.version){
@@ -11388,7 +11386,7 @@ async function applyInventoryBatchAndMirror(changes,{reason='',refNo='',sourceTy
     return {items:output,duplicate:result.duplicate===true,idempotencyKey:batchKey};
   });
 }
-async function applyInventorySetAndMirror(pageId,nextStock,{reason='',sourceType='',operatorName='',ticket}={}){
+async function applyInventorySetAndMirror(pageId,nextStock,{reason='',sourceType='',ticket}={}){
   const mat=mats.find(m=>m.id===pageId);
   const sku=normalizeSku(mat?.code);
   if(!sku||!ticket?.version||ticket.sku!==sku||ticket.id!==pageId||ticket.role!==ROLE||
@@ -11398,7 +11396,7 @@ async function applyInventorySetAndMirror(pageId,nextStock,{reason='',sourceType
   return withInventoryAdjustLock('set:'+pageId,async()=>{
     const result=await postInventoryAdjustTask({
       sku:mat.code,notion_page_id:pageId,stock:nextStock,reason,source_type:sourceType,source_id:pageId,
-      operator_name:operatorName,operation_id:ticket.operation,expected_stock:ticket.before,
+      operation_id:ticket.operation,expected_stock:ticket.before,
       expected_balance_version:ticket.version
     });
     if(!result.transaction_id||!result.stock_log_id||result.ref_no!=='ADJ-'+ticket.operation||
@@ -27659,7 +27657,7 @@ function openEditMat(mid){
 // ══════════════════════════════════════════════
 // 庫存修改記錄：寫入 Notion 📝 庫存修改記錄 資料庫
 // ══════════════════════════════════════════════
-async function _writeStockEditLog({matId, matName, matCode, changeType, before, after, delta, reason, operator, receipt, operatorName}){
+async function _writeStockEditLog({matId, matName, matCode, changeType, before, after, delta, reason, operator, receipt}){
   try{
     const today = new Date();
     const yr = today.getFullYear().toString().slice(2);
@@ -27679,7 +27677,7 @@ async function _writeStockEditLog({matId, matName, matCode, changeType, before, 
       '修改原因':  {rich_text:[{text:{content:reason||''}}]},
       '修改人員':  {rich_text:[{text:{content:operator||ROLE||''}}]},
     };
-    if(receipt)props['備註']={rich_text:[{text:{content:receipt+' · 經手人自填 '+operatorName}}]};
+    if(receipt)props['備註']={rich_text:[{text:{content:receipt+' · 操作帳號 '+operator}}]};
     if(typeof delta === 'number' && !isNaN(delta)) props['變化量']={number:delta};
     if(matId) props['料件連結']={url:`https://www.notion.so/${matId.replace(/-/g,'')}`};
 

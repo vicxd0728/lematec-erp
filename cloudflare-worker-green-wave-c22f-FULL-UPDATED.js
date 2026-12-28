@@ -3451,7 +3451,8 @@ async function erpAssemblyComplete(request, env, cors) {
 async function inventorySetReceipt(request,env,cors,p,sku) {
   const role=cleanText(request.headers.get('X-ERP-Role')).toLowerCase();
   const merge=p.source_type==='duplicate_material_merge';
-  const operator=merge?'角色操作':cleanText(p.operator_name);
+  // Preserve V.600 retry signatures. Only the role checked by enforceErpRouteRole identifies the account.
+  const operator=merge?'角色操作':(cleanText(p.operator_name)||'ERP account: '+role);
   const reason=cleanText(p.reason);
   const raw=canonicalNotionId(p.notion_page_id);
   const page=raw.replace(/^(.{8})(.{4})(.{4})(.{4})(.+)$/,'$1-$2-$3-$4-$5');
@@ -3463,7 +3464,7 @@ async function inventorySetReceipt(request,env,cors,p,sku) {
      p.stock===p.expected_stock||p.allow_negative===true||p.delta!==undefined)
     return resp400(cors,'修改資料不完整或數量沒有改變，請重新整理並核對最新庫存。');
   if(!/\p{L}/u.test(operator)||operator.length>48||!/[一-龥a-zA-Z0-9]/.test(reason)||reason.length>500)
-    return resp400(cors,'請填寫經手人及修改原因。');
+    return resp400(cors,'請核對操作帳號並填寫修改原因。');
   const {organization,warehouse}=await getSupabaseInventoryContext(env);
   const material=await resolveSupabaseMaterial(env,organization.id,p,sku,false);
   if(!material?.id||canonicalNotionId(material.notion_page_id)!==raw||cleanSku(material.sku)!==sku)

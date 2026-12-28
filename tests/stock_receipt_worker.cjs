@@ -19,7 +19,7 @@ function fixture(){
 }
 test('stock set only accepts complete audited RPC, correct role and matching page',async()=>{
  const {post,writes,data}=fixture();
- for(const [p,r,k] of [[{},'ai'],[{},'warehouse','set_stock'],[{source_type:'duplicate_material_merge'}],[{source_type:'legacy'}],[{source_id:crypto.randomUUID()}],[{notion_page_id:crypto.randomUUID()}],[{expected_balance_version:null}],[{operator_name:''}],[{operation_id:''}],[{reason:''}],[{delta:2}]]){
+ for(const [p,r,k] of [[{},'ai'],[{},'warehouse','set_stock'],[{source_type:'duplicate_material_merge'}],[{source_type:'legacy'}],[{source_id:crypto.randomUUID()}],[{notion_page_id:crypto.randomUUID()}],[{expected_balance_version:null}],[{operator_name:'***'}],[{operation_id:''}],[{reason:''}],[{delta:2}]]){
   assert.ok([400,403].includes((await post(p,r,k)).status));
  }
  assert.equal(writes.length,0);
@@ -29,4 +29,13 @@ test('stock set only accepts complete audited RPC, correct role and matching pag
  assert.equal(writes[0].p_operator,'QA');assert.equal(writes[0].p_page,data.source_id);
  assert.equal((await post({stock:7})).status,409);
  assert.equal((await post({stock:9})).status,400);
+});
+test('account is taken from route role without a name and ignores body role',async()=>{
+ for(const role of ['warehouse','manager','purchase','sales','vic']){
+  const {post,writes}=fixture();
+  const res=await post({operator_name:undefined,role:'ai',operator_role:'ai'},role);
+  assert.equal(res.status,200);
+  assert.equal(writes[0].p_role,role);
+  assert.equal(writes[0].p_operator,'ERP account: '+role);
+ }
 });
