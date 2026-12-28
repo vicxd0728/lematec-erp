@@ -1,0 +1,15 @@
+# ERP V.596 發布與 CRM 沿用指南
+
+主站、獨立子站、Worker 各有自己的基準與回復點。每次先從正式部署 ID 找到真正上線的 Git 提交，確認主線和在途發布。直傳版只推唯一 release 分支，禁止強推。GitHub 保存程式、限權 Drive 保存 git archive、Cloudflare Pages 發布經驗收的輸出。CRM 要保留既有發布鎖、保護分支、CI 與人員核准條件。本文件不授權變更 CRM。
+
+## 發布前
+1. 只在乾淨副本組建。ERP_VERSION 為可見整數版號，執行 `python -B scripts/release_version.py --live`，正式前重查。已上線就讀回，切勿重新發布。未來重新啟用 main 自動發布前，先納入所有正式 release 歷史，確認舊 workflow 不會覆蓋新版。
+2. 用完整 SHA 封存。Windows 用 `git -c core.autocrlf=false archive --format=zip --output=候選.zip SHA`。保留 ZIP 雜湊、檔案清單、版號、前後部署 ID。以此封存跑兩個環境。Linux 須在區分大小寫的原生磁碟解開，不能直接在 /mnt/c 驗收。只跑可信任提交。
+3. Linux 執行 `bash scripts/linux_release.sh`。需 Bash、Node 24、完整 ICU、Python 3.11 以上及 python 指令。使用假 anon 值，無正式帳密。實際執行 workflow 的 Prepare deploy assets 段落、靜態語法、安裝、排程、領料和權限相關測試，並核對五個子站。額外執行 Windows 完整回歸與隔離瀏覽器。CRM 改用自己的打包命令、鎖檔和離線測試，若有 package-lock 使用 npm ci，檢查郵件、付款及同步不對正式服務送出。
+4. 此機在獨立工具目錄以 `python -B <解壓目錄>/scripts/qemu_release.py <候選.zip>` 執行，無網卡無共享磁碟，會在工具目錄產生 boot.img 和 vm.log。工具目錄需含解開的 QEMU Windows 20261218（qemu 子目錄，保留 DLL 及 share，先核官方 SHA512）、Alpine 3.22 netboot vmlinuz-virt、Alpine 3.23 main x86_64 套件。套件檔名與 SHA-256 見 scripts/linux-alpine-3.23.sha256，核心與 QEMU 執行檔雜湊見腳本。勿任意跳過檢查。不同版工具先隔離驗收。原生 Linux 可直接用上一步。
+5. 限定 Linux 通過、ZIP 提交相符、Windows 輸出僅替換測試用 anon 值後與 Linux PACKAGE_SHA256 一致才直傳。用 `python -B scripts/release_paths.py _publish --source . --manifest ../assets.json`。路徑檢查包括完整輸出清單、大小寫、HTML、CSS、PWA、靜態模組及快取。執行期拼接、外站、登入後路由仍靠瀏覽器測。
+6. GitHub 分支、Drive 同 SHA 備份及權限讀回後，再跑 ERP 維護技能的 check_release.py，核對 Production、main、已測 SHA 與 Drive SHA-256。若不符，停止、重新整合與測試。僅直傳已核對的目錄。預覽、固定部署網址與正式站逐一用 `python -B scripts/release_paths.py _publish --live https://站名` 檢查部署內容、MIME 及轉址，另核對 Worker 版本、健康、庫存與 BOM。失敗先讀回再決定回復，不重送業務操作。
+
+## 排程監控
+scripts/schedule_watch.py 每次只查 GitHub schedule 事件與 Cloudflare Cron 執行歷史。使用目前登入的 gh 和 Wrangler，執行時傳入 --gh、--wrangler 絕對路徑及 --out 本機私人目錄。每 15 分鐘由 Windows 工作排程器執行，勿隨 Pages 發布監控報表。index.html 顯示台灣時間，latest.json 供自動核對，history-YYYY-MM.jsonl 留存。執行出錯、逾時或未知返回 2。主機關機／使用者未登入時不能持續監控，報表過 35 分鐘提示過期。沒有外部通知或自動重送。停用可在工作排程器停用 LEMATEC ERP Schedule Watch，不會影響原始六條排程。
+GitHub 平台可能延後觸發，四條工作依腳本設定寬限 270 或 300 分鐘，Cloudflare 20 或 35 分鐘。寬限內顯示等待。最近成功表示平台回執，仍需核對實際產出、是否略過及漏批。CRM 採用時替換 repo、worker、排程與時間窗，按自己的執行鍵另查有效產出，不能以 ERP 的成功收據代替。

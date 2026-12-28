@@ -18,6 +18,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
+      - name: Require a fresh release number independent of the CI counter
+        run: |
+          python scripts/release_version.py --live
+          echo "ERP_PAGES_RUN_NUMBER=$(cat ERP_VERSION)" >> "$GITHUB_ENV"
+
       - name: Verify front-end actions and deploy assets
         run: |
           node --test tests/action_receipts.cjs tests/progress_center.cjs tests/edit_feedback_resubmit.cjs tests/batch_creation_feedback.cjs tests/analytics_quality.cjs tests/picking_navigation.cjs tests/inbound_findability.cjs tests/operational_list_reliability.cjs tests/operation_report.cjs tests/erp_visuals.cjs tests/operator_findability_demand.cjs tests/leave_print.cjs tests/shopee_transfer.cjs tests/order_workbench_ui.cjs tests/ui_operator_wave2.cjs tests/inventory_input_stability.cjs tests/qc_history_findability.cjs tests/operational_search_stability.cjs tests/deferred_ui_refresh.cjs tests/dashboard_truthfulness.cjs tests/operational_read_states.cjs tests/qc_pending_workbench.cjs tests/order_deadline_workbench.cjs tests/order_calendar_workbench.cjs tests/inventory_period_report.cjs tests/inbound_cancel.cjs tests/login_audit_time.cjs
@@ -49,7 +54,6 @@ jobs:
         shell: bash
         env:
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
-          ERP_PAGES_RUN_NUMBER: ${{ github.run_number }}
         run: |
           rm -rf _publish
           mkdir -p _publish
@@ -143,10 +147,7 @@ jobs:
             mkdir -p _publish/supabase/video_library
             cp supabase/video_library/video_library_seed.json _publish/supabase/video_library/video_library_seed.json
           fi
-          if [ -d lematec-erp ]; then
-            mkdir -p _publish/lematec-erp
-            cp lematec-erp/index.html _publish/lematec-erp/index.html
-          fi
+          python scripts/release_paths.py _publish --source .
 
       - name: Wait for complete Worker acceptance
         env:
@@ -220,8 +221,6 @@ jobs:
           npx wrangler@latest pages deploy _publish --project-name=lematec-erp --branch=main
 
       - name: Verify production workstation entries and versions
-        env:
-          ERP_PAGES_RUN_NUMBER: ${{ github.run_number }}
         run: |
           python - <<'PY'
           import os
