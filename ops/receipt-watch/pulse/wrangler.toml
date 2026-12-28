@@ -1,0 +1,9 @@
+name = "erp-receipt-pulse"
+main = "pulse.mjs"
+compatibility_date = "2026-03-01"
+workers_dev = true
+preview_urls = false
+[[services]]
+binding = "CHECK"
+service = "green-wave-c22f"
+entrypoint = "VicNotificationCounts"
