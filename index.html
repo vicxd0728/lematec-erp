@@ -12871,27 +12871,32 @@ function cronIssue(j,now){
   const row=j.history[0];
   if(now>=j.start+2*3600000&&(!j.alarmCheck||now-j.alarmCheck.at>90*60000))return '巡檢回執逾時';
   if(!row)return '';
+  if(row.backlogVerifiedAt)return '';
   return ({missing:'未收到觸發紀錄',timeout:'執行逾時',review:'待人工核對',failed:'執行失敗'})[row.state]||'';
 }
 function cronRow(j,r){
   const label=({success:'完成',failed:'執行失敗',review:'待核對',running:'執行中',missing:'無回執',waiting:'等待觸發',timeout:'逾時'})[r.state]||'待確認';
   const c=r.counts||{},num=x=>Number.isSafeInteger(x)?x:'—';
   const detail=j.job==='mirror'?'查核 '+num(c.checked)+' 筆交易 · 補明細 '+num(c.details)+' · 補鏡像 '+num(c.created)+' · 沿用 '+num(c.linked)+' · 待核 '+num(c.review):'讀取 '+num(c.videos)+' 部 · 已核對 '+num(c.verified)+' 部';
-  const warn=['failed','review','missing','timeout'].includes(r.state);
+  const warn=!r.backlogVerifiedAt&&['failed','review','missing','timeout'].includes(r.state);
   const why=({UNCERTAIN_WRITE:'未收到建頁回執，已阻擋重送',LINK_CLAIMED:'該頁已連到其他明細',LINK_READBACK:'關聯尚未核實',
     DETAIL_LIMIT:'待補明細超過 100 筆',DETAIL_READBACK:'操作明細尚有缺漏',MIRROR_CONFLICT:'原始紀錄不一致',MIRROR_AMBIGUOUS:'有多筆相似紀錄',
     CATALOG_PARTIAL:'來源筆數異常減少，已停止匯入',CATALOG_READBACK:'已送出，回讀數量不符',CHECK_SERVICE:'服務連線或執行異常'})[r.reason]||
     (c.overflow?'待處理超過單批上限':String(r.reason||'').startsWith('NOTION_')?'Notion 查詢或寫入未確認':r.reason?'來源資料未確認':'');
-  return '<div style="padding:9px 0;border-top:1px solid var(--border)"><b>'+cronTime(r.slot)+'　'+label+'</b>'+
+  return '<div style="padding:9px 0;border-top:1px solid var(--border)"><b>'+cronTime(r.slot)+'　'+(r.backlogVerifiedAt?'已補齊':label)+'</b>'+
+   (r.backlogVerifiedAt?'<div>原查詢未讀完。'+cronTime(r.backlogVerifiedAt)+' 複查已無缺漏。以下為原排程回執。</div>':'')+
    (r.ended?'<div>結束 '+cronTime(r.ended)+' · '+detail+'</div>':'')+
-   (warn?'<div>'+(why?why+' · ':'')+(j.job==='mirror'?'請核對原交易、操作明細及 Notion 頁，勿重複扣庫。':'請核對頻道來源與影片庫回執，勿重複匯入。')+'</div>':'')+'</div>';
+   (warn&&r.reason==='INCOMPLETE_QUERY'?'<div>Notion 查詢未讀完，已暫停該筆。請按原單號核對異動明細與現有頁面，勿重新扣庫。</div>':
+   warn?'<div>'+(why?why+' · ':'')+(j.job==='mirror'?'請核對原交易、操作明細及 Notion 頁，勿重複扣庫。':'請核對頻道來源與影片庫回執，勿重複匯入。')+'</div>':'')+'</div>';
 }
 function syncCenterCard(center){
   if(!center)return '';
   const label=s=>({success:'完成',running:'執行中',waiting:'等待首次執行',failed:'連線或執行失敗',review:'需人工核對',retry:'將自動重試',timeout:'執行逾時',missing:'超過 12 分鐘未收到回執'})[s]||'待確認';
   const line=row=>{
     const c=row.counts||{},n=x=>Number.isSafeInteger(x)?x:0;
+    const hint=({INCOMPLETE_QUERY:'Notion 查詢未讀完',MIRROR_AMBIGUOUS:'多筆相似紀錄',MIRROR_CONFLICT:'原明細與鏡像不符',UNCERTAIN_WRITE:'尚未確認寫入結果',LINK_CLAIMED:'頁面已關聯其他異動'})[row.reason];
     return '<div style="padding:8px 0;border-top:1px solid var(--border)">'+cronTime(row.slot)+' · '+label(row.state)+
+      (hint?'<br>'+hint+'，請核對原單及 Notion 頁面。':'')+
       (row.ended?'<br>已核對完成 '+n(c.completed)+' · 補異動連結 '+n(c.linked)+'<br>本輪重試排隊 '+n(c.retry)+' · 轉人工 '+n(c.review):'')+
       (c.more?'<br>尚有待查項目，下輪續查':'')+(c.deferred?'<br>異動明細留待下輪查核':'')+'</div>';
   };
@@ -12907,7 +12912,7 @@ function cronPanel(){
   const data=cronSnapshot;
   const body=!data?'正在讀取雲端回執…':data.error?'目前無法確認排程狀態，請檢查連線再更新。':syncCenterCard(data.jobs.find(j=>j.job==='mirror')?.center)+data.jobs.map(j=>{
     const issue=cronIssue(j,data.checked),older=j.history.slice(1);
-    const issues=older.filter(r=>['failed','review','timeout','missing'].includes(r.state)).length;
+    const issues=older.filter(r=>!r.backlogVerifiedAt&&['failed','review','timeout','missing'].includes(r.state)).length;
     return '<section style="min-width:0;padding:12px;border:1px solid var(--border);border-radius:12px;overflow-wrap:anywhere"><strong>'+cronName(j)+'</strong>'+
      (issue==='巡檢回執逾時'?'<div class="info-box info-warn">'+issue+'</div>':'')+
      (j.history.length?cronRow(j,j.history[0]):'<p>等待首次執行</p>')+
@@ -12930,7 +12935,7 @@ async function refreshCronNotice(){
   cronPending=false;cronSnapshot=next;
   const notes=next.error?['無法讀取雲端排程，請確認連線']:next.jobs.map(j=>{
     const issue=cronIssue(j,next.checked);
-    const recent=j.history.slice(1,5).filter(r=>['missing','failed','timeout','review'].includes(r.state));
+    const recent=j.history.slice(1,5).filter(r=>!r.backlogVerifiedAt&&['missing','failed','timeout','review'].includes(r.state));
     return issue?cronName(j)+' · '+issue:recent.length?cronName(j)+' · 前四期有 '+recent.length+' 期異常':'';
   }).filter(Boolean);
   if(next.jobs?.some(j=>j.center?.incident))notes.unshift('自動補同步有異常');

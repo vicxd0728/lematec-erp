@@ -49,7 +49,7 @@ function notionClient(token,signal){
     return res.json();
   };
 }
-const reason=e=>e?.review?e.message:/^NOTION_\d{3}$/.test(e?.message)?e.message:'SERVICE_UNAVAILABLE';
+const reason=e=>e?.review?e.message:/^(NOTION_\d{3}|INCOMPLETE_QUERY|MIRROR_AMBIGUOUS|MIRROR_CONFLICT|UNCERTAIN_WRITE|LINK_CLAIMED)$/.test(e?.message)?e.message:'SERVICE_UNAVAILABLE';
 const rest=(table,org,q,fields)=>'/rest/v1/'+table+'?organization_id=eq.'+org+'&'+q+'&select='+fields+'&limit=2';
 function source(db,org){
   return async(table,q,fields)=>one(await db(rest(table,org,q,fields)));
@@ -225,8 +225,8 @@ async function details(s,x,row){
     await s.put('center:cursor',item.id);
     if(x.isTest(item))continue;
     const k='center:log:'+item.id,prior=await s.get(k);
-    if(prior?.attempts>=5||!item.client_trace_id){c.review++;continue}
-    if(prior?.next>now){c.waiting=true;continue}
+    if(prior?.attempts>=5||!item.client_trace_id){c.review++;row.reason??=prior?.reason;continue}
+    if(prior?.next>now){c.waiting=true;row.reason??=prior.reason;continue}
     try{
       budget--;
       const trace=await x.db(logs+'client_trace_id=eq.'+enc(item.client_trace_id)+'&select=id&limit=2');
@@ -235,14 +235,29 @@ async function details(s,x,row){
       await s.delete(k);
       c.linked++;
     }catch(e){
-      const attempts=e.review?5:(prior?.attempts||0)+1;
-      await s.put(k,{attempts,next:now+period*2**(attempts-1)});
+      const attempts=e.review||['MIRROR_AMBIGUOUS','MIRROR_CONFLICT','LINK_CLAIMED'].includes(reason(e))?5:(prior?.attempts||0)+1;
+      await s.put(k,{attempts,next:now+period*2**(attempts-1),reason:reason(e)});
       c[attempts>=5?'review':'retry']++;
       row.reason=reason(e);
       if(row.reason==='NOTION_429')break;
     }
   }
   if(!pending.length&&cursor)await s.delete('center:cursor');
+}
+// A later complete backlog check can close a single pagination incident. Keep
+// the original review receipt intact. Never infer recovery from a sweep batch.
+export async function verifyBacklog(storage,x,row){
+  if(row.state!=='success'||row.counts.more||row.counts.deferred)return;
+  const [r]=[...(await storage.list({prefix:'receipt:',reverse:true,limit:1})).values()];
+  if(r?.job!=='mirror'||r.state!=='review'||r.reason!=='INCOMPLETE_QUERY'||
+    !Number.isSafeInteger(r.ended)||r.ended>row.started||r.slot<row.started-6*3600000)return;
+  const c=r.counts;
+  if(c?.review!==1||c.overflow!==false||c.created+c.linked+c.already+1!==c.pending)return;
+  const marker='rechecked:'+r.slot;
+  if(await storage.get(marker))return;
+  const since=iso(r.slot-30*86400000).slice(0,10);
+  const left=await x.db(logs+'select=id&or=(notion_page_id.is.null,notion_page_id.eq.)&source=in.(erp_frontend,inventory_reconcile)&change_date=gte.'+since+'&limit=1');
+  if(!left.length)await storage.put(marker,{ended:r.ended,at:x.clock()});
 }
 export async function sweep(storage,time,deps){
   const clock=deps.clock||Date.now, now=clock(), slot=Math.floor(time/minute)*minute;
@@ -264,6 +279,7 @@ export async function sweep(storage,time,deps){
     if(!signal.aborted)await details(storage,x,row);
     const c=row.counts;
     row.state=c.review||c.blocked?'review':c.retry||c.waiting?'retry':'success';
+    await verifyBacklog(storage,x,row);
   }catch(e){row.state='failed';row.reason=reason(e)}
   row.ended=clock();
   row.since=row.state==='success'?null:row.since||slot;

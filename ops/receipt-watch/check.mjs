@@ -18,6 +18,10 @@ function check(job,slot,rows,now) {
  if(!r||r.state==='missing'||r.state==='waiting')return now-slot<grace?'waiting':'missing';
  if(r.job!==job)return 'invalid';
  if(r.state==='running')return now-slot<grace?'running':'timeout';
+ if(job==='mirror'&&r.state==='review'&&r.reason==='INCOMPLETE_QUERY'&&
+    r.counts?.review===1&&natural(r.backlogVerifiedAt)&&natural(r.ended)&&
+    r.backlogVerifiedAt>=r.ended&&r.backlogVerifiedAt<=now&&
+    countsOK(job,{...r.counts,review:0,linked:r.counts.linked+1}))return 'resolved';
  if(['failed','review','timeout'].includes(r.state))return r.state;
  if(r.state!=='success'||![r.started,r.ended].every(natural)||r.started<slot-minute||
     r.ended<r.started||r.ended>now+minute)return 'invalid';
@@ -53,7 +57,7 @@ export function reconcile(snapshot,previous={}){
   for(const row of rows){
    const key=job+'-'+row.slot;
    if(previous[key]&&previous[key]!==row.fingerprint)incidents.push(key+'-changed');
-   else if(!['waiting','running','success'].includes(row.state))incidents.push(key+'-'+row.state);
+   else if(!['waiting','running','success','resolved'].includes(row.state))incidents.push(key+'-'+row.state);
    if(previous[key]||row.fingerprint)seen[key]=previous[key]||row.fingerprint;
   }
  }

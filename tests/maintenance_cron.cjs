@@ -1,5 +1,58 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const clock=import('../erp-maintenance-cron.mjs'),mirror=import('../erp-mirror-cron.mjs');
+function paginationFixture(){
+ const r={id:1,source:'erp_frontend',change_date:'2026-12-28',ref_no:'QA',change_type:'狀態更新',
+  quantity:0,before_stock:0,after_stock:0,item_title:'QA → 待檢驗',client_trace_id:'abc'};
+ const rich=plain_text=>({rich_text:[{plain_text}]});
+ const page=(i,match=false)=>({id:i.toString(16).padStart(32,'0'),properties:{
+  異動日期:{date:{start:r.change_date}},關聯單號:rich(r.ref_no),異動類型:{select:{name:r.change_type}},
+  異動項目:{title:[{plain_text:match?r.item_title:'other'}]},異動數量:{number:0},異動前庫存:{number:0},異動後庫存:{number:0}
+ }});
+ const pages=Array.from({length:290},(_,i)=>page(i+1,i===245));
+ const calls=[],writes=[];
+ const x={r,page,pages,calls,writes,isTest:()=>false,
+  async db(path,opt){
+   if(opt){writes.push(opt);return [{id:1,...JSON.parse(opt.body)}]}
+   return path.includes('id=neq.')?[]:[r];
+  },
+  async notion(path,q){
+   if(path==='pages'){writes.push('create');throw Error('unexpected create')}
+   calls.push(q);
+   if(q.filter.and[1]?.property==='備註')return {results:x.tagged||[],has_more:false};
+   const n=Number(q.start_cursor||0);
+   return {results:pages.slice(n,n+100),has_more:n<200,next_cursor:n<200?String(n+100):null};
+  }};
+ return x;
+}
+test('status only: scan 290 results, verify reference and trace, reuse exactly one page',async()=>{
+ const x=paginationFixture(),s=store(),{mirrorOne}=await mirror;
+ assert.equal(await mirrorOne(1,x,s),'linked');
+ assert.deepEqual(x.calls.map(q=>q.start_cursor),[undefined,'100','200',undefined]);
+ assert.equal(x.calls[0].filter.and[1].rich_text.equals,'QA');
+ assert.equal(x.calls[3].filter.and[1].rich_text.contains,'Supabase trace: abc');
+ assert.equal(x.writes.length,1);
+ assert.deepEqual(JSON.parse(x.writes[0].body),{notion_page_id:'00000000-0000-0000-0000-0000000000f6'});
+ x.r.notion_page_id='00000000-0000-0000-0000-0000000000f6';
+ assert.equal(await mirrorOne(1,x,s),'already');assert.equal(x.writes.length,1);
+});
+test('ambiguous pages, moved trace, incomplete, looping and failed cursors never write',async()=>{
+ for(const mode of ['ambiguous','trace','missing','cycle','bad','down']){
+  const x=paginationFixture(),{mirrorOne}=await mirror;
+  if(mode==='ambiguous')x.pages[0]=x.page(1,true);
+  else if(mode==='trace'){
+   const p=x.page(301);p.properties.備註={rich_text:[{plain_text:'Supabase trace: abc'}]};x.tagged=[p];
+  }else{
+   const read=x.notion;
+   x.notion=async(path,q)=>{
+    if(!q.start_cursor)return read(path,q);
+    if(mode==='down')throw Error('NOTION_503');
+    return {results:[],has_more:mode==='bad'?undefined:true,next_cursor:mode==='cycle'?'100':null};
+   };
+  }
+  await assert.rejects(mirrorOne(1,x,store()),/MIRROR_AMBIGUOUS|MIRROR_CONFLICT|INCOMPLETE_QUERY|NOTION_503/);
+  assert.deepEqual(x.writes,[]);
+ }
+});
 function store(){
  const data=new Map();let tail=Promise.resolve();
  const s={get:async k=>structuredClone(data.get(k)),put:async(k,v)=>data.set(k,structuredClone(v)),
@@ -34,7 +87,7 @@ test('mirror lost acknowledgement, trace recovers without second create, only li
   if(opts){assert.equal(opts.method,'PATCH');assert.deepEqual(Object.keys(JSON.parse(opts.body)),['notion_page_id']);assert.match(path,/is.null/);linked++;return [{id:1,notion_page_id:page.id}]}
   return path.includes('id=neq.')?[]:[row]
  },notion:async(path,data)=>{
-  if(path!=='pages')return {results:page?[page]:[]};
+  if(path!=='pages')return {results:page?[page]:[],has_more:false};
   created++;
   page={id:'b'.repeat(32),properties:JSON.parse(JSON.stringify(data.properties).replaceAll('"content":','"plain_text":'))};
   for(const prop of Object.values(page.properties)){

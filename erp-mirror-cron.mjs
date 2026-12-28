@@ -45,6 +45,31 @@ export async function prepareMirror({plan,db,isTest}){
  const ids=rows.filter(r=>!isTest(r)).map(r=>r.id);
  return {ids:ids.slice(0,100),counts:{checked:first.checked,details:first.missing.length,pending:ids.length,created:0,linked:0,already:0,review:0,overflow:ids.length>100||rows.length>300}};
 }
+// Never infer absence from one page. Any partial result must stop before a write.
+async function scanPages(notion,and,visit){
+ const cursors=new Set(),seen=new Set();
+ let cursor;
+ for(let i=0;i<32;i++){
+  const q={page_size:100,filter:{and}};
+  if(cursor)q.start_cursor=cursor;
+  const data=await notion('databases/'+database+'/query',q);
+  if(!Array.isArray(data?.results)||typeof data.has_more!=='boolean')throw Error('INCOMPLETE_QUERY');
+  for(const p of data.results){
+   const id=lower(p?.id);
+   if(!/^[a-f0-9]{32}$/.test(id)||seen.has(id)||!p.properties)throw Error('INCOMPLETE_QUERY');
+   seen.add(id);
+   visit(p);
+  }
+  if(!data.has_more){
+   if(data.next_cursor!=null)throw Error('INCOMPLETE_QUERY');
+   return;
+  }
+  cursor=data.next_cursor;
+  if(typeof cursor!=='string'||!cursor.trim()||cursors.has(cursor))throw Error('INCOMPLETE_QUERY');
+  cursors.add(cursor);
+ }
+ throw Error('INCOMPLETE_QUERY');
+}
 export async function mirrorOne(id,{db,notion,isTest},storage){
  if(!Number.isSafeInteger(id)||id<=0)throw Error('INVALID_LOG');
  const [r]=await db(endpoint+'?id=eq.'+id+'&select=*');
@@ -53,17 +78,29 @@ export async function mirrorOne(id,{db,notion,isTest},storage){
  if(r.notion_page_id){await storage.delete(key);return 'already'}
  const tag='Supabase trace: '+(text(r.client_trace_id)||'erp-log-'+id);
  if(tag.length>220||/[\n\r]/.test(tag))throw Error('BAD_TRACE');
- const and=[{property:'異動日期',date:{equals:r.change_date}}];
+ const date={property:'異動日期',date:{equals:r.change_date}};
+ const and=[date], exact=[],same=[];
+ const hasTag=p=>noteOf(p).split(/\r?\n/).some(line=>line.trim()===tag);
  if(r.material_code)and.push({property:'料件編號',rich_text:{equals:r.material_code}});
- const data=await notion('databases/'+database+'/query',{page_size:100,filter:{and}});
- if(data.has_more||!Array.isArray(data.results))throw Error('INCOMPLETE_QUERY');
- const exact=data.results.filter(p=>noteOf(p).split(/\r?\n/).some(line=>line.trim()===tag));
- const same=data.results.filter(p=>matches(p,r));
+ else if(r.ref_no)and.push({property:'關聯單號',rich_text:{equals:r.ref_no}});
+ await scanPages(notion,and,p=>{
+  if(hasTag(p))exact.push(p);
+  if(matches(p,r))same.push(p);
+ });
+ // A reference may have been edited on an already written page. Keep the old
+ // day-wide trace conflict check even when the primary lookup is narrower.
+ if(!r.material_code&&r.ref_no){
+  const tagged=[];
+  await scanPages(notion,[date,{property:'備註',rich_text:{contains:tag}}],p=>{
+   if(hasTag(p))tagged.push(p);
+  });
+  if(tagged.length!==exact.length||tagged.some(p=>!matches(p,r)||!exact.some(x=>lower(x.id)===lower(p.id))))throw Error('MIRROR_CONFLICT');
+ }
  const prior=await storage.get(key);
  if(exact.length>1||exact.some(p=>!matches(p,r)))throw Error('MIRROR_CONFLICT');
  if(prior&&!exact.length)throw Error('UNCERTAIN_WRITE');
  const candidates=exact.length?exact:same.filter(p=>!noteOf(p).includes('Supabase trace:'));
- if(candidates.length>1||(!candidates.length&&same.length))throw Error('MIRROR_AMBIGUOUS');
+ if(candidates.length>1||(!candidates.length&&same.length)||(!exact.length&&same.length>1))throw Error('MIRROR_AMBIGUOUS');
  let page=candidates[0]?.id, result='linked';
  if(!page){
   if(candidates.length)throw Error('BAD_PAGE');

@@ -1,6 +1,28 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {centerStatus,sweep} from '../../erp-cloud-sync.mjs';
+import {centerStatus,sweep,verifyBacklog} from '../../erp-cloud-sync.mjs';
+import {receive} from '../../erp-maintenance-cron.mjs';
+test('preserve original review; only a full empty queue resolves a single pagination alert',async()=>{
+ const slot=Date.parse('2026-12-28T06:17:00Z'),now=slot+3600000;
+ const env={ERP_CRON_START:new Date(slot-60000).toISOString(),ERP_SYNC_START:new Date(now).toISOString()};
+ for(const mode of ['pending','more','deferred','conflict','multiple','complete']){
+  const {store}=fixture(),url=op=>new URL('https://internal/maintenance/'+op+'?job=mirror');
+  const r={job:'mirror',slot,started:slot+500,ended:slot+30000,state:'review',
+   reason:mode==='conflict'?'MIRROR_CONFLICT':'INCOMPLETE_QUERY',
+   counts:{pending:12,created:11,checked:2079,linked:0,details:11,already:0,overflow:false,review:mode==='multiple'?2:1}};
+  await store.put('receipt:'+slot,r);
+  const x={clock:()=>now,db:async path=>{
+   assert.match(path,/notion_page_id.is.null/);assert.doesNotMatch(path,/id=gt\./);
+   return mode==='pending'?[{id:1}]:[];
+  }};
+  const audit=async()=> (await receive(store,url('audit'),env,now)).incidents;
+  assert.equal((await audit()).length,1);
+  await verifyBacklog(store,x,{state:'success',started:now,counts:{[mode]:true}});
+  assert.equal((await audit()).length,mode==='complete'?0:1);
+  assert.deepEqual(await store.get('receipt:'+slot),r);
+  assert.equal(!!(await receive(store,url('status'),env,now)).history[0].backlogVerifiedAt,mode==='complete');
+ }
+});
 import {scheduled} from '../../erp-maintenance-cron.mjs';
 const start=Date.parse('2026-12-28T07:00:00Z'),period=300000;
 const id=i=>'12345678-abcd-1234-abcd-'+String(i).padStart(12,'0');

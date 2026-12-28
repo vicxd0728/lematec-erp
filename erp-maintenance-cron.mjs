@@ -56,7 +56,11 @@ async function status(s,job,start,now){
   const entry=saved.get(receiptKey(slot));
   if(!entry)history.push({slot,state:now-slot>=35*minute?'missing':'waiting'});
   else if(entry.state==='running'&&now-slot>=35*minute)history.push({...entry,state:'timeout'});
-  else history.push(entry);
+  else if(job==='mirror'&&entry.state==='review'&&entry.reason==='INCOMPLETE_QUERY'){
+   const check=await s.get('rechecked:'+slot);
+   history.push(check&&check.ended===entry.ended&&check.at>=entry.ended&&check.at<=now?
+    {...entry,backlogVerifiedAt:check.at}:entry);
+  }else history.push(entry);
  }
  return {job,start,next:Math.max(latest+interval,due(job,start+interval-1)),history,
    alarmCheck:await s.get('watch')||null};
@@ -90,6 +94,7 @@ export async function receive(storage,url,env,now=Date.now()){
   await tx.put('erpMaintenanceClock',true);
   await tx.put('running',row);
   await tx.delete(receiptKey(t-interval*30));
+  if(job==='mirror')await tx.delete('rechecked:'+(t-interval*30));
   await tx.setAlarm(now+1000);
   return {accepted:true};
  });
