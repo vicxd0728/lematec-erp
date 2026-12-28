@@ -549,6 +549,24 @@ html[data-theme="board"] td{font-size:18px;padding:19px 20px;}
 .qc-pending-scope{width:100%;color:var(--text3);font-size:.75rem;line-height:1.6}
 .qc-material-context{color:var(--text3);font-size:.72rem;margin-top:4px}
 .qc-work-table td{overflow-wrap:anywhere}
+#qcReportGrid{grid-template-columns:repeat(4,minmax(0,1fr))!important}
+#qcReportGrid .kpi-card{min-width:0}
+#qcReportGrid .btn{min-height:44px;white-space:normal;height:auto;max-width:100%;padding:6px 8px}
+@media(max-width:960px){#qcReportGrid{grid-template-columns:repeat(2,minmax(0,1fr))!important}}
+.qc-history-grid td[data-label="品項"]{white-space:normal;min-width:9rem;max-width:18rem}
+.btn.qc-reason{width:100%;justify-content:space-between;text-align:left;white-space:normal;overflow-wrap:anywhere;margin-bottom:6px}
+.qc-reason .badge{flex-shrink:0}
+#qcScopeBar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;overflow-wrap:anywhere;border-left:3px solid var(--cyan2)}
+.btn[data-qc-report-scope],.btn[data-qc-id],#qcScopeBar .btn{min-height:44px;margin-top:6px}
+@media(max-width:960px){
+  .qc-history-grid,.qc-history-grid tbody{display:block;width:100%;min-width:0!important}
+  table.qc-history-grid tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 16px;padding:14px;border-bottom:1px solid var(--border)}
+  .qc-history-grid tr:first-child{display:none}
+  table.qc-history-grid td{display:block;padding:0!important;white-space:normal!important;border:0!important;min-width:0!important;width:100%!important;max-width:none!important}
+  table.qc-history-grid td::before{content:attr(data-label);display:block;color:var(--text3);font-size:.75rem;margin-bottom:3px}
+  .qc-history-grid td[data-label="查閱"]::before{display:none}
+  .qc-history-grid .btn{width:100%;margin:0}
+}
 @media(max-width:640px){
   .qc-work-table,.qc-work-table tbody{display:block;width:100%;min-width:0!important}
   .qc-work-table tr{display:grid;grid-template-columns:1fr;gap:12px;padding:16px;border-bottom:1px solid var(--border)}
@@ -26516,9 +26534,46 @@ async function updateInspectionStatus(id, status){
 }
 
 function renderQCExceptions(rows){
-  const attention=rows.filter(i=>i.result==='不通過'||i.result==='條件通過');
-  if(!attention.length)return '本次已載入範圍沒有不通過／條件通過紀錄。';
-  return `<p>${attention.length} 筆不通過／條件通過紀錄；顯示前 10 筆，供核對處理方式，不代表仍未結案。</p>`+attention.slice(0,10).map(i=>`<article class="work-item" style="margin-bottom:12px;overflow-wrap:anywhere"><b>${escapeHtml(i.no||'未編號')} · ${escapeHtml(i.result)}</b><div>${escapeHtml(i.matCode||i.matName||'品項未填')}</div><div>原因：${escapeHtml(i.badReason||'未記錄')} · 處理：${escapeHtml(i.handling||'未記錄')}</div><button type="button" class="btn btn-ghost btn-sm" data-qc-id="${escapeHtml(i.id||'')}" onclick="openQCRecordDetails(this.dataset.qcId)">查看檢驗明細</button></article>`).join('');
+  const attention=rows.filter(qcNeedsReview);
+  if(!attention.length)return '本次已載入範圍沒有不通過、條件通過或有不良數量的紀錄。';
+  return `<p>${attention.length} 筆不通過、條件通過或有不良數量的紀錄。顯示 ${Math.min(10,attention.length)} 筆，非未結案統計。</p><button type="button" class="btn btn-ghost btn-sm" data-qc-report-scope="review" onclick="openQCReportScope(this)">查看全部 ${attention.length} 筆</button>`+attention.slice(0,10).map(i=>`<article class="work-item" style="margin-bottom:12px;overflow-wrap:anywhere"><b>${escapeHtml(i.no||'未編號')} · ${escapeHtml(i.result)}</b><div>${escapeHtml(i.matCode||i.matName||'品項未填')}</div><div>原因：${escapeHtml(qcReasonKey(i)==='原因未填'?'未記錄':qcReasonKey(i))} · 處理：${escapeHtml(i.handling||'未記錄')}</div><button type="button" class="btn btn-ghost btn-sm" data-qc-id="${escapeHtml(i.id||'')}" onclick="openQCRecordDetails(this.dataset.qcId)">查看檢驗明細</button></article>`).join('');
+}
+function qcNeedsReview(i){
+  return i.result==='不通過'||i.result==='條件通過'||Number(i.qtyBad)>0;
+}
+function qcReasonKey(i){
+  const explicit=String(i.badReason||'').trim();
+  if(explicit)return explicit;
+  // Older ERP rejections recorded the reason in a structured note only.
+  const legacy=/^IB-/i.test(i.orderRef||'')&&i.result==='不通過'&&
+    String(i.note||'').match(/^退回原因[：:]\s*(.+?)\s*\/\s*退回對象[：:]/);
+  return legacy&&legacy[1].trim()||'原因未填';
+}
+function openQCReportScope(button){
+  const kind=button.dataset.qcReportScope;
+  if(kind==='inbound'||kind==='orders'){
+    if(kind==='inbound'&&window._qcBatchRun?.running)return showToast('批量品檢進行中，請稍後再查看全部入料','warn');
+    Object.assign(qcPendingSearchState(kind),{q:'',draft:''});
+    selectQCSub(kind==='orders'?'order_qc':'pending');
+    document.querySelector?.('.qc-pending-toolbar')?.scrollIntoView({block:'center'});
+    return;
+  }
+  if(!['pass','fail','review','reason','month'].includes(kind))return;
+  const reason=kind==='reason'?button.dataset.reason:'';
+  window._qcHistorySearch={q:'',draft:'',report:{kind,reason}};
+  QC_FILTER='all';QC_KIND='all';
+  selectQCSub('inspect');
+  document.getElementById('qcScopeBar')?.scrollIntoView({block:'center'});
+}
+function qcReportMatches(i,scope){
+  switch(scope?.kind){
+    case 'pass':return ['通過','條件通過'].includes(i.result);
+    case 'fail':return i.result==='不通過';
+    case 'review':return qcNeedsReview(i);
+    case 'month':return (i.date||'').startsWith(todayStr().slice(0,7));
+    case 'reason':return (i.result==='不通過'||Number(i.qtyBad)>0)&&qcReasonKey(i)===scope.reason;
+    default:return true;
+  }
 }
 function qcRecordInDateRange(record){
   if(QC_DATE==='0')return true;
@@ -26536,25 +26591,30 @@ function renderQCReport(allInspections=[],pending={}){
   const monthIns=allInspections.filter(x=>(x.date||'').startsWith(month));
   const pass=allInspections.filter(x=>x.result==='通過'||x.result==='條件通過').length;
   const fail=allInspections.filter(x=>x.result==='不通過').length;
-  const badQty=allInspections.reduce((s,x)=>s+(Number(x.qtyBad)||0),0);
-  const reasonMap={};
-  allInspections.filter(x=>x.result==='不通過'||Number(x.qtyBad)>0).forEach(x=>{const k=String(x.badReason||'').trim()||'原因未填';reasonMap[k]=(reasonMap[k]||0)+1;});
-  const reasons=Object.entries(reasonMap).sort((a,b)=>b[1]-a[1]).slice(0,8);
+  const badQty=Number(allInspections.reduce((s,x)=>s+(Number(x.qtyBad)||0),0).toFixed(10));
+  const reasonMap=new Map();
+  allInspections.filter(x=>x.result==='不通過'||Number(x.qtyBad)>0).forEach(x=>{const k=qcReasonKey(x);reasonMap.set(k,(reasonMap.get(k)||0)+1);});
+  const reasons=[...reasonMap].sort((a,b)=>b[1]-a[1]);
   const decided=allInspections.filter(x=>['通過','條件通過','不通過'].includes(x.result));
   const rate=decided.length?Math.round(pass/decided.length*100):'—';
   const knownTotal=typeof pending.total==='number';
-  return `<div class="dash-kpi-grid">
-    <div class="kpi-card kpi-green"><div class="kpi-label">通過率</div><div class="kpi-num">${rate}${decided.length?'<span style="font-size:1.2rem">%</span>':''}</div><div class="kpi-sub">${pass} 通過 / ${decided.length} 已判定（含條件通過） · ${scopeLabel}；未判定 ${allInspections.length-decided.length} 筆不計入</div></div>
-    <div class="kpi-card ${fail?'kpi-red':'kpi-green'}"><div class="kpi-label">不通過</div><div class="kpi-num">${fail}</div><div class="kpi-sub">不良數量 ${badQty}</div></div>
-    <div class="kpi-card ${!knownTotal||pending.total?'kpi-amber':'kpi-green'}"><div class="kpi-label">目前待檢</div><div class="kpi-num">${knownTotal?pending.total:'—'}</div><div class="kpi-sub">入料 ${pending.inbound??'待載入'} / 訂單 ${pending.orders??'待載入'}${knownTotal?'':' · 總數待確認'}</div></div>
-    <div class="kpi-card kpi-cyan"><div class="kpi-label">範圍內本月檢驗</div><div class="kpi-num">${monthIns.length}</div><div class="kpi-sub">${month} · ${scopeLabel}</div></div>
+  return `<div class="dash-kpi-grid" id="qcReportGrid">
+    <div class="kpi-card kpi-green"><div class="kpi-label">通過率</div><div class="kpi-num">${rate}${decided.length?'<span style="font-size:1.2rem">%</span>':''}</div><div class="kpi-sub">${pass} 通過 / ${decided.length} 已判定（含條件通過） · ${scopeLabel}；未判定 ${allInspections.length-decided.length} 筆不計入</div><button type="button" class="btn btn-ghost btn-sm" data-qc-report-scope="pass" onclick="openQCReportScope(this)">查看通過明細</button></div>
+    <div class="kpi-card ${fail?'kpi-red':'kpi-green'}"><div class="kpi-label">不通過</div><div class="kpi-num">${fail}</div><div class="kpi-sub">期間內全部檢驗的不良數量 ${badQty}</div><button type="button" class="btn btn-ghost btn-sm" data-qc-report-scope="fail" onclick="openQCReportScope(this)">查看不通過明細</button></div>
+    <div class="kpi-card ${!knownTotal||pending.total?'kpi-amber':'kpi-green'}"><div class="kpi-label">目前待檢</div><div class="kpi-num">${knownTotal?pending.total:'—'}</div><div class="kpi-sub">入料 ${pending.inbound??'待載入'} / 訂單 ${pending.orders??'待載入'}${knownTotal?'':' · 總數待確認'}</div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        ${typeof pending.inbound==='number'?'<button type="button" class="btn btn-ghost btn-sm" data-qc-report-scope="inbound" onclick="openQCReportScope(this)">入料待檢</button>':''}
+        ${typeof pending.orders==='number'?'<button type="button" class="btn btn-ghost btn-sm" data-qc-report-scope="orders" onclick="openQCReportScope(this)">訂單待檢</button>':''}
+      </div>
+    </div>
+    <div class="kpi-card kpi-cyan"><div class="kpi-label">範圍內本月檢驗</div><div class="kpi-num">${monthIns.length}</div><div class="kpi-sub">${month} · ${scopeLabel}</div><button type="button" class="btn btn-ghost btn-sm" data-qc-report-scope="month" onclick="openQCReportScope(this)">查看本月明細</button></div>
   </div>
   <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:14px">
     <div class="panel"><div class="panel-hdr"><span class="panel-title">不良原因排行（檢驗筆數）</span></div>
-      <div style="padding:12px">${reasons.length?reasons.map(([k,v])=>`<div style="display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border-bottom:1px solid var(--border)"><b>${escapeHtml(k)}</b><span class="badge">${v}</span></div>`).join(''):'<div style="padding:22px;text-align:center;color:var(--green2)">目前沒有不良原因資料</div>'}</div>
+      <div style="padding:12px">${reasons.length?reasons.map(([k,v])=>`<button type="button" class="btn btn-ghost qc-reason" data-qc-report-scope="reason" data-reason="${escapeHtml(k)}" onclick="openQCReportScope(this)"><b>${escapeHtml(k)}</b><span class="badge">${v} 筆 ›</span></button>`).join(''):'<div style="padding:22px;text-align:center;color:var(--green2)">目前沒有不良原因資料</div>'}</div>
     </div>
     <div class="panel"><div class="panel-hdr"><span class="panel-title">最近檢驗紀錄</span></div>
-      <div style="padding:12px">${allInspections.slice(0,10).map(x=>`<div style="display:flex;justify-content:space-between;gap:10px;padding:10px 12px;border-bottom:1px solid var(--border)"><div><b>${escapeHtml(x.no||'—')}</b><div style="font-size:.76rem;color:var(--text3)">${escapeHtml(x.matName||x.matCode||'—')} · ${escapeHtml(x.date||'—')}</div></div>${pill(x.result)}</div>`).join('')||'<div style="padding:22px;text-align:center;color:var(--text3)">尚無檢驗單</div>'}</div>
+      <div style="padding:12px">${allInspections.slice(0,10).map(x=>`<div style="display:flex;justify-content:space-between;gap:10px;padding:10px 12px;border-bottom:1px solid var(--border)"><div style="min-width:0;overflow-wrap:anywhere"><b>${escapeHtml(x.no||'—')}</b><div style="font-size:.76rem;color:var(--text3)">${escapeHtml(x.matName||x.matCode||'—')} · ${escapeHtml(x.date||'—')}</div></div><div>${pill(x.result)}<button type="button" class="btn btn-ghost btn-sm" data-qc-id="${escapeHtml(x.id||'')}" onclick="openQCRecordDetails(this.dataset.qcId)">查看明細</button></div></div>`).join('')||'<div style="padding:22px;text-align:center;color:var(--text3)">尚無檢驗單</div>'}</div>
     </div>
     <div class="panel"><div class="panel-hdr"><span class="panel-title">異常檢驗追查</span></div>
       <div style="padding:14px;line-height:1.8;color:var(--text2);font-size:.86rem">
@@ -26658,8 +26718,10 @@ function resetQCHistoryFilters(){
   renderTab('qc');
 }
 function qcHistoryMatches(row,query,material){
-  const q=String(query||'').trim().toLowerCase();
-  return !q||[row.no,row.orderRef,row.matName,row.matCode,row.inspector,row.note,material?.name,material?.code].map(v=>String(v||'')).join(' ').toLowerCase().includes(q);
+  const norm=v=>String(v??'').normalize('NFKC').trim().toLowerCase();
+  const terms=norm(query).split(/\s+/);
+  const text=norm([row.no,row.orderRef,row.matName,row.matCode,row.inspector,row.note,row.badReason,row.handling,row.rejectReason,row.supplier,material?.name,material?.code].join(' '));
+  return terms.every(term=>text.includes(term));
 }
 function renderQCTab(){
   if(QC_SUB==='history')QC_SUB='inspect';
@@ -26820,7 +26882,10 @@ function renderQCTab(){
     }
     const inspections = allInspections;
     const historySearch=qcHistorySearchState();
-    const searchBar=`<div class="filter-bar" style="margin-bottom:10px"><label for="qcHistorySearch">搜尋檢驗紀錄</label><input class="inp" id="qcHistorySearch" style="flex:1;min-width:150px" placeholder="檢驗單號、關聯單號、料號或人員" value="${escapeHtml(historySearch.draft)}" oninput="qcHistorySearchState().draft=this.value" oncompositionstart="this._composing=true" oncompositionend="this._composing=false;qcHistorySearchState().draft=this.value" onkeydown="if(event.key==='Enter'&&!event.isComposing&&!this._composing){event.preventDefault();applyQCHistorySearch()}"><button class="btn btn-blue btn-sm" onclick="applyQCHistorySearch()">搜尋</button><button class="btn btn-ghost btn-sm" onclick="resetQCHistoryFilters()">清除搜尋與結果／類型篩選</button><span style="width:100%;font-size:.72rem;color:var(--text3)">按 Enter 或搜尋套用；僅搜尋目前已載入的 ${qcRangeLabel} 紀錄，清除篩選會保留時間範圍。</span></div>`;
+    const scope=historySearch.report;
+    const scopeLabel=scope&&({pass:'通過（含條件通過）',fail:'不通過',review:'異常追查',month:'範圍內本月檢驗',reason:'不良原因 · '+scope.reason})[scope.kind];
+    const scopeBar=scopeLabel?`<div class="source-strip" id="qcScopeBar"><b>品管報表 · ${escapeHtml(scopeLabel)}</b>僅列正式檢驗紀錄<button type="button" class="btn btn-ghost btn-sm" onclick="selectQCSub('report')">返回報表</button><button type="button" class="btn btn-ghost btn-sm" onclick="resetQCHistoryFilters()">清除報表條件</button></div>`:'';
+    const searchBar=`<div class="filter-bar" style="margin-bottom:10px"><label for="qcHistorySearch">搜尋檢驗紀錄</label><input class="inp" id="qcHistorySearch" style="flex:1;min-width:150px" placeholder="單號、料號、人員、原因，可用空白組合" value="${escapeHtml(historySearch.draft)}" oninput="qcHistorySearchState().draft=this.value" oncompositionstart="this._composing=true" oncompositionend="this._composing=false;qcHistorySearchState().draft=this.value" onkeydown="if(event.key==='Enter'&&!event.isComposing&&!this._composing){event.preventDefault();applyQCHistorySearch()}"><button class="btn btn-blue btn-sm" onclick="applyQCHistorySearch()">搜尋</button><button class="btn btn-ghost btn-sm" onclick="resetQCHistoryFilters()">清除搜尋與結果／類型篩選</button><span style="width:100%;font-size:.72rem;color:var(--text3)">按 Enter 或搜尋套用；僅搜尋目前已載入的 ${qcRangeLabel} 紀錄，清除篩選會保留時間範圍。</span></div>`;
     const _qcDateOpts=[['30','近30天'],['14','近14天'],['7','近7天'],['90','近3個月'],['0','全部（較慢）']];
     const _qcKindOpts=[
       ['all','全部'],
@@ -26844,6 +26909,7 @@ function renderQCTab(){
       return 'manual';
     }
     function insFilter(ins){
+      if(scope&&!qcReportMatches(ins,scope))return false;
       if(!qcHistoryMatches(ins,historySearch.q))return false;
       if(QC_FILTER==='pass' && ins.result!=='通過' && ins.result!=='條件通過') return false;
       if(QC_FILTER==='fail' && ins.result!=='不通過') return false;
@@ -26864,17 +26930,17 @@ function renderQCTab(){
       const [label,bg,color]=map[kind]||['其他','rgba(148,163,184,.12)','var(--text2)'];
       return `<span style="display:inline-block;padding:2px 8px;border-radius:999px;font-size:.68rem;font-weight:800;background:${bg};color:${color}">${label}</span>`;
     }
-    function insRow(ins){ const kind=qcInspectionKind(ins); return `<tr>
-      <td style="font-family:monospace;font-size:0.6875rem">${escapeHtml(ins.no||'—')}</td>
-      <td>${insTypeBadge(kind)}</td>
-      <td style="font-size:0.6875rem">${escapeHtml(ins.orderRef||'—')}</td>
-      <td style="font-size:0.6875rem">${escapeHtml(ins.matName||ins.matCode||'—')}</td>
-      <td style="font-family:monospace">${Number(ins.qtyAct)||0}/${Number(ins.qtyReq)||0}</td>
-      <td style="font-family:monospace;color:var(--red)">${Number(ins.qtyBad)||0}</td>
-      <td><span style="font-size:0.6875rem;font-weight:600;color:${statusColors[ins.result]||'var(--text3)'}">${escapeHtml(ins.result||'—')}</span></td>
-      <td style="font-size:0.6875rem;color:var(--text3)">${escapeHtml(ins.date||'—')}</td>
-      <td style="font-size:0.6875rem">${escapeHtml(ins.inspector||'—')}</td>
-      <td><button type="button" class="btn btn-ghost btn-sm" data-qc-id="${escapeHtml(ins.id||'')}" onclick="openQCRecordDetails(this.dataset.qcId)">查看明細</button></td>
+    function insRow(ins){ const kind=qcInspectionKind(ins); const product=[...new Set([ins.matCode,ins.matName].filter(Boolean))].join(' · ');return `<tr>
+      <td data-label="檢驗單號" style="font-family:monospace;font-size:0.6875rem">${escapeHtml(ins.no||'—')}</td>
+      <td data-label="類型">${insTypeBadge(kind)}</td>
+      <td data-label="關聯單號" style="font-size:0.6875rem">${escapeHtml(ins.orderRef||'—')}</td>
+      <td data-label="品項" style="font-size:0.6875rem">${escapeHtml(product||'—')}</td>
+      <td data-label="實／應檢" style="font-family:monospace">${Number(ins.qtyAct)||0}/${Number(ins.qtyReq)||0}</td>
+      <td data-label="不良" style="font-family:monospace;color:var(--red)">${Number(ins.qtyBad)||0}</td>
+      <td data-label="結果"><span style="font-size:0.6875rem;font-weight:600;color:${statusColors[ins.result]||'var(--text3)'}">${escapeHtml(ins.result||'—')}</span></td>
+      <td data-label="日期" style="font-size:0.6875rem;color:var(--text3)">${escapeHtml(ins.date||'—')}</td>
+      <td data-label="人員" style="font-size:0.6875rem">${escapeHtml(ins.inspector||'—')}</td>
+      <td data-label="查閱"><button type="button" class="btn btn-ghost btn-sm" data-qc-id="${escapeHtml(ins.id||'')}" onclick="openQCRecordDetails(this.dataset.qcId)">查看明細</button></td>
     </tr>`; }
     function inboundHistoryRow(i){
       const mat=mats.find(m=>m.id===i.matId);
@@ -26892,7 +26958,7 @@ function renderQCTab(){
     const thead = `<tr><th>檢驗單號</th><th>類型</th><th>關聯單號</th><th>品項</th><th>實/應檢</th><th>不良</th><th>結果</th><th>日期</th><th>人員</th><th></th></tr>`;
     const inboundHistoryHead = `<tr><th>入料單號</th><th>料件</th><th>數量</th><th class="hide-m">日期</th><th>狀態</th><th>查閱</th></tr>`;
     const linkedInboundNos=new Set(inspections.filter(i=>qcInspectionKind(i)==='inbound').map(i=>i.orderRef||'').filter(Boolean));
-    const extraDoneInbound=doneInbound.filter(i=>{
+    const extraDoneInbound=scope?[]:doneInbound.filter(i=>{
       if(QC_KIND!=='all'&&QC_KIND!=='inbound')return false;
       if(linkedInboundNos.has(i.no))return false;
       if(QC_FILTER==='pass'&&i.qcStatus!=='品檢通過')return false;
@@ -26905,20 +26971,20 @@ function renderQCTab(){
     if(ordIns.length){
       content += `<div class="panel" style="margin-bottom:12px">
         <div class="panel-hdr"><span class="panel-title">📋 訂單品管檢驗</span><span class="badge">${ordIns.length}</span></div>
-        <div class="table-wrap"><table>${thead}${ordIns.map(insRow).join('')}</table></div>
+        <div class="table-wrap"><table class="qc-work-table qc-history-grid">${thead}${ordIns.map(insRow).join('')}</table></div>
       </div>`;
     }
     if(ibIns.length){
       const allIbOther = [...ibIns];
       content += `<div class="panel">
         <div class="panel-hdr"><span class="panel-title">📥 入料品管檢驗</span><span class="badge">${allIbOther.length}</span></div>
-        <div class="table-wrap"><table>${thead}${allIbOther.map(insRow).join('')}</table></div>
+        <div class="table-wrap"><table class="qc-work-table qc-history-grid">${thead}${allIbOther.map(insRow).join('')}</table></div>
       </div>`;
     }
     if(otherIns.length){
       content += `<div class="panel">
         <div class="panel-hdr"><span class="panel-title">🔬 手動 / 開發 / 臨時品檢</span><span class="badge">${otherIns.length}</span></div>
-        <div class="table-wrap"><table>${thead}${otherIns.map(insRow).join('')}</table></div>
+        <div class="table-wrap"><table class="qc-work-table qc-history-grid">${thead}${otherIns.map(insRow).join('')}</table></div>
       </div>`;
     }
     if(extraDoneInbound.length){
@@ -26931,7 +26997,7 @@ function renderQCTab(){
     if(!content) content = `<div class="panel"><div style="padding:28px;text-align:center;color:var(--text3)">目前沒有符合條件的檢驗紀錄<div style="margin-top:10px"><button class="btn btn-ghost btn-sm" onclick="resetQCHistoryFilters()">清除搜尋與結果／類型篩選</button></div></div></div>`;
 
     const resultSummary=`<div class="source-strip" aria-live="polite"><span>符合：正式檢驗 ${filteredInspections.length} 筆／舊入料補充 ${extraDoneInbound.length} 筆；已載入正式檢驗 ${inspections.length} 筆。${historySearch.q?' 搜尋：'+escapeHtml(historySearch.q):''}</span></div>`;
-    return qcBrief+_notionBar+tabs+searchBar+filterBar+resultSummary+content;
+    return qcBrief+_notionBar+tabs+scopeBar+searchBar+filterBar+resultSummary+content;
   }
 
   QC_SUB='inspect';
@@ -28099,7 +28165,11 @@ async function syncInboundStock(id, matId, qty){
   const mat = mats.find(m=>m.id===matId);
   if(!mat){ showToast('找不到對應料件','warn'); return; }
 
-  const newStock = (mat.stock||0) + parseInt(qty);
+  const receiptQty=Number(inbound.qty);
+  if(!Number.isFinite(receiptQty)||receiptQty<=0||inbound.matId!==matId||receiptQty!==Number(qty)){
+    showToast('料件或入料數量不符，請重新讀取入料單後核對','warn');return;
+  }
+  const newStock = Number(mat.stock||0) + receiptQty;
   if(!confirm(`確認同步庫存？
 料件：${mat.name}
 目前庫存：${mat.stock}
@@ -28122,7 +28192,7 @@ async function syncInboundStock(id, matId, qty){
     const saved=mapSupabaseInbound(data.row);
     const statusSync=await updateInboundNotionMirror(saved);
     const materialSync=await mirrorInboundMaterialStock(saved,data.after_stock);
-    await logStockChangeQuietly(matId,mat.name,mat.code||'','手動同步入庫',parseInt(qty),data.before_stock,data.after_stock,inbound.no||id,ROLE);
+    if(!data.duplicate)await logStockChangeQuietly(matId,mat.name,mat.code||'','手動同步入庫',confirmedInboundQty(saved),data.before_stock,data.after_stock,inbound.no||id,ROLE);
     await refreshAffectedData({core:true,label:'庫存已更新'});
     showToast(
       statusSync.pending||materialSync.pending
@@ -28561,6 +28631,11 @@ async function batchApproveInboundQC(opts={}){
   }
 }
 
+function confirmedInboundQty(receipt){
+  const qty=Number(receipt.qty);
+  if(!Number.isFinite(qty)||qty<=0)throw new Error('入料回執缺少有效數量，請核對原單，不要重送');
+  return qty;
+}
 function openInboundApprovePreflight(id,matId,qty,opts={}){
   const ib=inbounds.find(x=>x.id===id);
   const mat=mats.find(m=>m.id===matId);
@@ -28569,6 +28644,7 @@ function openInboundApprovePreflight(id,matId,qty,opts={}){
   const errors=[];
   if(!ib) errors.push('找不到入料單');
   if(!matId||!mat) errors.push('入料單未關聯可入庫料件');
+  if(ib&&(ib.matId!==matId||!Number.isFinite(need)||need<=0||need!==Number(ib.qty)))errors.push('料件或數量已變動，請重新讀取入料單');
   if(!ib?.supabaseId) errors.push('此筆為 Notion 唯讀備援資料，需恢復 Supabase 連線');
   if(ib?.stStatus==='已入庫') errors.push('此入料單已入庫，確認會由後端防重複處理');
   document.getElementById('modalInner').innerHTML=`<h3>入庫品檢通過預覽</h3>
@@ -28663,6 +28739,8 @@ async function approveQC(id,matId,qty,opts={}){
       };
     }
 
+    // Preserve the quantity on the committed receipt, including fractional units.
+    const receiptQty=confirmedInboundQty(savedInbound);
     // 2. 建立 Notion 品管檢驗單鏡像。
     const insProps = {
       '檢驗單號':   {title:[{text:{content:insNo}}]},
@@ -28670,8 +28748,8 @@ async function approveQC(id,matId,qty,opts={}){
       '檢驗類型':   {select:{name:'全檢'}},
       '品項名稱':   {rich_text:[{text:{content:ibMat}}]},
       '料件編號':   {rich_text:[{text:{content:ibCode}}]},
-      '應檢數量':   {number:parseInt(qty)||0},
-      '實檢數量':   {number:parseInt(qty)||0},
+      '應檢數量':   {number:receiptQty},
+      '實檢數量':   {number:receiptQty},
       '不良數量':   {number:0},
       '檢驗結果':   {select:{name:'通過'}},
       '檢驗人員':   {rich_text:[{text:{content:ROLE}}]},
@@ -28684,6 +28762,7 @@ async function approveQC(id,matId,qty,opts={}){
       await notionAPI('POST','pages',{parent:{database_id:DB.qcInspection}, properties:insProps}),
       `入料檢驗單 ${insNo}`
     );
+    if(!createdInspection.id)throw new Error('未取得檢驗單回執');
     if(opts.photos?.length){
       try{await uploadQCPhotosToNotion({
         photos:opts.photos,
@@ -28697,7 +28776,7 @@ async function approveQC(id,matId,qty,opts={}){
     logUserAction('品管通過',ibNo,ibMat||ibCode,ROLE);
     // 4. 庫存異動記錄
     const mat2=mats.find(m=>m.id===matId);
-    await logStockChangeQuietly(matId,mat2?.name||matId,mat2?.code||'','入料',parseInt(qty),stockMove.before,stockMove.after,ibNo,ROLE);
+    await logStockChangeQuietly(matId,mat2?.name||matId,mat2?.code||'','入料',receiptQty,stockMove.before,stockMove.after,ibNo,ROLE);
     // 5. 重整
     if(!opts.skipRefresh){
       await refreshAffectedData({core:true,tabs:['inbound'],label:'品檢與庫存已更新'});renderTab(CURRENT_TAB);
@@ -28713,7 +28792,7 @@ async function approveQC(id,matId,qty,opts={}){
   }catch(e){
     if(committed){
       console.error('approveQC post-commit refresh/log error:',e);
-      if(!opts.silent) showToast('⚠ 品檢與入庫已完成，但畫面更新失敗；請按同步鍵確認，勿重複通過','warn',8000);
+      if(!opts.silent) showToast('⚠ 品檢與入庫已完成，檢驗紀錄或畫面更新未確認。請同步核對原單，勿重複通過','warn',8000);
       return {
         ok:true,
         warning:e.message||String(e),
@@ -28764,6 +28843,7 @@ async function rejectQC(id,opts={}){
     committed=true;
     const savedInbound=mapSupabaseInbound(rejectResult.row);
     const mirror=await updateInboundNotionMirror(savedInbound);
+    const receiptQty=confirmedInboundQty(savedInbound);
 
     // 建立品管檢驗單記錄
     const insProps = {
@@ -28772,9 +28852,9 @@ async function rejectQC(id,opts={}){
       '檢驗類型':   {select:{name:'全檢'}},
       '品項名稱':   {rich_text:[{text:{content:ibMat}}]},
       '料件編號':   {rich_text:[{text:{content:ibCode}}]},
-      '應檢數量':   {number:parseInt(ib?.qty)||0},
-      '實檢數量':   {number:parseInt(ib?.qty)||0},
-      '不良數量':   {number:parseInt(ib?.qty)||0},
+      '應檢數量':   {number:receiptQty},
+      '實檢數量':   {number:receiptQty},
+      '不良數量':   {number:receiptQty},
       '檢驗結果':   {select:{name:'不通過'}},
       '檢驗人員':   {rich_text:[{text:{content:ROLE}}]},
       '料號入庫':   {checkbox:false},
@@ -28782,7 +28862,8 @@ async function rejectQC(id,opts={}){
       '處理方式':   {select:{name:'全數退回'}},
     };
     if(ibDate) insProps['檢驗日期']={date:{start:ibDate}};
-    const createdInspection=await notionAPI('POST','pages',{parent:{database_id:DB.qcInspection}, properties:insProps});
+    const createdInspection=assertNotionPage(await notionAPI('POST','pages',{parent:{database_id:DB.qcInspection}, properties:insProps}),'退回檢驗單');
+    if(!createdInspection.id)throw new Error('未取得檢驗單回執');
     if(opts.photos?.length){
       try{await uploadQCPhotosToNotion({
         photos:opts.photos,
@@ -28795,25 +28876,29 @@ async function rejectQC(id,opts={}){
     }
 
     // ── 同步建立品管不合格記錄（月份分頁）──
+    let failRecorded=false;
     try{
       const failProps = {
         '檢驗單號':   {title:[{text:{content:insNo}}]},
         '訂單號碼':   {rich_text:[{text:{content:ibNo}}]},
         '料件/品名':  {rich_text:[{text:{content:ibMat+(ibCode?` (${ibCode})`:'' )}}]},
-        '數量':       {number:parseInt(ib?.qty)||0},
+        '數量':       {number:receiptQty},
         '月份':       {select:{name:monthKey}},
         '狀態':       {select:{name:'待處理'}},
         '檢驗人員':   {rich_text:[{text:{content:ROLE}}]},
         '備註':       {rich_text:[{text:{content:noteText||'入料品管不合格，由 ERP 自動建立'}}]},
       };
       if(ibDate) failProps['檢驗日期']={date:{start:ibDate}};
-      await notionAPI('POST','pages',{parent:{database_id:DB.qcFail}, properties:failProps});
+      const failPage=assertNotionPage(await notionAPI('POST','pages',{parent:{database_id:DB.qcFail}, properties:failProps}),'不合格記錄');
+      if(!failPage.id)throw new Error('未取得不合格記錄回執');
+      failRecorded=true;
       console.log('[品管不合格] 記錄已建立');
     }catch(e2){ console.warn('品管不合格記錄建立失敗:', e2); }
 
     logUserAction('品管退回',ibNo,`${ibMat||ibCode} / ${reason} / 退回${returnTo}`,ROLE);
     await loadInbounds();renderTab(CURRENT_TAB);
     showToast(
+      !failRecorded?`已退回${returnTo}，不合格記錄尚未確認。請核對檢驗單 ${insNo}，勿重複退回`:
       mirror.pending
         ? `已標記不合格並退回${returnTo}；Notion 鏡像待自動補同步`
         : `已標記不合格，退回${returnTo}，檢驗單及不合格記錄已建立`,
@@ -28822,7 +28907,7 @@ async function rejectQC(id,opts={}){
   }catch(e){
     if(committed){
       console.error('rejectQC post-commit mirror/log error:',e);
-      showToast('⚠ 退回狀態已寫入 Supabase，但 Notion 記錄或畫面更新未完成；請按同步鍵確認','warn',8000);
+      showToast('⚠ 已退回，檢驗紀錄或畫面更新未確認。請同步核對原單，勿重複退回','warn',8000);
       return;
     }
     showToast('錯誤：'+e.message,'err');
