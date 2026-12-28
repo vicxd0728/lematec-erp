@@ -2681,23 +2681,34 @@ async function submitShipOrder(id){
 function openEditStock(id, name, cur){
   if(denyViewOnlyAction()) return;
   const matForEdit=mats.find(m=>m.id===id);
+  if(!matForEdit?.balanceVersion||!matForEdit.code||!Number.isFinite(matForEdit.stock)){
+    showToast('尚未讀到正式庫存版本，請先同步再修改。','warn');return;
+  }
+  cur=matForEdit.stock;
   name=name||matForEdit?.name||'料件';
   cur=(cur===undefined||cur===null)?(matForEdit?.stock||0):cur;
   document.getElementById('modalInner').innerHTML=`<h3>✏️ 修改庫存 — ${escapeHtml(name)}</h3>
   <div style="font-size:0.8125rem;color:var(--text2);margin-bottom:10px">目前：<b style="color:var(--text);font-size:1.25rem">${cur}</b> 個</div>
   <div style="margin-bottom:10px">
     <label style="font-size:0.625rem;color:var(--text2);display:block;margin-bottom:4px">修改後數量</label>
-    <input class="inp" type="number" id="newStock" value="${cur}" min="0">
+    <input class="inp" type="number" id="newStock" value="${cur}" min="0" inputmode="numeric">
+  </div>
+  <div style="margin-bottom:10px">
+    <label for="stockOperator">經手人（必填）</label>
+    <input class="inp" id="stockOperator" maxlength="48" autocomplete="off" placeholder="請填本人姓名">
+    <small>登入角色為 ${escapeHtml(ROLES[ROLE]?.label||ROLE)}，姓名由經手人填報。</small>
   </div>
   <div style="margin-bottom:12px">
     <label style="font-size:0.625rem;color:var(--red);display:block;margin-bottom:4px">✳ 修改原因（必填）</label>
-    <input class="inp" id="editStockReason" placeholder="請填寫修改原因，不可空白或只有特殊符號" style="border-color:rgba(239,68,68,.3)">
-    <div style="font-size:0.625rem;color:var(--text3);margin-top:4px">⚠ 修改後自動寫入庫存修改記錄</div>
+    <input class="inp" id="editStockReason" maxlength="500" placeholder="例如盤點差異、原單號及原因" style="border-color:rgba(239,68,68,.3)">
+    <div style="font-size:0.8rem;color:var(--text2);margin-top:6px">儲存後會保留交易憑證與異動明細。原單回料請使用原單流程。</div>
   </div>
   <div class="form-actions">
     <button class="btn btn-ghost" onclick="closeModal()">取消</button>
-    <button class="btn btn-blue" onclick="doEditStock('${id}')">💾 確認修改</button>
+    <button id="stockSetConfirm" class="btn btn-blue" onclick="doEditStock('${id}')">💾 確認修改</button>
   </div>`;
+  document.getElementById('newStock').stockTicket={id,role:ROLE,sku:normalizeSku(matForEdit.code),
+    before:cur,version:matForEdit.balanceVersion,operation:crypto.randomUUID()};
   openModal();
 }
 
@@ -2708,34 +2719,52 @@ async function doEditStock(id, name, oldStock){
   const newVal=Number(rawValue);
   const reason = (document.getElementById('editStockReason')?.value||'').trim();
   if(rawValue===''||!Number.isSafeInteger(newVal)||newVal<0){showToast('庫存數量需為 0 以上整數','warn');return;}
+  const input=document.getElementById('newStock'),ticket=input?.stockTicket;
+  const operatorName=(document.getElementById('stockOperator')?.value||'').trim();
+  if(!/\p{L}/u.test(operatorName)){showToast('請填寫經手人姓名','warn');document.getElementById('stockOperator')?.focus();return;}
+  if(!ticket||ticket.busy||ticket.done)return;
+  if(ticket.before===newVal){showToast('數量未變更，沒有送出。','warn');return;}
   if(!reason || !/[一-龥a-zA-Z0-9]/.test(reason)){
     showToast('⚠ 請填寫修改原因（需包含中文或英數字）','warn');
     document.getElementById('editStockReason')?.focus();
     return;
   }
+  const signature=JSON.stringify([newVal,reason,operatorName]);
+  if(ticket.signature&&ticket.signature!==signature){showToast('上次送出結果未確認，請先查異動紀錄或按原內容重試。','warn');return;}
+  ticket.signature=signature;ticket.busy=true;
+  const submit=document.getElementById('stockSetConfirm');
+  if(submit)submit.disabled=true;
   showToast('正在提交正式庫存交易...','warn');
   let stockMove;
   try{
     stockMove=await applyInventorySetAndMirror(id,newVal,{
-      reason,
-      refNo:name,
+      reason,operatorName,ticket,
       sourceType:'manual_stock_edit',
       sourceId:id
     });
-  }catch(e){showToast('❌ 正式庫存未確認成功：'+e.message,'err');return;}
-  closeModal();
-  const editLogSaved=await _writeStockEditLog({
-      matId:id, matName:name, matCode:'',
+    ticket.done=true;
+  }catch(e){
+    ticket.busy=false;
+    if(submit)submit.disabled=false;
+    showToast('❌ 正式庫存未確認成功：'+e.message+' · ADJ-'+ticket.operation,'err',10000);return;
+  }
+  if(document.getElementById('newStock')===input)closeModal();
+  const editLogSaved=!stockMove.duplicate&&await _writeStockEditLog({
+      matId:id, matName:name, matCode:ticket.sku,
       changeType:'庫存數量修改',
       before:String(stockMove.before), after:String(stockMove.after),
-      delta:stockMove.delta, reason, operator:ROLE,
+      delta:stockMove.delta, reason, operator:ticket.role, receipt:stockMove.ref,operatorName,
   });
   const mat=mats.find(m=>m.id===id);
-  if(mat){mat.qty=stockMove.after;mat.stock=stockMove.after;}
+  if(mat&&mat.balanceVersion===ticket.version){
+    if(!stockMove.duplicate){mat.qty=stockMove.after;mat.stock=stockMove.after;}
+    mat.balanceVersion='';
+  }
   let refreshError='';
-  try{await refreshAffectedData({core:true,label:'庫存已更新'});}catch(e){refreshError=e.message||String(e);}
+  try{await refreshAffectedData({core:true,tabs:['stocklog'],label:'庫存已更新'});}catch(e){refreshError=e.message||String(e);}
   const pending=[stockMove.mirrorPending?'Notion 庫存鏡像待補同步':'',!editLogSaved?'修改記錄待核對':'',refreshError?'畫面重新讀取失敗，請手動同步':''].filter(Boolean);
-  showToast(`${pending.length?'⚠':'✅'} ${name} 正式庫存已更新 ${stockMove.before} → ${stockMove.after}${pending.length?'；'+pending.join('；'):'（原因已記錄）'}`,pending.length?'warn':'ok',9000);
+  const message=stockMove.duplicate?'已查到原交易，未重複修改':'正式庫存已更新';
+  showToast(`${name} ${message} ${stockMove.before} → ${stockMove.after} · ${stockMove.ref||''}${pending.length?'；'+pending.join('；'):'（原因已記錄）'}`,!editLogSaved||refreshError?'warn':'ok',9000);
 }
 
 function openInventoryBatchAdjust(){
@@ -7426,21 +7455,11 @@ function assertNotionPage(r, action='Notion 寫入'){
 async function updatePage(id,props,opts={}){
   const skipInventorySync=opts.skipInventorySync===true;
   const hasStockProp=props&&Object.prototype.hasOwnProperty.call(props,'目前庫存');
-  if(hasStockProp&&!skipInventorySync){
-    const nextStock=props['目前庫存']?.number;
-    if(nextStock!==undefined&&nextStock!==null&&!Number.isNaN(Number(nextStock))){
-      const stockTask=buildStockSetMirrorTask(id,nextStock,null);
-      if(stockTask?.payload?.sku) await postInventoryMirrorTask(stockTask);
-    }
-  }
+  if(hasStockProp&&!skipInventorySync)throw Error('請使用正式庫存交易流程，禁止直接覆寫庫存。');
   for(let i=0;i<3;i++){
     const r=await notionAPI('PATCH',`pages/${id}`,{properties:props});
     if(r?.object!=='error'){
       assertNotionPage(r,'更新 Notion 資料');
-      if(hasStockProp&&!skipInventorySync){
-        const nextStock=props['目前庫存']?.number;
-        scheduleInventoryMirrorSync(buildStockSetMirrorTask(id,nextStock,r));
-      }
       return r;
     }
     if(r.status===429&&i<2) await new Promise(res=>setTimeout(res,1000*(i+1)));
@@ -11114,11 +11133,6 @@ function buildMaterialCreateMirrorTask(page,props){
   const snap=materialSnapshotFromProps(page,props);
   return buildInventoryMirrorTask('upsert_material',snap);
 }
-function buildStockSetMirrorTask(pageId,nextStock,page){
-  if(nextStock===undefined||nextStock===null||Number.isNaN(Number(nextStock))) return null;
-  const snap=materialSnapshotFromState(pageId,page);
-  return buildInventoryMirrorTask('set_stock',{...snap,stock:Number(nextStock)});
-}
 function scheduleInventoryMirrorSync(task){
   if(!task||!task.payload?.sku) return;
   const queue=readInventoryMirrorQueue();
@@ -11374,43 +11388,28 @@ async function applyInventoryBatchAndMirror(changes,{reason='',refNo='',sourceTy
     return {items:output,duplicate:result.duplicate===true,idempotencyKey:batchKey};
   });
 }
-async function applyInventorySetAndMirror(pageId,nextStock,{reason='',refNo='',sourceType='',sourceId=''}={}){
-  const snap=materialSnapshotFromState(pageId,null);
-  if(!snap.sku) throw new Error('無法辨識料號，已停止庫存設定');
-  const stock=Number(nextStock);
-  if(!Number.isFinite(stock)||stock<0) throw new Error(`料號 ${snap.sku} 的庫存設定值無效`);
-  const lockKey=`set:${sourceType||'erp'}:${sourceId||refNo||''}:${pageId}:${stock}`;
-  return withInventoryAdjustLock(lockKey,async()=>{
+async function applyInventorySetAndMirror(pageId,nextStock,{reason='',sourceType='',operatorName='',ticket}={}){
+  const mat=mats.find(m=>m.id===pageId);
+  const sku=normalizeSku(mat?.code);
+  if(!sku||!ticket?.version||ticket.sku!==sku||ticket.id!==pageId||ticket.role!==ROLE||
+     !Number.isFinite(ticket.before)||!ticket.operation||!Number.isFinite(nextStock)||nextStock<0)
+    throw Error('原料件或庫存版本未確認，請重新同步後再開啟。');
+  if(nextStock===ticket.before)throw Error('數量未改變，不需送出。');
+  return withInventoryAdjustLock('set:'+pageId,async()=>{
     const result=await postInventoryAdjustTask({
-      ...snap,
-      stock,
-      reason,
-      ref_no:refNo,
-      source_type:sourceType,
-      source_id:sourceId,
-      operator_role:ROLE||localStorage.getItem('lr')||'',
-      display_name:localStorage.getItem('ldn')||'',
-      client_trace_id:`inv-set-${sourceType||'erp'}-${refNo||pageId}-${pageId}-${stock}-${Date.now()}-${Math.random().toString(36).slice(2,7)}`,
-      source_url:location.href,
+      sku:mat.code,notion_page_id:pageId,stock:nextStock,reason,source_type:sourceType,source_id:pageId,
+      operator_name:operatorName,operation_id:ticket.operation,expected_stock:ticket.before,
+      expected_balance_version:ticket.version
     });
-    const after=Number(result.after_stock);
-    const before=Number(result.before_stock)||0;
-    if(!Number.isFinite(after)) throw new Error(`Supabase 庫存回傳異常：${snap.sku}`);
-    let notionResult=null;
-    let mirrorPending=false;
-    let mirrorError='';
-    try{
-      notionResult=assertNotionPage(
-        await updatePage(pageId,{'目前庫存':{number:after}},{skipInventorySync:true}),
-        `Notion 庫存鏡像 ${snap.sku}`
-      );
-    }catch(e){
-      mirrorPending=true;
-      mirrorError=e.message||String(e);
-      queueInventoryNotionMirror(pageId,after,snap.sku,mirrorError);
-      console.warn(`Supabase 庫存已成功，Notion 鏡像待補同步：${snap.sku}`,e);
+    if(!result.transaction_id||!result.stock_log_id||result.ref_no!=='ADJ-'+ticket.operation||
+       result.before_stock!==ticket.before||result.after_stock!==nextStock)
+      throw Error('尚未收到完整憑證。請先核對原操作編號，勿另開一筆。');
+    // The durable outbox always projects the current balance. Never replay a stale mirror after a lost response.
+    if(sourceType==='duplicate_material_merge'&&!result.duplicate){
+      assertNotionPage(await updatePage(pageId,{'目前庫存':{number:nextStock}},{skipInventorySync:true}),'合併庫存鏡像');
     }
-    return {sku:snap.sku,before,after,delta:Number(result.delta)||after-before,notion:notionResult,mirrorPending,mirrorError};
+    return {sku,before:ticket.before,after:nextStock,delta:result.delta,ref:result.ref_no,
+      duplicate:result.duplicate===true,mirrorPending:true};
   });
 }
 let _inventoryNotionMirrorFlushing=false;
@@ -17246,6 +17245,8 @@ async function mergeDuplicateMaterialGroup(keepId,removeIds){
       allowNonzero:true,
       dryRun:true,
     });
+    const keep=keepLive.row.m;
+    if(keepLive.stock!==targetStock&&(!keep.balanceVersion||keep.stock!==keepLive.stock))throw Error('保留料件庫存版本未確認，請先重新同步。');
     // Include pages already archived by an interrupted run so any remaining references are still repaired.
     const migratedRefs=await migrateDuplicateMaterialReferences(keepId,requestedRemoveIds);
     if((keepLive?.stock||0)!==targetStock){
@@ -17253,6 +17254,7 @@ async function mergeDuplicateMaterialGroup(keepId,removeIds){
         reason:'重複料號合併庫存轉移',
         refNo:code,
         sourceType:'duplicate_material_merge',
+        ticket:{id:keepId,role:ROLE,sku:normalizeSku(keep.code),before:keepLive.stock,version:keep.balanceVersion,operation:crypto.randomUUID()},
         sourceId:keepId
       });
       keepLive.stock=stockMove.after;
@@ -17281,9 +17283,6 @@ async function mergeDuplicateMaterialGroup(keepId,removeIds){
         after:`封存 ${row.m.code||row.m.name}；合併至 ${plan.keep.m.code||plan.keep.m.name}`,
         delta:0,reason:`健康檢查合併重複料號；保留 ${keepId}`,operator:ROLE,
       });
-    }
-    if((keepLive?.stock||0)!==targetStock){
-      await logStockChange(keepId,plan.keep.m.name||'',plan.keep.m.code||'','合併重複料號',targetStock-(keepLive?.stock||0),keepLive?.stock||0,targetStock,code,ROLE);
     }
     logUserAction('健康檢查合併重複料號',code,`保留 ${plan.keep.m.code||plan.keep.m.name}；庫存 ${keepLive?.stock||0} → ${targetStock}；轉移 ${materialReferenceLabel(migratedRefs)}；Supabase 封存 ${archivedCount} 筆；Notion 待補同步 ${archivedResult.mirrorPending||0} 筆`,ROLE);
     await refreshAffectedData({core:true,tabs:['inbound'],background:false,label:'重複料號已合併'});
@@ -27660,7 +27659,7 @@ function openEditMat(mid){
 // ══════════════════════════════════════════════
 // 庫存修改記錄：寫入 Notion 📝 庫存修改記錄 資料庫
 // ══════════════════════════════════════════════
-async function _writeStockEditLog({matId, matName, matCode, changeType, before, after, delta, reason, operator}){
+async function _writeStockEditLog({matId, matName, matCode, changeType, before, after, delta, reason, operator, receipt, operatorName}){
   try{
     const today = new Date();
     const yr = today.getFullYear().toString().slice(2);
@@ -27680,6 +27679,7 @@ async function _writeStockEditLog({matId, matName, matCode, changeType, before, 
       '修改原因':  {rich_text:[{text:{content:reason||''}}]},
       '修改人員':  {rich_text:[{text:{content:operator||ROLE||''}}]},
     };
+    if(receipt)props['備註']={rich_text:[{text:{content:receipt+' · 經手人自填 '+operatorName}}]};
     if(typeof delta === 'number' && !isNaN(delta)) props['變化量']={number:delta};
     if(matId) props['料件連結']={url:`https://www.notion.so/${matId.replace(/-/g,'')}`};
 

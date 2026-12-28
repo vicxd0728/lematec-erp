@@ -2619,7 +2619,7 @@ async function erpInventoryBomMigrate(request, env, cors) {
         '/rest/v1/inventory_balances?on_conflict=organization_id,warehouse_id,material_id&select=id',
         {
           method: 'POST',
-          headers: {Prefer: 'resolution=merge-duplicates,return=representation'},
+          headers: {Prefer: 'resolution=ignore-duplicates,return=representation'},
           body: JSON.stringify(chunk),
         }
       );
@@ -2820,7 +2820,7 @@ async function erpInventoryBomUpsert(request, env, cors) {
       if (!material?.id) throw new Error(`Supabase material update failed: ${sku}`);
       materialBySku.set(sku, material);
       if (!current) {
-        await upsertSupabaseBalance(
+        await insertSupabaseBalanceIfMissing(
           env,
           organizationId,
           warehouseId,
@@ -3196,6 +3196,7 @@ async function erpInventorySync(request, env, cors) {
     const payload = task?.payload || {};
     const sku = cleanSku(payload.sku || payload.code || payload.name || '');
     if (!task?.kind) return resp400(cors, 'Missing inventory sync kind');
+    if (task.kind==='set_stock') return resp400(cors,'舊版庫存覆寫已停止，請同步並核對原異動，勿重送。');
     if (!sku) return resp400(cors, 'Missing inventory SKU');
 
     const context = await getSupabaseInventoryContext(env);
@@ -3222,9 +3223,7 @@ async function erpInventorySync(request, env, cors) {
     if (!material?.id) throw new Error(`Supabase material sync failed: ${sku}`);
 
     const stock = Number(payload.stock);
-    if (task.kind === 'set_stock' && Number.isFinite(stock)) {
-      await upsertSupabaseBalance(env, organization.id, warehouse.id, material.id, stock);
-    } else if (task.kind === 'upsert_material' && Number.isFinite(stock)) {
+    if (task.kind === 'upsert_material' && Number.isFinite(stock)) {
       // A delayed material-link retry must never reset stock that an inbound already committed.
       await insertSupabaseBalanceIfMissing(env, organization.id, warehouse.id, material.id, stock);
     }
@@ -3449,6 +3448,37 @@ async function erpAssemblyComplete(request, env, cors) {
   } catch(e) { return resp400(cors,e.message); }
 }
 
+async function inventorySetReceipt(request,env,cors,p,sku) {
+  const role=cleanText(request.headers.get('X-ERP-Role')).toLowerCase();
+  const merge=p.source_type==='duplicate_material_merge';
+  const operator=merge?'角色操作':cleanText(p.operator_name);
+  const reason=cleanText(p.reason);
+  const raw=canonicalNotionId(p.notion_page_id);
+  const page=raw.replace(/^(.{8})(.{4})(.{4})(.{4})(.+)$/,'$1-$2-$3-$4-$5');
+  if(!['vic','manager','sales','warehouse','purchase'].includes(role)||merge&&!['vic','manager'].includes(role))
+    return new Response(JSON.stringify({error:'此角色不能修改庫存'}),{status:403,headers:jh(cors)});
+  if(!isUuid(p.operation_id)||!isUuid(page)||canonicalNotionId(p.source_id)!==raw||
+     !Number.isFinite(p.expected_stock)||!Number.isFinite(Date.parse(p.expected_balance_version))||
+     !Number.isFinite(p.stock)||p.stock<0||p.stock>=1e12||(!merge&&!Number.isSafeInteger(p.stock))||
+     p.stock===p.expected_stock||p.allow_negative===true||p.delta!==undefined)
+    return resp400(cors,'修改資料不完整或數量沒有改變，請重新整理並核對最新庫存。');
+  if(!/\p{L}/u.test(operator)||operator.length>48||!/[一-龥a-zA-Z0-9]/.test(reason)||reason.length>500)
+    return resp400(cors,'請填寫經手人及修改原因。');
+  const {organization,warehouse}=await getSupabaseInventoryContext(env);
+  const material=await resolveSupabaseMaterial(env,organization.id,p,sku,false);
+  if(!material?.id||canonicalNotionId(material.notion_page_id)!==raw||cleanSku(material.sku)!==sku)
+    return resp400(cors,'原料件與料號不符，請重新整理後核對。');
+  const receipt=await supabaseFetch(env,'/rest/v1/rpc/erp_set_inventory_with_receipt',{
+    method:'POST',body:JSON.stringify({p_org:organization.id,p_warehouse:warehouse.id,p_material:material.id,
+      p_page:page,p_sku:material.sku,p_expected:p.expected_stock,p_version:p.expected_balance_version,
+      p_target:p.stock,p_op:p.operation_id,p_source:p.source_type,p_role:role,p_operator:operator,p_reason:reason})
+  });
+  if(!receipt?.transaction_id||!receipt.stock_log_id||receipt.material_id!==material.id||
+     receipt.ref_no!=='ADJ-'+p.operation_id||receipt.after_stock!==p.stock||receipt.before_stock!==p.expected_stock)
+    throw Error('SET_MISSING_LOG');
+  return respOK(cors,{...receipt,ok:true,sku,adjusted_at:taipeiISOString()});
+}
+
 async function erpInventoryAdjust(request, env, cors) {
   try {
     const body = await request.json();
@@ -3458,14 +3488,15 @@ async function erpInventoryAdjust(request, env, cors) {
     const sku = cleanSku(payload.sku || payload.code || payload.name || '');
     if(['corder_ship','corder_ship_bundle','corder_ship_recoverable'].includes(payload.source_type))return resp400(cors,'舊版 C端扣料已停止；請更新 ERP 並從原訂單核對續接，勿換號重建');
     const delta = Number(payload.delta);
-    const requestedStock = Number(payload.stock ?? payload.next_stock ?? payload.nextStock);
     if (!sku) return resp400(cors, 'Missing inventory SKU');
-    if (!Number.isFinite(delta) && !Number.isFinite(requestedStock)) {
-      return resp400(cors, 'Missing inventory delta or stock');
-    }
+    if(['manual_stock_edit','duplicate_material_merge'].includes(payload.source_type))
+      return await inventorySetReceipt(request,env,cors,payload,sku);
+    if(!Number.isFinite(delta)||delta===0||!cleanText(payload.idempotency_key)||payload.allow_negative===true||
+        cleanText(payload.idempotency_key).startsWith('erp-stock-set:'))
+      return resp400(cors,'缺少有效異動數量或操作編號，請更新 ERP 後再操作。');
 
     const context = await getSupabaseInventoryContext(env);
-    const shouldCreateMaterial = payload.source_type !== 'notion_conflict_resolution' && (Number.isFinite(delta) ? delta > 0 : Number.isFinite(requestedStock));
+    const shouldCreateMaterial = payload.source_type !== 'notion_conflict_resolution' && delta > 0;
     const material = await resolveSupabaseMaterial(
       env,
       context.organization.id,
@@ -3485,7 +3516,7 @@ async function erpInventoryAdjust(request, env, cors) {
       !cleanText(payload.expected_balance_version) || !Number.isFinite(Date.parse(payload.expected_balance_version)))) {
       return resp400(cors, 'Conflict adjustment requires original operation ID, quantity and balance version; refresh ERP');
     }
-    if (Number.isFinite(delta) && idempotencyKey && payload.allow_negative !== true) {
+    {
       const existingTx = await supabaseSingle(
         env,
         `/rest/v1/inventory_transactions?organization_id=eq.${encodeURIComponent(context.organization.id)}&idempotency_key=eq.${encodeURIComponent(idempotencyKey)}&select=id&limit=1`,
@@ -3516,16 +3547,6 @@ async function erpInventoryAdjust(request, env, cors) {
         transactionId: tx.id,
         duplicate: !!existingTx?.id,
       };
-    } else {
-      adjusted = await compareAndSwapSupabaseBalance(env, {
-        organizationId: context.organization.id,
-        warehouseId: context.warehouse.id,
-        materialId: material.id,
-        sku,
-        delta,
-        requestedStock,
-        allowNegative: payload.allow_negative === true,
-      });
     }
     return respOK(cors, {
       ok: true,
@@ -3540,7 +3561,8 @@ async function erpInventoryAdjust(request, env, cors) {
       adjusted_at: taipeiISOString(),
     });
   } catch (e) {
-    if (String(e.message).includes('ERP_INVENTORY_CONFLICT')) return new Response(JSON.stringify({error:'庫存已由其他操作更新，請重新比對後確認',code:'inventory_conflict'}),{status:409,headers:jh(cors)});
+    if (/ERP_INVENTORY_CONFLICT|SET_MATERIAL_CHANGED/.test(e.message)) return new Response(JSON.stringify({error:'庫存或料件已變更，請重新同步後核對，避免覆蓋其他操作。',code:'inventory_conflict'}),{status:409,headers:jh(cors)});
+    if (/SET_KEY_CONFLICT|SET_MISSING_LOG/.test(e.message)) return resp400(cors,'操作編號與原回執不一致，請先核對異動紀錄，勿重送。');
     return resp500(cors, e.message);
   }
 }
@@ -7482,20 +7504,6 @@ async function upsertSupabaseMaterial(env, organizationId, existing, payload) {
   return Array.isArray(data) ? data[0] : data;
 }
 
-async function upsertSupabaseBalance(env, organizationId, warehouseId, materialId, quantity) {
-  const data = await supabaseFetch(env, '/rest/v1/inventory_balances?on_conflict=organization_id,warehouse_id,material_id&select=id,quantity', {
-    method: 'POST',
-    headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
-    body: JSON.stringify({
-      organization_id: organizationId,
-      warehouse_id: warehouseId,
-      material_id: materialId,
-      quantity,
-    }),
-  });
-  return Array.isArray(data) ? data[0] : data;
-}
-
 async function insertSupabaseBalanceIfMissing(env, organizationId, warehouseId, materialId, quantity) {
   return supabaseFetch(env, '/rest/v1/inventory_balances?on_conflict=organization_id,warehouse_id,material_id&select=id,quantity', {
     method: 'POST',
@@ -7509,44 +7517,6 @@ async function insertSupabaseBalanceIfMissing(env, organizationId, warehouseId, 
   });
 }
 
-async function compareAndSwapSupabaseBalance(env, {
-  organizationId,
-  warehouseId,
-  materialId,
-  sku,
-  delta,
-  requestedStock,
-  allowNegative = false,
-}) {
-  for (let attempt = 0; attempt < 6; attempt += 1) {
-    let balance = await getSupabaseBalance(env, organizationId, warehouseId, materialId);
-    if (!balance?.id) {
-      await upsertSupabaseBalance(env, organizationId, warehouseId, materialId, 0);
-      balance = await getSupabaseBalance(env, organizationId, warehouseId, materialId);
-    }
-    if (!balance?.id) throw new Error(`Supabase inventory balance unavailable: ${sku}`);
-
-    const beforeStock = Number(balance.quantity || 0);
-    const afterStock = Number.isFinite(delta) ? beforeStock + delta : requestedStock;
-    if (!Number.isFinite(afterStock)) throw new Error(`Invalid inventory result for ${sku}`);
-    if (afterStock < 0 && !allowNegative) {
-      throw new Error(`Insufficient inventory for ${sku}: ${beforeStock} + (${Number.isFinite(delta) ? delta : afterStock - beforeStock}) would become ${afterStock}`);
-    }
-
-    const data = await supabaseFetch(
-      env,
-      `/rest/v1/inventory_balances?id=eq.${encodeURIComponent(balance.id)}&quantity=eq.${encodeURIComponent(String(balance.quantity))}&select=id,quantity`,
-      {
-        method: 'PATCH',
-        headers: { Prefer: 'return=representation' },
-        body: JSON.stringify({ quantity: afterStock }),
-      }
-    );
-    const saved = Array.isArray(data) ? data[0] : data;
-    if (saved?.id) return { beforeStock, afterStock: Number(saved.quantity) };
-  }
-  throw new Error(`Inventory changed concurrently for ${sku}; retry the operation`);
-}
 
 function cleanText(value) {
   return String(value ?? '').trim();

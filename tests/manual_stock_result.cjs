@@ -10,12 +10,13 @@ const code = html.slice(html.indexOf('async function doEditStock('), html.indexO
 function setup({apply, refresh, logSaved=true}={}) {
   const notices=[];
   let closed=0;
-  const values={newStock:'8',editStockReason:'實物盤點修正'};
-  const mat={id:'material-1',name:'Y-TEST',stock:5};
+  const values={newStock:'8',editStockReason:'實物盤點修正',stockOperator:'測試員'};
+  const input={get value(){return values.newStock;},stockTicket:{version:'qa',before:5,sku:'Y-TEST',role:'warehouse',operation:'qa-id'}};
+  const mat={id:'material-1',name:'Y-TEST',stock:5,balanceVersion:'qa'};
   const ctx=vm.createContext({
     mats:[mat],ROLE:'warehouse',
     denyViewOnlyAction:()=>false,
-    document:{getElementById:id=>({value:values[id],focus(){}})},
+    document:{getElementById:id=>id==='newStock'?input:({value:values[id],focus(){}})},
     showToast:(message,kind)=>notices.push({message,kind}),
     closeModal:()=>{closed++;},
     applyInventorySetAndMirror:apply||(async()=>({before:5,after:8,delta:3,mirrorPending:false})),
@@ -60,4 +61,27 @@ test('fractional stock is rejected before any write',async()=>{
   await s.ctx.doEditStock('material-1');
   assert.equal(calls,0);
   assert.match(s.notices.at(-1).message,/0 以上整數/);
+});
+
+test('identity required, double tap and lost reply preserve operation, changed retries blocked',async()=>{
+  const ids=[];
+  const s=setup({apply:async(id,v,{ticket})=>{
+    ids.push(ticket.operation);
+    if(ids.length===1)throw Error('timeout');
+    return {before:5,after:8,delta:3,ref:'ADJ-qa-id',duplicate:true};
+  }});
+  s.values.stockOperator=' ';
+  await s.ctx.doEditStock('material-1');
+  assert.equal(ids.length,0);
+  s.values.stockOperator='測試員';
+  await Promise.all([s.ctx.doEditStock('material-1'),s.ctx.doEditStock('material-1')]);
+  s.values.newStock='9';
+  await s.ctx.doEditStock('material-1');
+  assert.equal(ids.length,1);
+  s.values.newStock='8';
+  await s.ctx.doEditStock('material-1');
+  assert.deepEqual(ids,['qa-id','qa-id']);
+  assert.match(s.notices.at(-1).message,/未重複修改/);
+  assert.equal(s.mat.stock,5);
+  assert.equal(s.closed,1);
 });
