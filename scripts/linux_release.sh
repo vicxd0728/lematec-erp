@@ -14,12 +14,12 @@ export SUPABASE_ANON_KEY="isolated-linux-fixture"
 python3 - <<'PY'
 import pathlib,subprocess,textwrap
 s=pathlib.Path('.github/workflows/cloudflare-pages.yml').read_text()
-part=textwrap.dedent(s.split('- name: Prepare deploy assets')[1].split('run: |')[1].split('- name: Wait for complete Worker acceptance')[0]).strip()
+part=textwrap.dedent(s.split('- name: Prepare deploy assets')[1].split('run: |')[1]).strip()
 if not part.startswith('rm -rf _publish\n') or 'wrangler' in part:raise SystemExit('review packaging changes')
 subprocess.run(['bash','-euo','pipefail','-c',part.split('\n',1)[1]],check=True)
 PY
 python3 scripts/verify_erp_static.py | grep '"node_check": "passed"'
-python3 -m unittest tests.test_release_596 tests.test_verify_erp_static tests.test_daily_erp_quality
+python3 -m unittest tests.test_release_596 tests.test_release_597 tests.test_verify_erp_static tests.test_daily_erp_quality
 node --test tests/production_schedule_guard.cjs tests/instruction_cloud.cjs tests/picking_record_details.cjs
 for app in workstation manager live mes; do
   node scripts/build_floor_app.cjs "_app_$app" "$app"

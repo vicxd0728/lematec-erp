@@ -1,26 +1,21 @@
-name: Deploy ERP to Cloudflare Pages
+name: Verify ERP pages (manual checks only)
 
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
 
 jobs:
-  deploy:
+  verify:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      actions: read
-      deployments: write
 
     steps:
       - name: Checkout
         uses: actions/checkout@v5
 
-      - name: Require a fresh release number independent of the CI counter
+      - name: Read the archived version for offline verification
         run: |
-          python scripts/release_version.py --live
+          python scripts/release_version.py
           echo "ERP_PAGES_RUN_NUMBER=$(cat ERP_VERSION)" >> "$GITHUB_ENV"
 
       - name: Verify front-end actions and deploy assets
@@ -44,7 +39,7 @@ jobs:
           node --test tests/order_stock_identity.cjs
           node --test tests/stock_log_receipt_repair.cjs
           node --test tests/purchase_ledger.cjs
-          python -m unittest tests.test_daily_erp_quality tests.test_verify_erp_static tests.test_worker_acceptance
+          python -m unittest tests.test_release_596 tests.test_release_597 tests.test_daily_erp_quality tests.test_verify_erp_static tests.test_worker_acceptance
           python -m unittest tests.test_theme_palette tests.test_theme_assets tests.test_industrial_skin_assets tests.test_integrated_theme_skins
           python -m unittest tests.test_theme_surface_audit
           node --test tests/theme_picker.cjs tests/erp_board_regression.cjs
@@ -53,7 +48,7 @@ jobs:
       - name: Prepare deploy assets
         shell: bash
         env:
-          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          SUPABASE_ANON_KEY: isolated-linux-fixture
         run: |
           rm -rf _publish
           mkdir -p _publish
@@ -148,131 +143,3 @@ jobs:
             cp supabase/video_library/video_library_seed.json _publish/supabase/video_library/video_library_seed.json
           fi
           python scripts/release_paths.py _publish --source .
-
-      - name: Wait for complete Worker acceptance
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RELEASE_SHA: ${{ github.sha }}
-        run: python scripts/wait_worker_acceptance.py
-
-      - name: Verify Worker dependency matches this commit
-        shell: bash
-        run: |
-          python - <<'PY'
-          import json
-          import sys
-          import time
-          from urllib.request import Request, urlopen
-
-          base = "https://green-wave-c22f.vic-e93.workers.dev"
-          expected_sha = "${{ github.sha }}"
-          last = ""
-          for attempt in range(1, 121):
-              try:
-                  req = Request(f"{base}/api/version?pages_check={attempt}-{int(time.time())}", headers={"User-Agent": "lematec-erp-pages-worker-gate/1.0"})
-                  with urlopen(req, timeout=30) as res:
-                      version_body = res.read().decode("utf-8", "replace")
-                  version = json.loads(version_body)
-                  if version.get("deploy_sha") != expected_sha:
-                      last = version_body
-                      raise RuntimeError("Worker deploy SHA is not yet aligned with this Pages commit")
-
-                  for path in ("/api/health/public", "/api/inventory/versions", "/api/corder/number-state", "/api/video-library/list?limit=1"):
-                      req = Request(f"{base}{path}", headers={"User-Agent": "lematec-erp-pages-worker-gate/1.0"})
-                      with urlopen(req, timeout=30) as res:
-                          body = res.read().decode("utf-8", "replace")
-                      data = json.loads(body)
-                      if data.get("error") or data.get("ok") is False:
-                          last = body
-                          raise RuntimeError(f"Worker dependency failed: {path}")
-
-                  print("Worker dependency verified for this Pages commit.")
-                  sys.exit(0)
-              except Exception as exc:
-                  print(f"Worker dependency attempt {attempt} failed: {exc}")
-                  time.sleep(5)
-
-          print("::error::Worker dependency did not match this Pages commit")
-          print(last)
-          sys.exit(1)
-          PY
-
-      - name: Deploy to Cloudflare Pages
-        shell: bash
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: e933d3daf916cba77469f0b8a4202a8a
-        run: |
-          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
-            echo "::error::Missing GitHub secret CLOUDFLARE_API_TOKEN"
-            exit 1
-          fi
-          for station in workstation manager mes live; do
-            alias="$station"
-            if [ "$station" = workstation ]; then alias=floor; fi
-            output="_app_$station"
-            node scripts/build_floor_app.cjs "$output" "$station"
-            npx wrangler@latest pages deploy "$output" --project-name=lematec-erp --branch="$alias"
-            node scripts/verify_station_alias.cjs "$output" "$station" "$alias"
-          done
-          npx wrangler@latest pages deploy _app_ess --project-name=lematec-erp --branch=ess
-          node scripts/verify_station_alias.cjs _app_ess ess ess
-          npx wrangler@latest pages deploy _publish --project-name=lematec-erp --branch=main
-
-      - name: Verify production workstation entries and versions
-        run: |
-          python - <<'PY'
-          import os
-          import time
-          from pathlib import Path
-          from urllib.request import Request, urlopen
-
-          base = 'https://lematec-erp.pages.dev'
-          build_version = 'V.' + os.environ['ERP_PAGES_RUN_NUMBER']
-          expected_floor = Path('_publish/workstation/index.html').read_text(encoding='utf-8')
-          expected_manager = Path('_publish/manager/index.html').read_text(encoding='utf-8')
-          expected_live = Path('_publish/live/index.html').read_text(encoding='utf-8')
-          expected_mes = Path('_publish/mes/index.html').read_text(encoding='utf-8')
-          def get(path):
-              with urlopen(Request(base + path, headers={'User-Agent': 'lematec-floor-release/1.0'}), timeout=15) as response:
-                  return response.read().decode('utf-8')
-
-          instruction_path = '/erp-instructions.js?build=' + build_version
-          expected_instructions = Path('_publish/erp-instructions.js').read_text(encoding='utf-8')
-          for _ in range(10):
-              try:
-                  home = get('/workstation/?verify=' + str(time.time_ns()))
-                  scripts = ['/erp-workstation-floor.js?build=', '/erp-workstation.js?build=']
-                  floor_script = get(scripts[0] + build_version)
-                  workstation_script = get(scripts[1] + build_version)
-                  manager = get('/manager/?verify=' + str(time.time_ns()))
-                  manager_script = get('/manager/app.js?build=' + build_version)
-                  if (get('/live/?verify=' + str(time.time_ns())) == expected_live
-                      and get('/erp/?verify=' + str(time.time_ns())) == Path('_publish/erp/index.html').read_text(encoding='utf-8')
-                      and get('/manifest.webmanifest?verify=' + str(time.time_ns())) == Path('_publish/manifest.webmanifest').read_text(encoding='utf-8')
-                      and get('/pwa/install.js?verify=' + str(time.time_ns())) == Path('_publish/pwa/install.js').read_text(encoding='utf-8')
-                      and get('/mes/?verify=' + str(time.time_ns())) == expected_mes
-                      and all(get('/mes/'+asset+'?build='+build_version)==Path('_publish/mes/'+asset).read_text(encoding='utf-8') for asset in ('app.js','style.css'))
-                      and all(get('/live/'+asset+'?build='+build_version)==Path('_publish/live/'+asset).read_text(encoding='utf-8') for asset in ('app.js','style.css'))
-                      and home == expected_floor and 'id="floor-login-link"' in home and 'id="floor-code"' not in home
-                      and 'class="erp-home-link" href="/">返回 ERP</a>' in home
-                      and all(path + build_version in home for path in scripts)
-                      and instruction_path in home and get(instruction_path) == expected_instructions
-                      and get('/erp-instruction-pdf.js?build='+build_version) == Path('_publish/erp-instruction-pdf.js').read_text(encoding='utf-8')
-                      and '/api/workstation/access?view=floor' in floor_script
-                      and '/api/workstation/' in workstation_script
-                      and 'renderCheckpoints' in workstation_script and 'renderQc' in workstation_script
-                      and manager == expected_manager and 'data-manager-runtime="erp"' in manager
-                      and f'data-floor-build>ERP {build_version}</span>' in home
-                      and f'data-manager-version>ERP {build_version}</span>' in manager
-                      and 'id="return-erp"' in manager and '正式 ERP' in manager
-                      and '/api/manager/' in manager_script and 'X-ERP-Role' in manager_script):
-                      print('Standalone floor and formal manager entries verified for ' + build_version)
-                      break
-              except (OSError, UnicodeError):
-                  pass
-              time.sleep(4)
-          else:
-              raise SystemExit('Could not verify the standalone floor and formal manager entries')
-          PY

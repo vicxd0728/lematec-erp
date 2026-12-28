@@ -1,6 +1,6 @@
-# ERP V.596 發布與 CRM 沿用指南
+# ERP V.597 發布與 CRM 沿用指南
 
-主站、獨立子站、Worker 各有自己的基準與回復點。每次先從正式部署 ID 找到真正上線的 Git 提交，確認主線和在途發布。直傳版只推唯一 release 分支，禁止強推。GitHub 保存程式、限權 Drive 保存 git archive、Cloudflare Pages 發布經驗收的輸出。CRM 要保留既有發布鎖、保護分支、CI 與人員核准條件。本文件不授權變更 CRM。
+主站、獨立子站、Worker 各有自己的基準與回復點。每次先從正式部署 ID 找到真正上線的 Git 提交，確認主線和在途發布。先存唯一 release 分支，正式驗收後只准快轉 main 至同一提交，禁止強推。GitHub 保存程式、限權 Drive 保存 git archive、Cloudflare Pages 發布經驗收的輸出。CRM 要保留既有發布鎖、保護分支、CI 與人員核准條件。本文件不授權變更 CRM。
 
 ## 發布前
 1. 只在乾淨副本組建。ERP_VERSION 為可見整數版號，執行 `python -B scripts/release_version.py --live`，正式前重查。已上線就讀回，切勿重新發布。未來重新啟用 main 自動發布前，先納入所有正式 release 歷史，確認舊 workflow 不會覆蓋新版。
@@ -13,3 +13,9 @@
 ## 排程監控
 scripts/schedule_watch.py 每次只查 GitHub schedule 事件與 Cloudflare Cron 執行歷史。使用目前登入的 gh 和 Wrangler，執行時傳入 --gh、--wrangler 絕對路徑及 --out 本機私人目錄。每 15 分鐘由 Windows 工作排程器執行，勿隨 Pages 發布監控報表。index.html 顯示台灣時間，latest.json 供自動核對，history-YYYY-MM.jsonl 留存。執行出錯、逾時或未知返回 2。主機關機／使用者未登入時不能持續監控，報表過 35 分鐘提示過期。沒有外部通知或自動重送。停用可在工作排程器停用 LEMATEC ERP Schedule Watch，不會影響原始六條排程。
 GitHub 平台可能延後觸發，四條工作依腳本設定寬限 270 或 300 分鐘，Cloudflare 20 或 35 分鐘。寬限內顯示等待。最近成功表示平台回執，仍需核對實際產出、是否略過及漏批。CRM 採用時替換 repo、worker、排程與時間窗，按自己的執行鍵另查有效產出，不能以 ERP 的成功收據代替。
+
+## V.597 主線與歷史檢查
+- ERP 的 cloudflare-pages.yml、cloudflare-worker.yml 保持停用。移除推送觸發、發布、正式密鑰及資料庫套用步驟。兩檔保留手動驗證定義，四個業務排程獨立。不可用舊版 Actions 重跑部署。
+- 先用 check_release.py --snapshot 保存 baseline.json。封存並推送 release/erp-v版號後，於上傳前執行 python -B scripts/check_main_alignment.py --phase before --baseline 路徑。須確認兩個舊流程均停用且無在途工作，候選包含原 main 與 Pages 提交。再用 check_release.py 核對當前正式部署、主線及備份。
+- 直傳驗收後重跑 before，讀回 Pages SHA 等於測試 SHA 才以 git push origin 完整SHA:refs/heads/main 快轉。用 --phase aligned 及正式部署快照核對三處 SHA 一致。若有新提交、其他發布或回復，停止並重新整合，不可自動覆蓋。Worker 有獨立版本，沒有後端變更就不重發。
+- 監控回傳碼 3 表示本期正常或仍在寬限內，但歷史有缺口、延遲、失敗或多筆。GitHub 近七日按建立時間分時段，只看 main 排程，重試同 ID 計一筆。Cloudflare 近十八小時按預定時間。以當下 cron 回推，改過 cron 或跨期延遲時須核原紀錄。關機期間不會主動通知，久於回查範圍須另查。歷史警示不會觸發補跑。

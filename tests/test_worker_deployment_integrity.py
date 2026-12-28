@@ -14,32 +14,16 @@ def test_worker_exposes_deploy_version_endpoint():
     assert "deploy_sha: cleanText(env.ERP_DEPLOY_SHA || '')" in WORKER
 
 
-def test_worker_deploys_on_every_main_push_and_stamps_sha():
-    push_block = WORKER_WORKFLOW[WORKER_WORKFLOW.index("on:") : WORKER_WORKFLOW.index("jobs:")]
-    assert "branches:" in push_block
-    assert "paths:" not in push_block
-    assert "ERP_DEPLOY_SHA" in WORKER_WORKFLOW
-    assert "GITHUB_SHA" in WORKER_WORKFLOW
-    assert "/api/version" in WORKER_WORKFLOW
-    assert "deploy_sha" in WORKER_WORKFLOW
+def test_no_cloudflare_publisher_in_actions():
+    for wf in (WORKER_WORKFLOW, PAGES_WORKFLOW):
+        assert wf.split("on:\n",1)[1].split("jobs:",1)[0].strip()=="workflow_dispatch:"
+        for forbidden in ("secrets.", "wrangler@", "deployments: write", " --apply", "pages deploy", "github.run_number"):
+            assert forbidden not in wf
+        assert "contents: read" in wf
 
 
-def test_pages_deploy_requires_worker_dependency_alignment():
-    assert "Verify Worker dependency matches this commit" in PAGES_WORKFLOW
-    assert "/api/version" in PAGES_WORKFLOW
-    assert "expected_sha = \"${{ github.sha }}\"" in PAGES_WORKFLOW
-    assert "deploy_sha" in PAGES_WORKFLOW
-    for route in (
-        "/api/health/public",
-        "/api/inventory/versions",
-        "/api/corder/number-state",
-        "/api/video-library/list?limit=1",
-    ):
-        assert route in PAGES_WORKFLOW
-
-
-def test_pages_publishes_only_after_worker_alignment():
-    assert PAGES_WORKFLOW.index('Verify Worker dependency matches this commit') < PAGES_WORKFLOW.index('name: Deploy to Cloudflare Pages')
-    assert 'time.time_ns()' in WORKER_WORKFLOW
-    assert 'range(1, 61)' in WORKER_WORKFLOW
-    assert WORKER_WORKFLOW.index('Test concurrent conflict transactions') < WORKER_WORKFLOW.index('Dry-run and apply additive conflict RPC') < WORKER_WORKFLOW.index('name: Deploy green-wave-c22f Worker')
+def test_offline_checks_retained():
+    assert "Test concurrent conflict transactions" in WORKER_WORKFLOW
+    assert "localhost:5432/erp_conflict_test" in WORKER_WORKFLOW
+    assert "scripts/release_paths.py _publish" in PAGES_WORKFLOW
+    assert "scripts/verify_erp_static.py" in PAGES_WORKFLOW

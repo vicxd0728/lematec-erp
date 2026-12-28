@@ -1,13 +1,10 @@
-name: Deploy ERP Worker
+name: Verify ERP worker (manual checks only)
 
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
 
 jobs:
-  deploy:
+  verify:
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -73,11 +70,6 @@ jobs:
       - name: Verify C-end kit stock and return behavior
         run: node --test tests/corder_bundle.cjs tests/corder_edit_number.cjs tests/corder_identity_guard.cjs tests/corder_reversal.cjs tests/manual_stock_result.cjs tests/stock_log_reference_filter.cjs tests/order_pick_purpose.cjs
 
-      - name: Verify existing login token before deployment
-        env:
-          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
-        run: python scripts/verify_worker_auth_readonly.py --stage preflight
-
       - name: Test concurrent conflict transactions in isolated PostgreSQL
         env:
           ERP_CAS_TEST_DB_URL: postgresql://postgres:isolated-test-only@localhost:5432/erp_conflict_test
@@ -100,170 +92,3 @@ jobs:
         env:
           ERP_SUPPLY_TEST_DB_URL: postgresql://postgres:isolated-supply-only@localhost:5433/erp_supply_guard_test
         run: python tests/run_supply_global_guard_postgres.py
-
-      - name: Dry-run and apply additive conflict RPC before Worker deployment
-        env:
-          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
-        run: python scripts/apply_inventory_conflict_rpc.py
-
-      - name: Apply S sales direct-component validation
-        env:
-          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
-        run: python scripts/apply_corder_self_component.py
-
-      - name: Install atomic pending-pick handoff guards
-        env:
-          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
-        run: python scripts/apply_shopee_pick_handoff.py
-
-      - name: Install supply-chain tracking schema
-        env:
-          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
-        run: python scripts/apply_supply_chain_v1.py
-
-      - name: Install inbound cancellation audit and concurrency guards
-        env:
-          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
-        run: python scripts/apply_inbound_cancel.py
-
-      - name: Install durable C-end reversal intents
-        env:
-          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
-        run: python scripts/apply_corder_reversal.py
-
-      - name: Install atomic C-end shipment identity guard
-        env:
-          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
-        run: python scripts/apply_corder_ship_identity.py
-
-      - name: Install original-order receipt and close guards
-        env:
-          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
-        run: python scripts/apply_order_stock_identity.py
-
-      - name: Install accounting-only purchase ledger schema
-        env:
-          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
-        run: python scripts/apply_purchase_ledger.py
-
-      - name: Install additive protected Note receipt transactions
-        env:
-          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
-        run: |
-          python - <<'PY'
-          import os
-          from pathlib import Path
-          import psycopg
-          with psycopg.connect(os.environ['SUPABASE_DB_URL'], connect_timeout=20) as db:
-              db.execute(Path('supabase/migrations/20261208_051_protected_note_receipts.sql').read_text(encoding='utf-8'))
-          PY
-
-      - name: Ensure the order waiting-for-material status exists
-        env:
-          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
-        run: python scripts/ensure_order_picking_status.py
-
-      - name: Deploy green-wave-c22f Worker
-        shell: bash
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: e933d3daf916cba77469f0b8a4202a8a
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-          ERP_WORKSTATION_SOURCE_TOKEN: ${{ secrets.NOTION_TOKEN }}
-          ERP_NOTE_HISTORY_GROUPS: ${{ secrets.ERP_NOTE_HISTORY_GROUPS }}
-          ERP_WI_BRIDGE_KEY: ${{ secrets.ERP_WI_BRIDGE_KEY }}
-          ERP_WI_GOOGLE: ${{ secrets.ERP_WI_GOOGLE }}
-        run: |
-          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
-            echo "::error::Missing GitHub secret CLOUDFLARE_API_TOKEN"
-            exit 1
-          fi
-          if ! grep -q '"SUPABASE_URL"' wrangler.green-wave.jsonc; then
-            echo "::error::wrangler.green-wave.jsonc must bind SUPABASE_URL before deploy"
-            exit 1
-          fi
-          python - <<'PY'
-          import json
-          import os
-          from pathlib import Path
-
-          path = Path("wrangler.green-wave.jsonc")
-          config = json.loads(path.read_text(encoding="utf-8"))
-          vars_block = config.setdefault("vars", {})
-          vars_block["ERP_DEPLOY_SHA"] = os.environ.get("GITHUB_SHA", "")
-          vars_block["ERP_DEPLOY_REF"] = os.environ.get("GITHUB_REF_NAME", "")
-          path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
-          PY
-          if [ -n "$SUPABASE_SERVICE_ROLE_KEY" ]; then
-            printf "%s" "$SUPABASE_SERVICE_ROLE_KEY" | npx wrangler@latest secret put SUPABASE_SERVICE_ROLE_KEY --config wrangler.green-wave.jsonc
-          elif npx wrangler@latest secret list --config wrangler.green-wave.jsonc | grep -q '"name": "SUPABASE_SERVICE_ROLE_KEY"'; then
-            echo "Cloudflare Worker already has SUPABASE_SERVICE_ROLE_KEY."
-          else
-            echo "::error::SUPABASE_SERVICE_ROLE_KEY is missing from both GitHub and the Cloudflare Worker."
-            exit 1
-          fi
-          if [ -z "$ERP_WORKSTATION_SOURCE_TOKEN" ]; then
-            echo "::error::Existing ERP order credential is required for standalone workstation reads."
-            exit 1
-          fi
-          printf "%s" "$ERP_WORKSTATION_SOURCE_TOKEN" | npx wrangler@latest secret put WORKSTATION_NOTION_TOKEN --config wrangler.green-wave.jsonc
-          if [ -n "$ERP_NOTE_HISTORY_GROUPS" ]; then
-            printf "%s" "$ERP_NOTE_HISTORY_GROUPS" | npx wrangler@latest secret put ERP_NOTE_HISTORY_GROUPS --config wrangler.green-wave.jsonc
-          fi
-          if [ -n "$ERP_WI_BRIDGE_KEY" ]; then
-            printf "%s" "$ERP_WI_BRIDGE_KEY" | npx wrangler@latest secret put ERP_WI_BRIDGE_KEY --config wrangler.green-wave.jsonc
-          fi
-          if [ -n "$ERP_WI_GOOGLE" ]; then
-            printf "%s" "$ERP_WI_GOOGLE" | npx wrangler@latest secret put ERP_WI_GOOGLE --config wrangler.green-wave.jsonc
-          fi
-          npx wrangler@latest deploy --config wrangler.green-wave.jsonc
-
-      - name: Verify production Worker Supabase health
-        shell: bash
-        run: |
-          python - <<'PY'
-          import json
-          import sys
-          import time
-          from urllib.request import Request
-          from urllib.request import urlopen
-
-          base = "https://green-wave-c22f.vic-e93.workers.dev"
-          last = ""
-          for attempt in range(1, 61):
-              try:
-                  version_url = f"{base}/api/version?deploy_check={time.time_ns()}"
-                  health_url = f"{base}/api/health/public?deploy_check={time.time_ns()}"
-                  req = Request(version_url, headers={"User-Agent": "lematec-erp-worker-deploy-health/1.0"})
-                  with urlopen(req, timeout=30) as res:
-                      body = res.read().decode("utf-8", "replace")
-                  data = json.loads(body)
-                  if data.get("deploy_sha") != "${{ github.sha }}":
-                      last = body
-                      raise RuntimeError("Worker deploy SHA does not match this GitHub run")
-                  req = Request(health_url, headers={"User-Agent": "lematec-erp-worker-deploy-health/1.0"})
-                  with urlopen(req, timeout=30) as res:
-                      body = res.read().decode("utf-8", "replace")
-                  data = json.loads(body)
-                  checks = {item.get("name"): item for item in data.get("public_checks", [])}
-                  inventory_ok = checks.get("inventory_versions", {}).get("status") == "ok"
-                  corder_ok = checks.get("corder_sequence", {}).get("status") == "ok"
-                  if data.get("ok") and inventory_ok and corder_ok:
-                      print("Production Worker Supabase health verified.")
-                      sys.exit(0)
-                  last = body
-              except Exception as exc:
-                  last = repr(exc)
-              print(f"Health check attempt {attempt} not ready; retrying...")
-              time.sleep(5)
-          print("::error::Production Worker Supabase health failed after deploy")
-          print(last)
-          sys.exit(1)
-          PY
-
-      - name: Verify existing token on deployed protected API
-        env:
-          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
-        run: |
-          python scripts/verify_worker_auth_readonly.py --stage deployed
-          python scripts/verify_inventory_period_report.py
