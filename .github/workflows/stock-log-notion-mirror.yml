@@ -1,8 +1,7 @@
 name: Repair stock log Notion mirror
 
 on:
-  schedule:
-    - cron: "17 */6 * * *"
+  # Retired. Re-enable only after disabling the corresponding Worker trigger.
   workflow_dispatch:
 
 jobs:

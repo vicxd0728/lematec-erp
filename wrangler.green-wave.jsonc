@@ -3,12 +3,13 @@
   "name": "green-wave-c22f",
   "main": "erp-worker-entry.mjs",
   "compatibility_date": "2026-06-08",
-  "triggers": {"crons": ["*/10 0-9 * * *","7,37 * * * *"]},
+  "triggers": {"crons": ["*/10 0-9 * * *","7,37 * * * *","12 */6 * * *","17 */6 * * *","52 * * * *"]},
   "durable_objects": {
     "bindings": [{"name": "PRODUCTION_SCHEDULE_GUARD", "class_name": "ProductionScheduleGuard"}]
   },
   "migrations": [{"tag": "production-schedule-v1", "new_sqlite_classes": ["ProductionScheduleGuard"]}],
   "vars": {
+    "ERP_CRON_START": "2026-12-28T06:00:00Z",
     "SUPABASE_URL": "https://hemqintfrvsdoplbzanx.supabase.co"
   }
 }

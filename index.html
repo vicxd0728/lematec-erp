@@ -2359,6 +2359,7 @@ html[data-theme="warm"] #themePanel{
     </div>
   </div>
   <div class="role-nav" id="roleNav"></div>
+  <div id="cronNotice" role="alert"></div>
   <div class="content" id="mainContent"></div>
 </div>
 
@@ -8182,6 +8183,7 @@ async function endErpRole(keepKey){
     showToast('請先完成或關閉目前的表單，再切換角色。','warn');return;
   }
   endingRole=true;
+  stopCronNotice();
   stopAutoSync();stopLiveClock();
   if(_onlineTimer){clearInterval(_onlineTimer);_onlineTimer=null;}
   document.getElementById('app').style.display='none';
@@ -8297,6 +8299,7 @@ function initOnlineTracking(){
 
 async function startApp(){
   resetRoleSessionRefreshState();
+  startCronNotice();
   document.getElementById('loginScreen').style.display='none';
   document.getElementById('app').style.display='flex';
   updateLiveClock();
@@ -12851,6 +12854,78 @@ async function repairOrderMisusedQcStatus(){
   showToast(`✅ 訂單狀態修復完成：${ok} 張${fail?`，失敗 ${fail} 張`:''}`,'ok');
 }
 
+// V.598: server-generated receipts only. Never replay jobs from a browser.
+let cronSnapshot=null,cronTimer=0,cronEpoch=0,cronPending=false;
+function stopCronNotice(){
+  ++cronEpoch;clearInterval(cronTimer);cronSnapshot=null;cronPending=false;
+  document.getElementById('cronNotice')?.replaceChildren();
+}
+function startCronNotice(){
+  stopCronNotice();
+  if(!isAdminRole())return;
+  refreshCronNotice();
+  cronTimer=setInterval(()=>{if(!document.hidden)refreshCronNotice()},300000);
+}
+const cronName=j=>j.job==='mirror'?'異動鏡像':'影片庫同步';
+function cronTime(t){
+  return Number.isFinite(t)?new Date(t+28800000).toISOString().slice(5,16).replace('T',' '):'—';
+}
+function cronIssue(j,now){
+  const row=j.history[0];
+  if(now>=j.start+2*3600000&&(!j.alarmCheck||now-j.alarmCheck.at>90*60000))return '巡檢回執逾時';
+  if(!row)return '';
+  return ({missing:'未收到觸發紀錄',timeout:'執行逾時',review:'待人工核對',failed:'執行失敗'})[row.state]||'';
+}
+function cronRow(j,r){
+  const label=({success:'完成',failed:'執行失敗',review:'待核對',running:'執行中',missing:'無回執',waiting:'等待觸發',timeout:'逾時'})[r.state]||'待確認';
+  const c=r.counts||{},num=x=>Number.isSafeInteger(x)?x:'—';
+  const detail=j.job==='mirror'?'查核 '+num(c.checked)+' 筆交易 · 補明細 '+num(c.details)+' · 補鏡像 '+num(c.created)+' · 沿用 '+num(c.linked)+' · 待核 '+num(c.review):'讀取 '+num(c.videos)+' 部 · 已核對 '+num(c.verified)+' 部';
+  const warn=['failed','review','missing','timeout'].includes(r.state);
+  const why=({UNCERTAIN_WRITE:'未收到建頁回執，已阻擋重送',LINK_CLAIMED:'該頁已連到其他明細',LINK_READBACK:'關聯尚未核實',
+    DETAIL_LIMIT:'待補明細超過 100 筆',DETAIL_READBACK:'操作明細尚有缺漏',MIRROR_CONFLICT:'原始紀錄不一致',MIRROR_AMBIGUOUS:'有多筆相似紀錄',
+    CATALOG_PARTIAL:'來源筆數異常減少，已停止匯入',CATALOG_READBACK:'已送出，回讀數量不符',CHECK_SERVICE:'服務連線或執行異常'})[r.reason]||
+    (c.overflow?'待處理超過單批上限':String(r.reason||'').startsWith('NOTION_')?'Notion 查詢或寫入未確認':r.reason?'來源資料未確認':'');
+  return '<div style="padding:9px 0;border-top:1px solid var(--border)"><b>'+cronTime(r.slot)+'　'+label+'</b>'+
+   (r.ended?'<div>結束 '+cronTime(r.ended)+' · '+detail+'</div>':'')+
+   (warn?'<div>'+(why?why+' · ':'')+(j.job==='mirror'?'請核對原交易、操作明細及 Notion 頁，勿重複扣庫。':'請核對頻道來源與影片庫回執，勿重複匯入。')+'</div>':'')+'</div>';
+}
+function cronPanel(){
+  if(!isAdminRole())return '';
+  const data=cronSnapshot;
+  const body=!data?'正在讀取雲端回執…':data.error?'目前無法確認排程狀態，請檢查連線再更新。':data.jobs.map(j=>{
+    const issue=cronIssue(j,data.checked),older=j.history.slice(1);
+    const issues=older.filter(r=>['failed','review','timeout','missing'].includes(r.state)).length;
+    return '<section style="min-width:0;padding:12px;border:1px solid var(--border);border-radius:12px;overflow-wrap:anywhere"><strong>'+cronName(j)+'</strong>'+
+     (issue==='巡檢回執逾時'?'<div class="info-box info-warn">'+issue+'</div>':'')+
+     (j.history.length?cronRow(j,j.history[0]):'<p>等待首次執行</p>')+
+     '<div>下次 '+cronTime(j.next)+' · 最近巡檢 '+cronTime(j.alarmCheck?.at)+'</div>'+
+     (older.length?'<details><summary style="cursor:pointer;padding:12px 0">歷史回執 '+older.length+' 期 · 異常 '+issues+'</summary>'+older.map(r=>cronRow(j,r)).join('')+'</details>':'')+'</section>';
+  }).join('');
+  return '<div class="panel" id="cronPanel"><div class="panel-hdr"><span class="panel-title">雲端排程 · 台灣時間</span><button class="btn btn-ghost btn-sm" onclick="refreshCronNotice()">更新回執</button></div><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr));padding:12px;gap:12px">'+body+'</div></div>';
+}
+async function refreshCronNotice(){
+  if(cronPending||!TOKEN||!isAdminRole())return;
+  const epoch=cronEpoch;
+  cronPending=true;
+  let next;
+  try{
+    const res=await fetch(PROXY+'/api/health/maintenance',{headers:erpWorkerHeaders(),cache:'no-store',signal:AbortSignal.timeout(18000)});
+    next=await res.json();
+    if(!res.ok||!next.ok||next.jobs.length!==2||!next.jobs.every(j=>Array.isArray(j.history)))throw Error();
+  }catch{next={error:true}}
+  if(epoch!==cronEpoch)return;
+  cronPending=false;cronSnapshot=next;
+  const notes=next.error?['無法讀取雲端排程，請確認連線']:next.jobs.map(j=>{
+    const issue=cronIssue(j,next.checked);
+    const recent=j.history.slice(1,5).filter(r=>['missing','failed','timeout','review'].includes(r.state));
+    return issue?cronName(j)+' · '+issue:recent.length?cronName(j)+' · 前四期有 '+recent.length+' 期異常':'';
+  }).filter(Boolean);
+  const box=document.getElementById('cronNotice');
+  if(box)box.innerHTML=notes.length?'<button class="btn btn-amber" style="white-space:normal;width:100%;min-height:44px" onclick="switchTab(\'health\')">⚠ '+notes.join(' ／ ')+'　查看回執 ›</button>':'';
+  const panel=document.getElementById('cronPanel');
+  if(panel){const open=[...panel.querySelectorAll('details')].map(x=>x.open);panel.outerHTML=cronPanel();document.querySelectorAll('#cronPanel details').forEach((x,i)=>x.open=!!open[i])}
+}
+
 function renderHealthCheck(){
   const h=localHealthChecks();
   const notesRetry=readNotesShadowRetryQueue();
@@ -12877,6 +12952,7 @@ function renderHealthCheck(){
     <div class="kpi-card ${['supabase','supabase-cache'].includes(_bomDataSource)?'kpi-green':'kpi-amber'}"><div class="kpi-label">BOM</div><div class="kpi-num">${boms.length}</div><div class="kpi-sub">${_bomDataSource==='supabase'?'Supabase 主資料':_bomDataSource==='supabase-cache'?'Supabase 快取（版本未變）':_bomDataSource==='notion-fallback'?'Notion 備援資料':_bomDataSource==='sync-pending'?'待補同步，流程已阻擋':'尚未載入'}</div></div>
     <div class="kpi-card kpi-cyan"><div class="kpi-label">庫存料號</div><div class="kpi-num">${mats.length}</div><div class="kpi-sub">目前主檔筆數</div></div>
   </div>
+  ${cronPanel()}
   ${renderHealthAccessMatrix()}
   ${renderMobileHighFrequencyAudit()}
   ${renderHealthRepairCenter(h)}

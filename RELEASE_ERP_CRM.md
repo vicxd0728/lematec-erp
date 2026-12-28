@@ -19,3 +19,10 @@ GitHub 平台可能延後觸發，四條工作依腳本設定寬限 270 或 300 
 - 先用 check_release.py --snapshot 保存 baseline.json。封存並推送 release/erp-v版號後，於上傳前執行 python -B scripts/check_main_alignment.py --phase before --baseline 路徑。須確認兩個舊流程均停用且無在途工作，候選包含原 main 與 Pages 提交。再用 check_release.py 核對當前正式部署、主線及備份。
 - 直傳驗收後重跑 before，讀回 Pages SHA 等於測試 SHA 才以 git push origin 完整SHA:refs/heads/main 快轉。用 --phase aligned 及正式部署快照核對三處 SHA 一致。若有新提交、其他發布或回復，停止並重新整合，不可自動覆蓋。Worker 有獨立版本，沒有後端變更就不重發。
 - 監控回傳碼 3 表示本期正常或仍在寬限內，但歷史有缺口、延遲、失敗或多筆。GitHub 近七日按建立時間分時段，只看 main 排程，重試同 ID 計一筆。Cloudflare 近十八小時按預定時間。以當下 cron 回推，改過 cron 或跨期延遲時須核原紀錄。關機期間不會主動通知，久於回查範圍須另查。歷史警示不會觸發補跑。
+## V.598 雲端排程
+
+Cloudflare green-wave-c22f 的 scheduled 依 UTC 分派影片 12 */6 * * *、異動明細及鏡像 17 */6 * * *，每小時 52 分巡檢。原有抽檢及指導書維持。兩條對應 GitHub 工作流移除定時觸發並停用。不使用員工裝置執行。ERP_CRON_START 是首次接手界線，升級時保留原值，不回放舊批次。
+
+每項工作使用獨立 Durable Object。預定時間對應唯一回執，原子登記與設定鬧鐘。單次異動最多補 100 筆操作明細，鏡像一筆一筆核對，建立前先記送出意圖。遺失回執時按 trace 查回，未確認不盲送。影片僅公司頻道，沿用人工分類，不刪片。Supabase 函式只准 service_role 呼叫，無庫存交易。權限或來源異常即列待核。登入 ERP 後 Vic／廠長可在健康檢查查看近 28 期結果。歷史異常在最近四期持續提示，管理畫面每五分鐘讀取一次，資料不含交易內容。監控腳本觀察平台的觸發紀錄，執行結果以 ERP 回執為準。無外部推播。
+
+切換前檢查兩條 GitHub 工作均無執行中與待排隊，核對最後回執、時區和交接期，不得同時啟用。回復時先關閉新增的三條 Cron，保留抽檢及指導書，確認 Durable Object 任務已結束，逐筆核對已送出未回執的案例。在交接期與新排程不重疊的前提下，才可恢復 GitHub 原排程。不得直接重跑舊版部署或補送業務。

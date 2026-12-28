@@ -29,7 +29,7 @@ class Release(TestCase):
                 with self.assertRaises(ValueError):guard.check_refs(sha,wrong,b,{'main':old},phase)
 
 class Schedule(TestCase):
-    start=datetime(2026,12,22,0,17,tzinfo=timezone.utc)
+    start=datetime(2026,12,29,0,17,tzinfo=timezone.utc)
     expr='17 */6 * * *'
     def check(self,runs,hours=13):
         return watch.window(self.expr,270,runs,self.start+timedelta(hours=hours),self.start)
@@ -37,7 +37,7 @@ class Schedule(TestCase):
         runs=[(self.start,'success','r1'),(self.start+timedelta(hours=12),'success','r3')]
         h=self.check(runs+[runs[0]])
         self.assertEqual([h[k] for k in ('expected','observed','success','missing','longest')],[3,2,2,1,720])
-        self.assertEqual(h['problems'][0]['time'],'12/22 14:17')
+        self.assertEqual(h['problems'][0]['time'],'12/29 14:17')
         r=watch.inspect_runs('異動鏡像',self.expr,270,runs,self.start+timedelta(hours=13))
         self.assertEqual((r['state'],r['review']),('成功',True))
     def test_late_and_failed(self):
@@ -62,7 +62,7 @@ class Schedule(TestCase):
         with patch.object(watch,'cloud',side_effect=TimeoutError('secret')),patch.object(watch,'github',return_value=[]):
             data=watch.run('fake','fake')
         self.assertEqual(data['jobs']['現場抽檢']['state'],'未確認')
-        self.assertEqual(data['jobs']['異動鏡像']['state'],'缺少紀錄')
+        self.assertEqual(data['jobs']['ERP 每日健康檢查']['state'],'缺少紀錄')
         with TemporaryDirectory() as root:
             data['jobs']['<script>']={'state':'未確認'}
             watch.save(Path(root),data)

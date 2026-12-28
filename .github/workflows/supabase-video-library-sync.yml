@@ -1,9 +1,7 @@
 name: Supabase Video Library Sync
 
 on:
-  schedule:
-    # Refresh YouTube video metadata every 6 hours.
-    - cron: "12 */6 * * *"
+  # Retired. Re-enable only after disabling the corresponding Worker trigger.
   workflow_dispatch:
 
 jobs:

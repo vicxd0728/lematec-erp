@@ -16,6 +16,11 @@ export default {
       const {organization}=await getSupabaseInventoryContext(env);
       return repairInstructionDrive(env,organization.id,path=>supabaseAll(env,path));
     }
+    if(['12 */6 * * *','17 */6 * * *','52 * * * *'].includes(_controller?.cron)){
+      const maintenance=await import('./erp-maintenance-cron.mjs');
+      return maintenance.scheduled(_controller,env);
+    }
+    if(_controller?.cron&&_controller.cron!=='*/10 0-9 * * *')throw Error('Unknown cron');
     await runWorkstationQcSchedule(env);
   },
   async fetch(request, env) {
@@ -56,6 +61,19 @@ export default {
     if(url.pathname==='/api/orders/stock-action'&&request.method==='POST')return erpOrderStockAction(request,env,cors);
     if (request.method === 'GET' && (url.pathname === '/api/board.json' || url.pathname === '/erp-board-summary')) {
       return erpBoardSummary(request, env, cors);
+    }
+    if(url.pathname==='/api/health/maintenance'){
+      const role=request.headers.get('X-ERP-Role');
+      if(request.method!=='GET'||!['vic','manager'].includes(role)||!(await erpClientAuthorized(request)))return unauthorizedErpClient(cors);
+      const headers={...cors,'Cache-Control':'private, no-store'};
+      try{
+        const maintenance=await import('./erp-maintenance-cron.mjs');
+        if(url.searchParams.get('verify')==='1'){
+          if(role!=='vic'||!env.NOTION_TOKEN||erpBearerToken(request)!==env.NOTION_TOKEN||Date.now()>=Date.parse(env.ERP_CRON_START))return unauthorizedErpClient(cors);
+          return Response.json(await maintenance.preflight(maintenance.dependencies(env,supabaseFetch,buildStockLogReconcilePlan,isStockLogTestRow)),{headers});
+        }
+        return Response.json(await maintenance.summary(env),{headers});
+      }catch{return Response.json({ok:false,error:'排程回執暫時無法查驗'},{status:503,headers});}
     }
     if (request.method === 'GET' && url.pathname === '/api/version') {
       return erpWorkerVersion(request, env, cors);
@@ -614,11 +632,19 @@ export class ProductionScheduleGuard {
   }
 
   async alarm(){
+    if(await this.storage.get('erpMaintenanceClock')){
+      const maintenance=await import('./erp-maintenance-cron.mjs');
+      return maintenance.step(this.storage,maintenance.dependencies(this.env,supabaseFetch,buildStockLogReconcilePlan,isStockLogTestRow));
+    }
     await runWorkstationClocks(this.storage);
   }
 
   async fetch(request) {
     const url=new URL(request.url);
+    if(url.hostname==='internal'&&url.pathname.startsWith('/maintenance/')){
+      const maintenance=await import('./erp-maintenance-cron.mjs');
+      return Response.json(await maintenance.receive(this.storage,url,this.env));
+    }
     if(url.pathname==='/crm-claim'){
       const signature=await request.text();
       if(this.claiming)return new Response(null,{status:409});
