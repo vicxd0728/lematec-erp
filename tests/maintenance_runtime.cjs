@@ -22,8 +22,8 @@ const mf=new Miniflare(convertV4MiniflareOptions({modules:true,script:'Date.now=
  const stub=ns.get(ns.idFromName('erp:maintenance:v1:video'));
 
  // Test the real transaction and actual alarm at any hour by replacing the bundle's wall clock at build time in the test copy.
- const start=()=>stub.fetch('https://internal/maintenance/start?job=video&t='+t,{method:'POST'}).then(r=>r.json());
- const resp=await Promise.all([start(),start()]);
+ const start=(offset=0)=>stub.fetch('https://internal/maintenance/start?job=video&t='+(t+offset),{method:'POST'}).then(r=>r.json());
+ const resp=await Promise.all([start(38542),start(59999)]);
  console.log(resp);
  assert.equal(resp.filter(r=>r.accepted).length,1);assert.equal(resp.filter(r=>r.duplicate).length,1);
  let entry;

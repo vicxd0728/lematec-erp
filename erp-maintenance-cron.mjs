@@ -46,7 +46,8 @@ async function status(s,job,start,now){
 }
 export async function receive(storage,url,env,now=Date.now()){
  const job=url.searchParams.get('job');
- const t=Number(url.searchParams.get('t'));
+ // Cron receipts include an offset within the scheduled minute. Retries share the minute key.
+ const t=Math.floor(Number(url.searchParams.get('t'))/minute)*minute;
  const start=Date.parse(env.ERP_CRON_START);
  if(!Object.hasOwn(jobs,job)||!Number.isFinite(start))throw Error('CRON_CONFIG');
  if(url.pathname.endsWith('/status'))return status(storage,job,start,now);

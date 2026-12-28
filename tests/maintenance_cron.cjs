@@ -77,3 +77,11 @@ test('partial video source cannot overwrite existing library',async()=>{
  data.metadata.channelMetadataRenderer.externalId='foreign';
  await assert.rejects(syncCatalog(db,t,source),/CATALOG_CHANNEL/);
 });
+
+test('Cloudflare second and millisecond offsets collapse into one scheduled minute',async()=>{
+ const {receive}=await clock,s=store();
+ assert.ok((await receive(s,url('start',t+38542),env,t+40000)).accepted);
+ assert.ok((await receive(s,url('start',t+59999),env,t+74000)).duplicate);
+ assert.ok((await receive(s,url('start',t+60000),env,t+74000)).ignored);
+ assert.equal((await s.get('running')).slot,t);
+});
