@@ -53,4 +53,3 @@ r=subprocess.run(cmd,timeout=780,stdout=subprocess.PIPE,stderr=subprocess.STDOUT
 P('vm.log').write_bytes(r.stdout)
 print(r.stdout.decode('utf8','replace')[-450:])
 sys.exit(0 if r.returncode==0 and b'panic' not in r.stdout and b'LINUX_GATE_PASSED' in r.stdout else 1)
-
