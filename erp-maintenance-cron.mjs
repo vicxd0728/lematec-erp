@@ -1,5 +1,6 @@
 import {mirrorOne,prepareMirror,notionCall} from './erp-mirror-cron.mjs';
 import {syncCatalog,catalog} from './erp-catalog-cron.mjs';
+import {inspect,reconcile} from './ops/receipt-watch/check.mjs';
 
 const minute=60000, interval=360*minute;
 const jobs={video:12,mirror:17};
@@ -16,7 +17,7 @@ function service(env,job){
  return ns.get(ns.idFromName('erp:maintenance:v1:'+job));
 }
 async function send(env,job,path,t=0){
- const resp=await service(env,job).fetch('https://internal/maintenance/'+path+'?job='+job+'&t='+t,{method:path==='status'?'GET':'POST'});
+ const resp=await service(env,job).fetch('https://internal/maintenance/'+path+'?job='+job+'&t='+t,{method:path==='status'||path==='audit'?'GET':'POST'});
  if(!resp.ok)throw Error('CRON_RECEIPT');
  return resp.json();
 }
@@ -30,6 +31,19 @@ export async function scheduled(control,env){
 }
 export async function summary(env){
  return {ok:true,checked:Date.now(),jobs:await Promise.all(Object.keys(jobs).map(job=>send(env,job,'status')))};
+}
+// Fixed private projection. Never accepts a role, a task ID or an arbitrary action.
+export async function auditSummary(env){
+ const reports=await Promise.all(Object.keys(jobs).map(job=>send(env,job,'audit')));
+ if(!reports.every(r=>Array.isArray(r?.incidents)))throw Error('CRON_RECEIPT');
+ return {checkedAt:new Date().toISOString(),incidents:[...new Set(reports.flatMap(r=>r.incidents))].sort()};
+}
+async function audit(s,job,start,now,save){
+ const report=await status(s,job,start,now);
+ const previous=await s.get('receiptAudit')||{};
+ const result=reconcile([inspect(job,report,now,start)],previous.seen);
+ if(save)await s.put('receiptAudit',{...result,checked:now});
+ return {incidents:result.incidents};
 }
 async function status(s,job,start,now){
  const history=[];
@@ -51,12 +65,12 @@ export async function receive(storage,url,env,now=Date.now()){
  const start=Date.parse(env.ERP_CRON_START);
  if(!Object.hasOwn(jobs,job)||!Number.isFinite(start))throw Error('CRON_CONFIG');
  if(url.pathname.endsWith('/status'))return status(storage,job,start,now);
+ if(url.pathname.endsWith('/audit'))return audit(storage,job,start,now,false);
  if(url.pathname.endsWith('/watch')){
-  const report=await status(storage,job,start,now);
-  const warnings=report.history.filter(r=>['missing','timeout','review','failed'].includes(r.state));
-  await storage.put('watch',{at:now,alerts:warnings.length});
-  if(warnings.length)console.warn('ERP_CRON_ALERT',job,warnings[0].slot,warnings[0].state);
-  return {alerts:warnings.length};
+  const {incidents}=await audit(storage,job,start,now,true);
+  await storage.put('watch',{at:now,alerts:incidents.length});
+  if(incidents.length)console.warn('ERP_CRON_ALERT',job,incidents[0]);
+  return {alerts:incidents.length};
  }
  if(!url.pathname.endsWith('/start')||!validTime(job,t)||t<start||t>now+minute||now-t>=30*minute)return {ignored:true};
  return storage.transaction(async tx=>{

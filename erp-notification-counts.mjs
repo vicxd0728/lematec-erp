@@ -19,6 +19,12 @@ function pendingForVic(row) {
 }
 
 export async function notificationSummary(request, env) {
+  if(request.method==='GET' && request.url==='https://erp.private/maintenance'){
+    try{
+      const {auditSummary}=await import('./erp-maintenance-cron.mjs');
+      return Response.json(await auditSummary(env),{headers:{'Cache-Control':'no-store'}});
+    }catch{return new Response(null,{status:503});}
+  }
   const notes = request.url === 'https://erp.private/notes';
   if (request.method !== 'GET' || (!notes && request.url !== 'https://erp.private/sync')) {
     return new Response(null,{status:404});
