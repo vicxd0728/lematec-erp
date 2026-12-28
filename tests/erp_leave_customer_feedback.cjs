@@ -11,6 +11,7 @@ function section(start,end){
   return html.slice(a,b);
 }
 function fields(values){return {getElementById:id=>({value:values[id]??''})};}
+const leavePeriodHelpers=section('function leaveHoursFromDays(','function leaveEndpointLabel(');
 
 test('leave application rejects zero duration and preserves the form on a failed write',async()=>{
   const data={lv_name:'員工',lv_title:'',lv_type:'年假',lv_days:'0',lv_hours:'0',lv_from:'2026-10-01',lv_to:'2026-10-01',lv_proxy:'',lv_reason:''};
@@ -21,7 +22,7 @@ test('leave application rejects zero duration and preserves the form on a failed
     notionAPI:async()=>{writes++;return {object:'error',message:'服務失敗'};},
     assertNotionPage:result=>{if(result.object==='error')throw Error(result.message);return result;},
   });
-  vm.runInContext(section('async function submitLeave(){','async function doApproveLeave('),ctx);
+  vm.runInContext(leavePeriodHelpers+section('async function submitLeave(){','async function doApproveLeave('),ctx);
   await ctx.submitLeave();
   assert.equal(writes,0);
   assert(toasts.some(message=>message.includes('天數與時數')));
@@ -41,7 +42,7 @@ test('accepted leave remains successful when list refresh fails',async()=>{
     ensureLeaveEmployeeRecord:async()=>null,logUserAction:()=>{},
     refreshAffectedData:async()=>{throw Error('讀取失敗');},leaveDurationLabel:()=>'',
   });
-  vm.runInContext(section('async function submitLeave(){','async function doApproveLeave('),ctx);
+  vm.runInContext(leavePeriodHelpers+section('async function submitLeave(){','async function doApproveLeave('),ctx);
   await ctx.submitLeave();
   assert.equal(closed,1);
   assert(toasts.some(message=>message.includes('已送出，但清單更新失敗')));
@@ -56,7 +57,7 @@ test('leave edit retains the form when the update fails',async()=>{
     normalizeLeaveStatus:value=>value,showToast:message=>toasts.push(message),closeModal:()=>closed++,
     updatePage:async()=>{throw Error('服務失敗');},
   });
-  vm.runInContext(section('async function saveEditLeave(','function openDeleteLeave('),ctx);
+  vm.runInContext(leavePeriodHelpers+section('async function saveEditLeave(','function openDeleteLeave('),ctx);
   await ctx.saveEditLeave('id');
   assert.equal(closed,0);
   assert(toasts.some(message=>message.includes('服務失敗')));
