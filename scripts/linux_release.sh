@@ -19,7 +19,7 @@ if not part.startswith('rm -rf _publish\n') or 'wrangler' in part:raise SystemEx
 subprocess.run(['bash','-euo','pipefail','-c',part.split('\n',1)[1]],check=True)
 PY
 python3 scripts/verify_erp_static.py | grep '"node_check": "passed"'
-python3 -m unittest tests.test_release_596 tests.test_release_597 tests.test_verify_erp_static tests.test_daily_erp_quality
+python3 -m unittest tests.test_release_596 tests.test_release_597 tests.test_verify_erp_static tests.test_daily_erp_quality tests.test_theme_surface_audit
 node --test tests/maintenance_cron.cjs tests/production_schedule_guard.cjs tests/instruction_cloud.cjs tests/picking_record_details.cjs
 node --test ops/receipt-watch/*.test.mjs ops/cloud-sync/*.test.mjs tests/notification_counts.cjs
 for app in workstation manager live mes; do

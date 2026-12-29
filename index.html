@@ -611,6 +611,21 @@ td{padding:11px 14px;font-size:0.8125rem;border-bottom:1px solid var(--border);c
 tr:last-child td{border-bottom:none;}
 tr:hover td{background:rgba(59,130,246,.04);}
 .pill{display:inline-flex;align-items:center;padding:3px 10px;border-radius:20px;font-size:0.6875rem;font-weight:700;white-space:nowrap;letter-spacing:.3px;}
+/* Readable on table rows, selected rows and mobile cards. Unknown states share the neutral pair. */
+:is(.pill,.corder-status){
+  --pill-ink:var(--text2);
+  color:var(--text);background:var(--bg2);
+  color:color-mix(in srgb,var(--pill-ink) 78%,var(--text));
+  background-color:color-mix(in srgb,var(--pill-ink) 8%,var(--bg2));
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--pill-ink) 32%,var(--bg2));
+  text-shadow:none;
+}
+:is(.pill,.corder-status)[data-tone="danger"]{--pill-ink:var(--red2)}
+:is(.pill,.corder-status)[data-tone="pending"]{--pill-ink:var(--amber)}
+:is(.pill,.corder-status)[data-tone="active"]{--pill-ink:var(--blue2)}
+:is(.pill,.corder-status)[data-tone="success"]{--pill-ink:var(--green2)}
+:is(.pill,.corder-status)[data-tone="review"]{--pill-ink:var(--purple)}
+@media print{.pill,.corder-status{background:white!important;color:black!important;box-shadow:none!important}}
 
 /* ══════════════════════════════════════
    DASHBOARD
@@ -3251,21 +3266,14 @@ async function withSystemAuditWrite(fn){
   finally{_allowViewOnlyAuditWrite=prev;}
 }
 const PILL={
-  '出貨中':['rgba(77,142,245,.12)','#4d8ef5'],
-  '品檢異常':['rgba(239,68,68,.12)','#ef4444'],
-  '待領料':['rgba(247,153,71,.15)','#f79947'],'待排程':['rgba(245,185,66,.12)','#f5b942'],'生產中':['rgba(77,142,245,.12)','#4d8ef5'],
-  '待檢驗':['rgba(139,92,246,.15)','#a78bfa'],
-  '待出貨':['rgba(155,127,245,.12)','#9b7ff5'],'已完成':['rgba(46,196,138,.12)','#2ec48a'],
-  '取消':['rgba(245,101,101,.12)','#f56565'],'已確認扣料':['rgba(46,196,138,.12)','#2ec48a'],
-  '待回料確認':['rgba(245,185,66,.16)','#f5b942'],
-  '待領料':['rgba(245,185,66,.12)','#f5b942'],'已領料':['rgba(46,196,138,.12)','#2ec48a'],
-  '待品檢':['rgba(245,185,66,.12)','#f5b942'],'品檢通過':['rgba(46,196,138,.12)','#2ec48a'],
-  '品檢不合格':['rgba(245,101,101,.12)','#f56565'],'已入庫':['rgba(46,196,138,.12)','#2ec48a'],
-  '待入庫':['#1f2640','#313d5a'],'退回供應商':['rgba(245,101,101,.12)','#f56565'],'退回倉管':['rgba(245,185,66,.12)','#f5b942'],
-  '零件':['#1f2640','#6b7a9e'],'半成品':['rgba(155,127,245,.12)','#9b7ff5'],'成品':['rgba(46,196,138,.12)','#2ec48a'],
-  '蝦皮用':['rgba(249,115,22,.14)','#fb923c'],'蝦皮用(S-)':['rgba(249,115,22,.14)','#fb923c'],
+  '缺料待補':'danger','品檢異常':'danger','品檢不合格':'danger','退回供應商':'danger','不通過':'danger',
+  '待入庫':'pending','待領料':'pending','待排程':'pending','待回料確認':'pending','待品檢':'pending',
+  '待確認':'pending','待審核':'pending','退回倉管':'pending','蝦皮用':'pending','蝦皮用(S-)':'pending',
+  '出貨中':'active','生產中':'active','待檢驗':'review','待出貨':'review','半成品':'review',
+  '已完成':'success','已確認扣料':'success','已領料':'success','品檢通過':'success',
+  '已入庫':'success','成品':'success','已核准':'success','通過':'success',
+  '取消':'danger','已取消':'danger','已沖銷':'neutral','零件':'neutral',
 };
-
 let TOKEN='',ROLE='',CURRENT_TAB='dashboard';
 let mats=[],boms=[],orders=[],customers=[],picks=[],inbounds=[];
 let _bomDataReady=false,_bomDataError='',_bomDataSource='not-loaded',_bomDataFallbackReason='';
@@ -10295,7 +10303,10 @@ function restoreListPosition(tab){
   t.scroll.scrollLeft=saved.x;
 }
 function showTab(tab){CURRENT_TAB=tab;buildNav();renderTab(tab);}
-function pill(t){const[bg,c]=Object.prototype.hasOwnProperty.call(PILL,t)?PILL[t]:['#1f2640','#6b7a9e'];return`<span class="pill" style="background:${bg};color:${c}">${escapeHtml(t||'—')}</span>`;}
+function pill(t){
+  const tone=Object.prototype.hasOwnProperty.call(PILL,t)?PILL[t]:'neutral';
+  return `<span class="pill" data-tone="${tone}">${escapeHtml(t||'—')}</span>`;
+}
 function renderTab(tab){const c=document.getElementById('mainContent');if(tab==='announce'){c.innerHTML=renderAnnounce();return;}if(tab==='notes'){c.innerHTML=renderNotes();return;}if(tab==='videos'){c.innerHTML=renderMediaHub();return;}if(tab==='leave'){renderLeavePage(c);return;}if(tab==='permissions'){c.innerHTML=renderPermissionSettings();return;}if(tab==='dashboard')c.innerHTML=renderDashboard();else if(tab==='ops')renderStaffOutingsPage(c,tab);else if(tab==='health')c.innerHTML=renderHealthCheck();else if(tab==='orders')c.innerHTML=renderOrders();else if(tab==='customers')c.innerHTML=renderCustomers();else if(tab==='inventory')c.innerHTML=renderInventory();else if(tab==='picking')c.innerHTML=renderPicking();else if(tab==='inbound')c.innerHTML=renderInbound();else if(tab==='qc')c.innerHTML=renderQCTab();else if(tab==='analytics'){if(window._analyticsLoadAttempted){c.innerHTML=renderAnalytics();}else{c.innerHTML='<div class="loading-row"><div class="spin"></div>載入營運分析...</div>';loadAnalyticsData().then(()=>{if(CURRENT_TAB==='analytics')c.innerHTML=renderAnalytics();});}}else if(tab==='stocklog'){if(isFresh('stocklog')){c.innerHTML=renderStockLog();}else{c.innerHTML='<div class="loading-row"><div class="spin"></div>載入異動記錄...</div>';loadStockLog().then(()=>{if(CURRENT_TAB==='stocklog')c.innerHTML=renderStockLog();});}}
   else if(tab==='purchaseLedger'){c.innerHTML=renderPurchaseLedger();loadPurchaseLedger();}
   else if(tab==='schedule'){c.innerHTML=renderProgressCenter();}
@@ -12818,9 +12829,8 @@ function localHealthChecks(){
   return {dupCodes,negStock,badBom,sWithoutBom,badOrders,orderMisusedQcStatus,readyNoShip};
 }
 function healthBadge(level,label){
-  const colors={ok:['rgba(16,185,129,.14)','var(--green2)'],warn:['rgba(245,158,11,.14)','var(--amber)'],err:['rgba(239,68,68,.14)','var(--red2)'],info:['rgba(59,130,246,.14)','var(--blue2)']};
-  const c=colors[level]||colors.info;
-  return `<span class="pill" style="background:${c[0]};color:${c[1]}">${label}</span>`;
+  const tone=level==='ok'?'success':level==='err'?'danger':level==='warn'?'pending':'active';
+  return `<span class="pill" data-tone="${tone}">${label}</span>`;
 }
 function renderHealthList(title, rows, okText, renderRow){
   return `<div class="panel"><div class="panel-hdr"><span class="panel-title">${title}<span class="badge">${rows.length}</span></span></div>
@@ -13594,7 +13604,7 @@ function buildStockLogAuditReport(logs=stockLogs){
 }
 function stockLogAuditIssueCard(issue){
   const border=issue.level==='error'?'rgba(239,68,68,.32)':'rgba(245,158,11,.3)';
-  const color=issue.level==='error'?'var(--red2)':'var(--amber)';
+  const tone=issue.level==='error'?'danger':'pending';
   const rowHint=(issue.rows||[]).slice(0,3).map(r=>`${r.date||'—'} ${r.ref||''} ${stockLogDisplayName(r)} ${stockLogQtyLabel(r)}`).join('｜');
   const actions=[
     issue.action==='stockIn'?`<button class="btn btn-green btn-xs" onclick="repairShopeeStockInFromAudit('${escapeHtml(issue.orderNo)}','${escapeHtml(issue.sku)}',${Number(issue.qty)||0})">補入 S- 成品</button>`:'',
@@ -13604,7 +13614,7 @@ function stockLogAuditIssueCard(issue){
   return `<div style="border:1px solid ${border};background:rgba(255,255,255,.025);border-radius:10px;padding:12px;display:flex;gap:12px;justify-content:space-between;align-items:flex-start;flex-wrap:wrap">
     <div style="min-width:220px;flex:1">
       <div style="display:flex;gap:7px;align-items:center;flex-wrap:wrap;margin-bottom:5px">
-        <span class="pill" style="background:${color}22;color:${color};border:1px solid ${border}">${escapeHtml(issue.category||'異常')}</span>
+        <span class="pill" data-tone="${tone}">${escapeHtml(issue.category||'異常')}</span>
         <b style="color:var(--text)">${escapeHtml(issue.title||'異常')}</b>
       </div>
       <div style="font-size:.75rem;color:var(--text2);line-height:1.55">${escapeHtml(issue.detail||'')}</div>
@@ -14598,7 +14608,7 @@ function renderStockLog(){
   const operationLogs=periodLogs.filter(s=>!stockLogIsInventoryMove(s));
   const adjTotal=inventoryMoves.filter(s=>s.type==='手動調整').length;
 
-  const typeColors={'入料':'var(--green)','領料':'var(--blue)','領料沖銷':'var(--green)','入庫沖銷':'var(--red2)','C端出貨':'var(--blue)','C端退料':'var(--green)','蝦皮完成入庫':'var(--green)','手動調整':'var(--yellow)','品管退回':'var(--red)','操作紀錄':'var(--text3)'};
+  const typeTones={'入料':'success','領料':'active','領料沖銷':'success','入庫沖銷':'danger','C端出貨':'active','C端退料':'success','蝦皮完成入庫':'success','手動調整':'pending','品管退回':'danger','操作紀錄':'neutral'};
 
   const auditReport=buildStockLogAuditReport(stockLogs);
 
@@ -14676,7 +14686,7 @@ function renderStockLog(){
       return`<tr>
         <td style="font-family:monospace;font-size:0.6875rem;color:var(--text3)">${escapeHtml(s.date||'—')}</td>
         <td style="font-size:0.75rem;font-weight:600">${escapeHtml(stockLogDisplayName(s))}${stockLogDisplaySubText(s)?`<div style="font-size:0.625rem;color:var(--text3);font-family:monospace">${escapeHtml(stockLogDisplaySubText(s))}</div>`:''}</td>
-        <td><span class="pill" style="background:${typeColors[displayType]||typeColors[s.type]||'var(--bg4)'}22;color:${typeColors[displayType]||typeColors[s.type]||'var(--text2)'};border:1px solid ${typeColors[displayType]||typeColors[s.type]||'var(--border)'}44">${escapeHtml(displayType)}</span></td>
+        <td><span class="pill" data-tone="${typeTones[displayType]||typeTones[s.type]||'neutral'}">${escapeHtml(displayType)}</span></td>
         <td style="font-family:monospace;font-weight:700;color:${qtyColor}">${stockLogQtyLabel(s)}</td>
         <td style="font-family:monospace;color:var(--text3)">${isMove?s.before:'—'}</td>
         <td style="font-family:monospace;font-weight:600;color:var(--text)">${isMove?s.after:'—'}</td>
@@ -21165,7 +21175,7 @@ function renderCustomers(){
       <td style="font-family:monospace;font-weight:700;color:var(--cyan2)">${c.code||'—'}</td>
       <td>${c.name}</td>
       <td><span class="pill">${c.region||'—'}</span></td>
-      <td>${c.grade?`<span class="pill" style="background:${c.grade.startsWith('A')?'rgba(239,68,68,.15)':c.grade.startsWith('B')?'rgba(59,130,246,.12)':'rgba(245,158,11,.12)'}">${c.grade}</span>`:'—'}</td>
+      <td>${c.grade?`<span class="pill" data-tone="${c.grade.startsWith('A')?'danger':c.grade.startsWith('B')?'active':'pending'}">${escapeHtml(c.grade)}</span>`:'—'}</td>
     </tr>`
   ).join('');
 
@@ -21538,7 +21548,7 @@ function renderInventory(){
           <button type="button" class="btn btn-ghost btn-sm" data-material-id="${escapeHtml(m.id)}" onclick="openInventoryRecordDetails(this.dataset.materialId)">料件明細</button>
           ${canEditStock&&m.notionId!==''?`<button class="btn btn-yellow btn-sm" onclick="openEditStock('${m.id}')" style="margin-right:4px">✏庫存</button>`:''}${canEditMat&&m.notionId!==''?`<button class="btn btn-ghost btn-sm" onclick="openEditMat('${m.id}')" style="margin-right:4px">✏料件</button>`:''}
           ${!usingSupabase&&isAdminRole()?`<button class="btn btn-red btn-sm" onclick="openDeleteMat('${m.id}')">刪除</button>`:''}
-          ${usingSupabase&&!m.notionId?`<span class="pill" style="background:rgba(245,158,11,.12);color:var(--amber)">待同步鏡像</span>`:''}
+          ${usingSupabase&&!m.notionId?`<span class="pill" data-tone="pending">待同步鏡像</span>`:''}
         </td>
       </tr>`;}).join('')
       :`<tr><td colspan="${usingSupabase&&canEditStock?8:7}" style="text-align:center;padding:28px;color:var(--text3)">${rangeError?'請先調整上方庫存範圍':sourceProblem&&!invMats.length?'資料尚未讀取完成，請檢查上方資料來源':'無符合條件的料件'}<div style="margin-top:8px"><button class="btn btn-ghost btn-sm" onclick="_invReset()">清除篩選並顯示全部</button></div></td></tr>`}
@@ -21615,7 +21625,7 @@ function checkDupMat(val){
       <div style="margin-bottom:6px">
         <span style="font-family:monospace;color:var(--text)">${exact.name}</span>
         ${exact.code?`<span style="color:var(--text3);margin-left:6px">(${exact.code})</span>`:''}
-        <span class="pill" style="background:rgba(16,185,129,.12);color:var(--green2);margin-left:6px">${exact.type}</span>
+        <span class="pill" data-tone="success" style="margin-left:6px">${exact.type}</span>
         <span style="color:var(--text2);margin-left:6px">庫存：<b>${exact.stock}</b></span>
       </div>
       <div style="font-size:0.6875rem;color:var(--text3);margin-bottom:6px">請改用「從料件主檔選擇」避免重複建立，造成統計錯誤。</div>
@@ -22262,7 +22272,7 @@ function renderPicking(){
       <div class="picking-flow-sub">${returnRequests.length?`等待倉管確認 · ${missingReturnDetails?'實領明細不完整，請先同步核對':`已載入 ${returnKinds} 種實領料號，請逐項核對`}`:'目前沒有等待回料確認的領料單'}</div>
       <div class="picking-flow-actions">
         <button class="btn btn-yellow btn-xs" onclick="setPickingView('auto','return')">只看待回料</button>
-        ${returnRequests.length&&canOperate&&!missingReturnDetails&&canConfirmOrderReturnRequest()?'<span class="pill" style="background:rgba(46,196,138,.12);color:var(--green2)">倉管可確認</span>':'<span class="pill" style="background:rgba(245,185,66,.12);color:var(--yellow)">僅供查詢／等待倉管</span>'}
+        ${returnRequests.length&&canOperate&&!missingReturnDetails&&canConfirmOrderReturnRequest()?'<span class="pill" data-tone="success">倉管可確認</span>':'<span class="pill" data-tone="pending">僅供查詢／等待倉管</span>'}
       </div>
     </div>
     <div class="picking-flow-card">
@@ -24627,11 +24637,10 @@ async function completeCorder(id){
 }
 
 function corderReturnStatusColor(status){
-  if(status==='已完成') return {bg:'rgba(16,185,129,.15)',fg:'var(--green)'};
-  if(status==='已取消') return {bg:'rgba(239,68,68,.15)',fg:'var(--red)'};
-  if(status==='已退貨') return {bg:'rgba(239,68,68,.15)',fg:'var(--red)'};
-  if(status==='部分退貨') return {bg:'rgba(245,158,11,.16)',fg:'var(--amber)'};
-  return {bg:'rgba(245,158,11,.15)',fg:'var(--amber)'};
+  if(status==='已完成')return {tone:'success'};
+  if(status==='已取消'||status==='已退貨')return {tone:'danger'};
+  if(status==='出貨中')return {tone:'active'};
+  return {tone:'pending'};
 }
 
 function getCorderReturnedQty(order){
@@ -26395,8 +26404,7 @@ function renderCorders(){
     const isMobile=window.innerWidth<600;
     const rows=view.rows.map(o=>{
       const statusColor=corderReturnStatusColor(o.status);
-      const bg=statusColor.bg;
-      const fg=statusColor.fg;
+      const tone=statusColor.tone||'neutral';
       const warn=!o.matId||/找不到|未扣|無料號/.test(o.note||'');
       const resuming=window._corderResuming?.has(o.id),resumeError=window._corderReversalErrors?.[o.id]||window._corderResumeErrors?.[o.id],reversalPending=window._corderReversalPending?.[o.id];
       const identityConflict=window._corderResumeConflicts?.[o.id];
@@ -26423,7 +26431,7 @@ function renderCorders(){
           ${o.shopeeNo?`<div class="corder-meta">蝦皮單號 ${o.shopeeNo}${o.trackingNo?' · 寄件 '+o.trackingNo:''}</div>`:''}
           <div class="corder-sku">${o.matCode||o.matName||'—'} <span style="color:var(--text3);font-weight:400">× ${o.qty||0}</span></div>
           <div class="corder-meta">${o.customerName?`收件人 ${o.customerName} · `:''}${o.buyer||'—'}${o.shipMethod?' · '+o.shipMethod:''}${o.shipDate?' · 出日 '+o.shipDate:''}</div>
-          <div class="corder-actions" style="margin-top:10px"><span class="corder-status" style="background:${bg};color:${fg}">${o.status||'—'}</span>${manage}</div>
+          <div class="corder-actions" style="margin-top:10px"><span class="corder-status" data-tone="${tone}">${escapeHtml(o.status||'—')}</span>${manage}</div>
           ${recoveryFeedback}
           ${warn?`<div class="corder-warn">⚠ ${o.note||'未關聯料件，庫存可能未扣除'}</div>`:''}
         </div>`;
@@ -26434,7 +26442,7 @@ function renderCorders(){
         <td><div>${o.customerName||'—'}</div><div class="corder-sku-sub">${o.buyer||''}</div></td>
         <td><div class="corder-sku-main">${o.matCode||o.matName||'—'}</div>${warn?`<div class="corder-warn">⚠ ${o.note||'未關聯料件'}</div>`:''}</td>
         <td style="text-align:right;font-family:var(--f-mono);font-weight:700">${o.qty||0}</td>
-        <td><span class="pill" style="background:${bg};color:${fg}">${o.status||'—'}</span></td>
+        <td><span class="pill" data-tone="${tone}">${escapeHtml(o.status||'—')}</span></td>
         <td><div>${o.shipMethod||'—'}</div><div class="corder-sku-sub">${o.shipDate||''}</div></td>
         ${canOperate?`<td>${manage}</td>`:''}
       </tr>${recoveryFeedback?`<tr class="corder-recovery-feedback-row"><td colspan="8">${recoveryFeedback}</td></tr>`:''}`;
