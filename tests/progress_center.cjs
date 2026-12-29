@@ -120,7 +120,8 @@ test('supply view waits for official data and shows recorded jobs without invent
   assert.match(rendered, /SC-1/);
   assert.match(rendered, /已逾期/);
   assert.match(rendered, /加工流程；已完成 0 關，共 1 關/);
-  assert.match(rendered, /完成本關／轉下一關/);
+  assert.match(rendered, /加工完成<\/button>/);
+  assert.match(rendered, /記錄廠商回覆/);
   assert.match(rendered, /supplyOpenAdvance\('a'\)/);
   assert.match(rendered, /送外與轉廠只記錄流程，不扣庫存/);
   assert.match(rendered, /入料經品檢通過才增加庫存/);
@@ -187,7 +188,7 @@ test('removed supply work stays out of daily counts and can be found for restora
   vm.runInContext("supplyLoaded=true;supplyJobs=[{id:'b',title:'誤建加工',work_number:'SC-2',status:'加工中',archived_at:'2026-10-02T00:00:00Z',archived_reason:'建錯',current_step:0,steps:[{type:'噴砂',supplier:'乙廠'}]}]",ctx);
   let rendered=ctx.renderSupplyChainFoundation();
   assert.doesNotMatch(rendered,/SC-2/);
-  assert.match(rendered,/進行中<\/div><strong[^>]*>0<\/strong>/);
+  assert.match(rendered,/進行中 \(0\)/);
   vm.runInContext("supplyFilter='archived'",ctx);
   rendered=ctx.renderSupplyChainFoundation();
   assert.match(rendered,/SC-2/);
@@ -532,8 +533,10 @@ test('stage due date and inbound QC handoff are visible in supply overview',()=>
   assert.equal(ctx.supplyUpcomingDeadline(ctx.supplyFind('stage'),'2026-10-02','2026-10-03'),false);
   ctx.taipeiDateKey=()=> '2026-10-09';
   const rendered=ctx.renderSupplyChainFoundation();
-  assert.match(rendered,/7 天內到期（全程／本關）<\/div><strong[^>]*>1<\/strong>/);
-  assert.match(rendered,/待決定／入料／品檢<\/div><strong[^>]*>1<\/strong>/);
+  assert.match(rendered,/7 天內到期<\/span><strong>1<\/strong>/);
+  assert.match(rendered,/品檢追蹤<\/span><strong>1<\/strong>/);
+  assert.match(rendered,/待入料<\/span><strong>0<\/strong>/);
+  assert.match(rendered,/待選去向<\/span><strong>0<\/strong>/);
   ctx.supplySetFilter('pending');
   const filtered=ctx.renderSupplyChainFoundation();
   assert.match(filtered,/SC-QC/);
@@ -659,6 +662,20 @@ test('order-linked supply empty state distinguishes hidden archived work from no
   vm.runInContext('supplyJobs=[]',ctx);
   rendered=ctx.renderSupplyChainFoundation();
   assert.match(rendered,/此訂單未找到關聯外包工作/);
+});
+
+test('supply tracks each promised order once, even after a link is removed or the UUID format differs',()=>{
+  const a='00000000-0000-4000-8000-000000000111',b='00000000-0000-4000-8000-000000000112';
+  const ctx=setup([{id:a,no:'QA-OLD',deadline:'2026-10-06'},{id:b,no:'QA-SECOND',deadline:'2026-10-10'}]);
+  ctx.job={id:'case',material_sku:'TEST',title:'合成件',status:'加工中',related_order:a,steps:[{type:'電鍍',supplier:'甲廠',started_at:'2026-10-01T10:00:00Z'}],current_step:0,due_date:'2026-10-11',
+    events:[{action:'unlink_shortage_order',detail:{order_id:a}},{action:'link_shortage_order',detail:{order_id:b.replaceAll('-','')}}]};
+  assert.equal(ctx.supplyHasOrder(ctx.job,a),false);
+  assert.equal(ctx.supplyElapsed(ctx.job,Date.parse('2026-10-03T09:00:00Z')),'已送 1 天');
+  vm.runInContext("supplyJobs=[job];supplyLoaded=true;supplySearch='qa-second'",ctx);
+  const rendered=ctx.renderSupplyChainFoundation();
+  assert.match(rendered,/預計晚於交期 2026-10-10/);
+  assert.ok(rendered.includes("openOrderTimeline('"+b+"')"));
+  assert.doesNotMatch(rendered,/QA-OLD/);
 });
 
 test('supply order history respects removal and later relink without removing other order',()=>{

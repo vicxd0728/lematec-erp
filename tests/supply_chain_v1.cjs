@@ -113,6 +113,33 @@ function harness({notionTypes=[],notionSuppliers=[],notionFails=false,enforceGlo
   return {call,catalog,list,receiptStatus,jobs,suppliers,templates,workTypes,materials,receipts,inboundItems,materialRows,transactions,inventoryWrites,assess:ctx.supplyReceiptAssessment,links:ctx.supplyLinkedOrders};
 }
 
+test('supply reply goes through the ERP client and real Worker edit, replay keeps one event and no inventory changes',async()=>{
+  const h=harness(),id=op(928),order=op(929),supplier='測試甲廠';
+  const step={type:'電鍍',supplier,due_at:'2027-01-03T03:00:00.000Z'};
+  const created=await h.call({action:'create',operation_id:id,title:'試作加工',quantity:60,unit:'組',related_order:order,notes:'保留原備註',
+    due_at:'2027-01-04T09:00:00.000Z',steps:[step,{type:'清洗',supplier:'乙廠'}]});
+  assert.equal(created.status,200);
+  const html=fs.readFileSync(path.join(__dirname,'../index.html'),'utf8');
+  const sent=[],fields={scReply:'確認星期一交件',scDue:'2027-01-04T17:00',scStepDue:'2027-01-04T10:00'};
+  const ui=vm.createContext({ROLE:'purchase',CURRENT_TAB:'schedule',progressCenterView:'supply',isViewOnly:()=>false,isAdminRole:()=>false,
+    document:{getElementById:key=>({value:fields[key]})},crypto:{randomUUID:()=>op(930)},closeModal(){},renderTab(){},showToast(){},
+    pickingWorkerRequest:async(url,{body})=>{assert.equal(url,'/api/supply/write');sent.push(body);const r=await h.call(body);assert.equal(r.status,200);return r.data;}});
+  vm.runInContext(html.slice(html.indexOf('let supplyJobs=[];'),html.indexOf('let schedules = [];'))+'\nsupplyOpenDetail=()=>{};loadSupplyChain=()=>{throw Error("unexpected error")}',ui);
+  ui.row=structuredClone(h.jobs.get(id));vm.runInContext('supplyJobs=[row]',ui);
+  const button={disabled:false,dataset:{version:String(ui.row.version)}};
+  await Promise.all([ui.supplySaveReply(id,button),ui.supplySaveReply(id,button)]);
+  assert.equal(sent.length,1);
+  assert.equal((await h.call(sent[0])).data.existing,true);
+  const job=h.jobs.get(id);
+  assert.equal(job.events.length,2);
+  assert.equal(job.related_order,order);assert.equal(job.quantity,60);assert.equal(job.unit,'組');
+  assert.equal(job.status,'加工中');assert.equal(job.steps[1].supplier,'乙廠');
+  assert.equal(job.steps[0].due_at,'2027-01-04T02:00:00.000Z');
+  assert.equal(job.notes,'保留原備註\n廠商回覆 · 測試甲廠 · 確認星期一交件');
+  assert.match(ui.supplyReplyFromEvent(job.events.at(-1)),/確認星期一交件/);
+  assert.equal(h.inventoryWrites.length,0);
+});
+
 test('supply receipt endpoint reads exact receipt and inventory proof without mutating stock',async()=>{
   const h=harness(),job=op(910),rid=op(911),mid=op(912),tid=op(913);
   h.jobs.set(job,{id:job,material_sku:'QA-PART',inbound_receipt_id:rid,inbound_number:'QA-IB'});
