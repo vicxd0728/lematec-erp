@@ -10204,11 +10204,11 @@ function switchTab(tab){
     const roleTabs=ROLES[ROLE]?.tabs||[];
     b.classList.toggle('active',roleTabs[i]===tab);
   });
-  keepActiveNavTabVisible(tab);
   // Publish the loading flag before the first paint. The shared read owns the
   // final redraw (including failure), even if the user changes tabs meanwhile.
   const tracked=['picking','inbound','qc'].includes(tab);
   if(tracked)loadTabData(tab,{entering:true}).catch(e=>console.warn('tab data load failed:',tab,e));
+  keepActiveNavTabVisible(tab);
   renderTab(tab);
   if(previousTab!==tab){
     const content=document.getElementById('mainContent');
