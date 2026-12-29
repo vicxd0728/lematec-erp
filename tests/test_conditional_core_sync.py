@@ -54,7 +54,7 @@ class ConditionalCoreSyncTest(unittest.TestCase):
 
     def test_manual_sync_remains_force_refresh(self):
         section = function_section(INDEX, "refreshAll")
-        self.assertIn("loadCoreEssentials({force:manual})", section)
+        self.assertIn("loadCoreEssentials({force:manual,initialInventory})", section)
 
 
 if __name__ == "__main__":
