@@ -14,6 +14,7 @@ async function setup(){
  const statuses=[];
  global.fetch=async(url,opt={})=>{
   const u=new URL(url),path=u.pathname,t=path.split('/').at(-1);
+  if(path==='/rest/v1/erp_supply_jobs'&&(opt.method||'GET')==='GET'&&u.searchParams.get('organization_id')==='eq.'+org)return Response.json([]);
   if(path.endsWith('/query')&&path.includes('50b7ce68'))return Response.json({results:[await page(),await sale(1,so1),await sale(2,so2)],has_more:false});
   if(path==='/v1/pages/'+oid){
    if(opt.method==='PATCH'){source.erpStatus=JSON.parse(opt.body).properties.狀態.select.name;statuses.push(source.erpStatus);}
