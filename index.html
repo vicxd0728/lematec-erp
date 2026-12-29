@@ -15615,6 +15615,103 @@ function supplyOrderLinks(job){
   return [...result.values()];
 }
 function supplyHasOrder(job,id){return !!id&&((!/^[0-9a-f-]{32,36}$/i.test(id)&&job.related_order===id)||supplyOrderLinks(job).some(link=>String(link.order_id).replace(/-/g,'').toLowerCase()===String(id).replace(/-/g,'').toLowerCase()));}
+function scTime(value){return supplyDueInput(value).replace('T',' ')||'待確認';}
+function scDay(value){return supplyDueInput(value).slice(0,10);}
+function scDeliveryFields(plan={}){
+  return `<div class="sc-pair"><div><label for="scReturn" class="field-label">預計回廠（選填）</label><input class="inp" type="datetime-local" id="scReturn" value="${supplyDueInput(plan.return_at)}"></div>
+    <div><label for="scStock" class="field-label">預計入庫（含品檢）</label><input class="inp" type="datetime-local" id="scStock" value="${supplyDueInput(plan.stock_at)}"></div></div>`;
+}
+function scDeliveryValues(base){
+  const ret=supplyDueIso(document.getElementById('scReturn')?.value||''),stock=supplyDueIso(document.getElementById('scStock')?.value||'');
+  if((ret&&(!base||Date.parse(ret)<Date.parse(base)))||(stock&&(!ret||stock<ret))){
+    showToast('請依序填寫加工完成、回廠、入庫時間。尚未確認的時間可留空。','warn');return null;
+  }
+  return {return_at:ret,stock_at:stock};
+}
+function scCanPlan(job){
+  return canWriteSupplyChain()&&['manager','vic','purchase'].includes(ROLE)&&!job.archived_at&&['待送出','加工中','待決定','待入料'].includes(job.status);
+}
+function scAllocation(row,id){
+  return row.outlook?.allocations?.find(a=>String(a.order_id).replace(/-/g,'').toLowerCase()===String(id).replace(/-/g,'').toLowerCase())?.quantity;
+}
+function scTotals(){
+  const box=document.getElementById('scTotal');
+  if(!box)return;
+  const total=[...document.querySelectorAll('#scPlan input[data-link]')].reduce((n,input)=>n+Math.round(Number(input.value)*10000),0)/10000;
+  const left=Math.round((Number(box.dataset.qty)-total)*10000)/10000;
+  box.textContent='已分配 '+total+' · '+(box.dataset.qty?(left<0?'超出本批 '+(-left):'本批剩餘 '+left):'本批數量未填，請先修改工作數量');
+}
+function scOpenPlan(id){
+  const job=supplyFind(id);
+  if(!job||!scCanPlan(job))return denyViewOnlyAction();
+  const links=supplyOrderLinks(job);
+  supplyModal(`<h3>到料時間與訂單分配</h3><div class="sc-context">${escapeHtml(job.work_number)} · ${escapeHtml(job.material_sku||job.title)} · ${Number(job.quantity)||'未填'} ${escapeHtml(job.unit||'件')}<br>加工完成 ${escapeHtml(supplyWholeDue(job))}</div>
+    ${scDeliveryFields(job.outlook)}
+    <div id="scPlan">${links.map((link,i)=>`<div class="sc-line"><label for="scQty${i}">${escapeHtml(supplyRelatedOrderLabel(link.order_id))}${link.missing!=null?' · 關聯時缺 '+Number(link.missing):''}</label>
+      <input class="inp" style="max-width:132px" inputmode="decimal" id="scQty${i}" type="number" min="0.0001" step="0.0001" data-link="${escapeHtml(link.order_id)}" value="${scAllocation(job,link.order_id)??''}" placeholder="未分配" oninput="scTotals()"></div>`).join('')}</div>
+    <b id="scTotal" data-qty="${job.quantity?Number(job.quantity):''}"></b><p>清空單筆數量可取消該筆分配，保留關聯。不預留、不扣料。送出後請重新核對缺口。</p>
+    <div class="form-actions"><button class="btn btn-ghost" onclick="closeModal()">取消</button><button class="btn btn-blue" onclick="scSavePlan('${id}',${Number(job.version)},this)">儲存到料與分配</button></div>
+    ${['加工中','待送出'].includes(job.status)&&job.material_sku?`<details class="sc-extra"><summary>＋ 關聯另一張缺料訂單</summary><p>請先儲存上方變更，再確認關聯。</p><button class="btn btn-ghost" onclick="scFindNeeds('${id}',this)">查目前缺這個料的訂單</button><div role="status"></div></details>`:''}`);
+  scTotals();
+}
+async function scFindNeeds(id,button){
+  const job=supplyFind(id),out=button.nextElementSibling;
+  if(!job||!scCanPlan(job))return;
+  button.disabled=true;out.textContent='正在核對原單與缺料…';
+  try{
+    const data=await pickingWorkerRequest('/api/orders/readiness?production=1');
+    if(!Array.isArray(data.rows)||!out.isConnected)throw Error();
+    out.textContent='';
+    for(const row of data.rows){
+      const line=row.lines?.find(l=>supplySkuKey(l.code)===supplySkuKey(job.material_sku)&&Number(l.missing)>0);
+      if(!line||!['shortage','partial'].includes(row.state)||!['待領料','待排程','生產中'].includes(row.erpStatus)||supplyHasOrder(job,row.id))continue;
+      const b=document.createElement('button');b.className='btn btn-ghost';b.textContent='關聯 '+row.number+' · '+row.erpStatus+' · 缺 '+line.missing;
+      b.onclick=async()=>{
+        if(!out.isConnected||supplyFind(id)?.version!==job.version)return showToast('工作已更新，請重開','warn');
+        if(!confirm('關聯 '+row.number+' 與 '+job.work_number+'？不會分配庫存。未儲存的表單會關閉。'))return;
+        b.disabled=true;
+        try{await supplyPerform('link_shortage_order',id,{order_id:row.id},saved=>scOpenPlan(saved.id));}finally{b.disabled=false;}
+      };
+      out.appendChild(b);
+    }
+    if(!out.children.length)out.textContent='目前沒有其他已確認缺料的訂單。';
+  }catch{out.textContent='無法核對缺料，請重新讀取。';}finally{button.disabled=false;}
+}
+async function scSavePlan(id,version,button){
+  const job=supplyFind(id);
+  if(!job||!scCanPlan(job)||job.version!==version)return showToast('工作單已更新，請重新開啟','warn');
+  const delivery=scDeliveryValues(job.due_at||(job.due_date?job.due_date+'T23:59:00+08:00':null));
+  if(!delivery||button.disabled)return;
+  const inputs=[...document.querySelectorAll('#scPlan input[data-link]')];
+  if(inputs.some(el=>!el.validity.valid))return showToast('分配量請填正數，最多四位小數','warn');
+  const allocations=inputs.map(el=>({order_id:el.dataset.link,quantity:el.value?Number(el.value):null}));
+  if(allocations.reduce((n,a)=>n+Math.round((a.quantity||0)*10000),0)>Math.round(Number(job.quantity||0)*10000))return showToast('分配量超過本批數量，請調整','warn');
+  button.disabled=true;
+  try{await supplyPerform('plan_supply',id,{delivery,allocations});}finally{button.disabled=false;}
+}
+function scOutsideText(rows,missing,deadline){
+  if(!Array.isArray(rows))return '到料進度待核對';
+  if(!rows.length)return '尚無已關聯工作，請核對採購或加工安排';
+  const unit=rows[0].unit;
+  const planned=rows.filter(x=>x.status!=='待品檢'&&x.status!=='待送出');
+  const qty=planned.reduce((sum,x)=>sum+Math.round((x.quantity||0)*10000),0)/10000;
+  const short=missing>0&&planned.length&&planned.every(x=>x.quantity!=null&&x.unit===unit)&&qty<missing;
+  return (short?'安排不足 · 尚差 '+Math.round((missing-qty)*10000)/10000+' ｜ ':'')+rows.map(x=>
+    [x.number,x.sku,x.status==='待品檢'?'已交入料，請核對品檢／入庫':x.status,x.quantity==null?'未分配':'分配 '+x.quantity+' '+x.unit,
+    '預計入庫 '+scTime(x.stock_at),deadline&&scDay(x.stock_at)>deadline?'晚於交期':''].filter(Boolean).join(' · ')).join(' ｜ ');
+}
+async function scTimeline(host,id,order){
+  if(!['vic','manager','production','purchase','warehouse','sales'].includes(ROLE)||isShopeeProductionOrder(order))return;
+  const pane=document.createElement('div');pane.className='sc-context';pane.textContent='正在核對外包與到料…';
+  host.prepend(pane);
+  const role=ROLE,owner=TOKEN;
+  try{
+    const result=await pickingWorkerRequest('/api/supply/jobs?order_id='+encodeURIComponent(id));
+    if(!pane.isConnected||owner!==TOKEN||ROLE!==role)return;
+    if(result.order_id!==id||!Array.isArray(result.rows))throw Error();
+    pane.textContent='外包與到料 · '+scOutsideText(result.rows,null,order.deadline);
+  }catch{pane.textContent='外包與到料暫時無法核對，請重新整理';}
+}
 function supplyNextActions(job){
   if(!canWriteSupplyChain()||job.archived_at)return '';
   const id=job.id;
@@ -15639,10 +15736,10 @@ function supplyElapsed(row,now=Date.now()){
 }
 function supplyLinkedInfo(link,row,active){
   const order=supplyLinkedOrder(link.order_id),target=String(order?.deadline||'').slice(0,10);
-  const due=row.due_at?supplyDueInput(row.due_at).slice(0,10):row.due_date;
+  const due=row.outlook?.stock_at?scDay(row.outlook.stock_at):row.due_at?supplyDueInput(row.due_at).slice(0,10):row.due_date;
   const valid=/^\d{4}-\d{2}-\d{2}$/.test(target);
   const late=active&&valid&&due&&due>target;
-  return `<div>${supplyRelatedOrderLink(link.order_id)}${order?` <small class="${late?'sc-alert':''}">${valid?(late?'預計晚於交期 ':'交期 ')+escapeHtml(target):'交期待補'}</small>`:''}</div>`;
+  return `<div>${supplyRelatedOrderLink(link.order_id)}${order?` <small class="${late?'sc-alert':''}">${valid?(late?'預計晚於交期 ':'交期 ')+escapeHtml(target):'交期待補'}</small>`:''}${scAllocation(row,link.order_id)!=null?' · 分配 '+scAllocation(row,link.order_id):' · 未分配'}</div>`;
 }
 function supplyJobCard(row,q,late){
   const isWorking=row.status==='加工中',step=row.steps?.[row.current_step]||row.steps?.at(-1)||{};
@@ -15662,15 +15759,16 @@ function supplyJobCard(row,q,late){
       <h4>${title}${row.quantity?` · ${Number(row.quantity).toLocaleString()} ${escapeHtml(row.unit||'件')}`:''}</h4>
       ${sku&&sku!==row.title?`<div>${escapeHtml(sku)}</div>`:!sku?'<small>暫用名稱，入料前需核對料號</small>':''}
       <div class="sc-links">${ordersHtml}</div></div>
-    <div class="sc-track"><small>${active?`第 ${Number(row.current_step)+1} / ${row.steps?.length||1} 站`:'最後一站'} · ${escapeHtml(step.type||'待確認工項')}${active&&isWorking?' · '+supplyElapsed(row):''}</small>
+    <div class="sc-track"><small>${active?`第 ${Number(row.current_step)+1} / ${row.steps?.length||1} 站 · 後續 ${Math.max(0,(row.steps?.length||1)-Number(row.current_step)-1)} 站`:'最後一站'} · ${escapeHtml(step.type||'待確認工項')}${active&&isWorking?' · '+supplyElapsed(row):''}</small>
       <b>${escapeHtml(step.supplier||'供應商待指定')}</b><div>${escapeHtml(hint)}</div>
       ${matchedStep&&matchedStep.at!==row.current_step?`<div>搜尋符合第 ${matchedStep.at+1} 關：${escapeHtml(matchedStep.step.type||'未填工項')} · ${escapeHtml(matchedStep.step.supplier||'供應商待指定')}</div>`:''}
       <details><summary>查看加工流程</summary>${supplyCardFlow(row)}</details></div>
     <div class="sc-dates"><small>全程預計完成${active&&supplyWholeOverdue(row)?' · 全程逾期':''}</small><b>${escapeHtml(row.due_at?supplyDueInput(row.due_at).replace('T',' '):supplyWholeDue(row))}</b>
+      ${!row.archived_at&&row.status!=='已結案'?`<div>預計回廠 ${scTime(row.outlook?.return_at)}</div><b>預計入庫 ${scTime(row.outlook?.stock_at)}</b>`:''}
       ${isWorking?`<div>本站預計 ${currentDue||'未設定'}${supplyStageOverdue(row)?' · 本關逾期':''}</div>`:''}
     </div>
     ${note?`<div class="sc-note">${escapeHtml(note)}</div>`:''}
-    <div class="sc-actions">${supplyNextActions(row)}<button class="btn btn-ghost" onclick="supplyOpenDetail('${row.id}')">${row.status==='待品檢'?'詳情與入料':'查看詳情'}</button>${row.archived_at&&canWriteSupplyChain()?`<button class="btn btn-ghost" onclick="supplyPerform('restore','${row.id}')">還原</button>`:''}</div>
+    <div class="sc-actions">${supplyNextActions(row)}${canWriteSupplyChain()&&active?`<button class="btn btn-ghost" onclick="supplyOpenInsert('${row.id}',${Number(row.current_step)+1})">＋ 下一站</button>`:''}${scCanPlan(row)?`<button class="btn btn-ghost" onclick="scOpenPlan('${row.id}')">到料與分配</button>`:''}<button class="btn btn-ghost" onclick="supplyOpenDetail('${row.id}')">${row.status==='待品檢'?'詳情與入料':'查看詳情'}</button>${row.archived_at&&canWriteSupplyChain()?`<button class="btn btn-ghost" onclick="supplyPerform('restore','${row.id}')">還原</button>`:''}</div>
   </article>`;
 }
 function renderSupplyChainFoundation(){
@@ -15696,9 +15794,16 @@ function renderSupplyChainFoundation(){
   const overdue=new Set(active.filter(row=>supplyWholeOverdue(row,today)||supplyStageOverdue(row)));
   const groups={all:live,active,overdue:[...overdue],soon:active.filter(row=>supplyUpcomingDeadline(row,today,soon)),
     pending:live.filter(row=>['待決定','待入料','待品檢'].includes(row.status)),archived:scope.filter(row=>row.archived_at)};
-  const options=[['all','全部狀態'],['active','進行中'],['overdue','已逾期工作'],['soon','7 天內到期'],['pending','收回與入料'],['waiting','待送出'],['working','加工中'],['decision','待決定'],['inbound','待入料'],['qc','待品檢'],['closed','已結案'],['archived','已移除']];
+  const options=[['all','全部狀態'],['active','進行中'],['overdue','已逾期工作'],['soon','7 天內到期'],['pending','收回與入料'],['waiting','待送出'],['working','加工中'],['decision','待決定'],['inbound','待入料'],['qc','待品檢'],['today','今日收料'],['tomorrow','明日收料'],['week','七天收料'],['unknownDate','回廠待確認'],['closed','已結案'],['archived','已移除']];
+  const tomorrow=taipeiDateKey(new Date(Date.now()+86400000)),last=taipeiDateKey(new Date(Date.now()+6*86400000));
+  const incoming=live.filter(j=>['加工中','待送出'].includes(j.status));
+  groups.today=incoming.filter(j=>scDay(j.outlook?.return_at)===today);
+  groups.tomorrow=incoming.filter(j=>scDay(j.outlook?.return_at)===tomorrow);
+  groups.week=incoming.filter(j=>scDay(j.outlook?.return_at)>=today&&scDay(j.outlook?.return_at)<=last);
+  groups.unknownDate=incoming.filter(j=>!j.outlook?.return_at);
   for(const [key,label] of options)if(!groups[key])groups[key]=live.filter(row=>row.status===label);
   const rows=supplySortRows([...(groups[supplyFilter]||live)],supplySort);
+  if(['today','tomorrow','week'].includes(supplyFilter))rows.sort((a,b)=>Date.parse(a.outlook.return_at)-Date.parse(b.outlook.return_at));
   if(supplyFilter==='all'&&supplySort==='due'){
     const rank=row=>overdue.has(row)?0:row.status==='已結案'?2:1;
     rows.sort((a,b)=>rank(a)-rank(b));
@@ -15708,6 +15813,7 @@ function renderSupplyChainFoundation(){
   return top+coverageNote+`${supplyOrderContext?`<div class="info-warn" style="margin-bottom:12px">正在查看訂單 ${escapeHtml(supplyRelatedOrderLabel(supplyOrderContext))} 的關聯外包工作 <button class="btn btn-ghost btn-xs" onclick="supplyClearOrderContext()">清除訂單篩選</button></div>`:''}
     <div class="sc-board">
     <div class="sc-quick">${quick.map(([key,label,sub])=>`<button type="button" data-focus="${key}" aria-pressed="${supplyFilter===key}" onclick="supplySetFilter('${supplyFilter===key?'all':key}')"><span>${label}${supplyCoverage.activeTruncated?'（已載入）':''}</span><strong>${supplyCoverage.activeTruncated?'≥':''}${groups[key].length}</strong><small>${sub}</small></button>`).join('')}</div>
+    <div class="sc-line" style="margin-top:12px"><b>準備收料</b>${options.filter(([key])=>['today','tomorrow','week','unknownDate'].includes(key)).map(([key,label])=>`<button class="btn btn-${supplyFilter===key?'blue':'ghost'} btn-sm" onclick="supplySetFilter('${supplyFilter===key?'all':key}')">${label} ${groups[key].length}</button>`).join('')}</div>
     <div class="sc-tools"><input class="inp" id="supplySearch" aria-label="搜尋料號、訂單、廠商或回覆" placeholder="搜尋料號、訂單、廠商或回覆" value="${escapeHtml(supplySearchDraft)}"  oninput="supplySearchDraft=this.value" oncompositionstart="this._composing=true" oncompositionend="this._composing=false;supplySearchDraft=this.value" onkeydown="if(event.key==='Enter'&&!event.isComposing&&!this._composing){event.preventDefault();supplySetSearch(this.value)}"><button class="btn btn-ghost btn-sm" onclick="supplySetSearch(document.getElementById('supplySearch').value)">搜尋</button><select class="inp" aria-label="篩選供應鏈工作" onchange="supplySetFilter(this.value)">${options.map(([key,label])=>`<option value="${key}" ${supplyFilter===key?'selected':''}>${supplyStatusLabel(label)} (${groups[key].length})</option>`).join('')}</select><select class="inp" aria-label="排序供應鏈工作"  onchange="supplySetSort(this.value)">${[['due','建議順序'],['stage','本站到期優先'],['updated','最近更新優先']].map(([value,label])=>`<option value="${value}" ${supplySort===value?'selected':''}>${label}</option>`).join('')}</select><button type="button" class="btn btn-ghost" onclick="supplyResetFilters()">清除篩選</button></div>
     <div class="sc-meta"><b>${escapeHtml(supplyStatusLabel(options.find(([key])=>key===supplyFilter)?.[1]||'全部狀態'))} · ${rows.length} 筆${supplySearch?' · 搜尋「'+escapeHtml(supplySearch)+'」':''}</b><small>${supplyFilter==='all'&&supplySort==='due'?'逾期優先，結案排最後。':''}到期看本站及全程，交期提醒可和狀態重疊。</small></div>
     ${rows.length?`<div class="sc-list">${rows.slice(0,supplyVisibleLimit).map(row=>supplyJobCard(row,q,overdue.has(row))).join('')}</div>${rows.length>supplyVisibleLimit?`<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px"><span style="color:var(--text3);font-size:.75rem">已顯示 ${Math.min(supplyVisibleLimit,rows.length)}／${rows.length} 筆已載入工作</span><button type="button" class="btn btn-ghost btn-sm" onclick="supplyShowMoreJobs()">顯示更多工作（下一批 100 筆）</button></div>`:''}`:`<div style="text-align:center;color:var(--text3);padding:30px">${supplyOrderContext?supplyOrderContextEmptyState():supplySearch||supplyFilter!=='all'?'目前沒有符合搜尋／篩選條件的工作。 <button type="button" class="btn btn-ghost btn-xs" onclick="supplyResetFilters()">清除搜尋與篩選</button>':canWriteSupplyChain()?'還沒有送外紀錄。第一次交件時，按上方「登記送外」，例如登記一批接頭送去電鍍。':'目前尚無工作。'}</div>`}</div>`;
@@ -15738,6 +15844,7 @@ async function supplyWrite(action,job,payload={}){
   if(job){body.job_id=job.id;body.expected_version=job.version;}
   const result=await pickingWorkerRequest('/api/supply/write',{method:'POST',body});
   supplyPendingOps.delete(key);
+  if(typeof orderReadinessSnapshot!=='undefined')orderReadinessSnapshot=null;
   if(result.row?.work_number){
     const at=supplyJobs.findIndex(row=>row.id===result.row.id);
     if(at>=0)supplyJobs[at]=result.row;else supplyJobs.unshift(result.row);
@@ -15936,7 +16043,7 @@ async function supplySaveReply(id,button){
   const due=document.getElementById('scDue').value,local=document.getElementById('scStepDue').value;
   const original=supplyDueInput(job.due_at)||(job.due_date?job.due_date+'T23:59':'');
   if(!supplyDueIso(due)||local&&!supplyDueIso(local))return showToast('請確認預計完成日期和時間','warn');
-  if(local&&local>due&&(due!==original||local!==supplyDueInput(step.due_at)))return showToast('本站晚於全程完成時間，請一併調整全程日期','warn');
+  if(local&&local!==supplyDueInput(step.due_at)&&local>(supplyDueInput(step.due_at)||due)&&!confirm('本站延後會順延已設定的後續日期、回廠與入庫時間。確認儲存？'))return;
   button.disabled=true;
   try{
     await supplyPerform('edit',id,{title:job.title,quantity:job.quantity??'',unit:job.unit||'',related_order:job.related_order||'',notes,
@@ -15983,6 +16090,7 @@ function supplyOpenCreate(){
     <div class="form-row"><div><label class="field-label" for="supplyTitle">工作名稱或既有料號 *</label><input class="inp" id="supplyTitle" maxlength="160" list="supplyMaterials" placeholder="可手打暫稱，例如：新款接頭原料製作" oninput="supplyTitleChanged(this.value)" onchange="supplyTitleChanged(this.value)"><datalist id="supplyMaterials">${materialOptions}</datalist><div id="supplyAutoFlowHint" style="font-size:.73rem;color:var(--cyan2);margin-top:5px">選既有料號後，若已存固定流程會自動帶入。</div></div></div>
     <div class="form-row" style="grid-template-columns:1fr 1fr"><div><label class="field-label" for="supplyType">先做什麼 *</label>${supplyWorkTypeField('supply')}</div><div><label class="field-label" for="supplyCreateSupplier">交給哪家廠商 *</label>${supplySupplierField('supplyCreate')}</div></div>
     <div class="form-row" style="grid-template-columns:1fr 1fr"><div><label class="field-label" for="supplyQuantity">數量</label><input class="inp" id="supplyQuantity" type="number" min="0.0001" step="any" placeholder="例如 100"></div><div><label class="field-label" for="supplyDue">全程預計完成 *</label><input class="inp" id="supplyDue" type="datetime-local" required></div></div>
+    ${scDeliveryFields()}
     <div class="form-row"><div id="supplyOrderChoices">${supplyOrderChooser('')}</div></div>
     <details style="border:1px solid var(--border);border-radius:9px;padding:10px 12px;margin:10px 0"><summary style="cursor:pointer;color:var(--cyan2);font-weight:700">多站加工、第一站時間與固定流程（選填）</summary><div class="form-row"><div><label class="field-label" for="supplyFirstDue">第一關預計完成（選填）</label><input class="inp" id="supplyFirstDue" type="datetime-local"><div style="font-size:.72rem;color:var(--text3);margin-top:4px">第一關起始時間會在建立並送出時自動記錄。</div></div></div><div style="margin-top:13px"><div class="form-row"><div><label class="field-label" for="supplyTemplate">固定流程</label><div style="display:flex;gap:6px"><select class="inp" id="supplyTemplate"><option value="">不套用，之後可加關</option>${supplyTemplates.map(item=>`<option value="${item.id}">${escapeHtml(item.name)}${item.material_sku?' · '+escapeHtml(item.material_sku):''}</option>`).join('')}</select><button class="btn btn-ghost btn-sm" onclick="supplyApplyTemplate()">套用</button></div></div></div>
     <div style="font-weight:750;margin-bottom:6px">後續工序</div><div id="supplyCreateSteps"></div><div class="form-row" style="grid-template-columns:1fr 1fr"><div><label class="field-label" for="supplyNextType">工項</label>${supplyWorkTypeField('supplyNext')}</div><div><label class="field-label" for="supplyNextSupplier">供應商</label>${supplySupplierField('supplyNext')}</div></div><div class="form-row"><div><label class="field-label" for="supplyNextDue">新增關卡預計完成（選填）</label><input class="inp" id="supplyNextDue" type="datetime-local"></div></div><button class="btn btn-ghost btn-sm" onclick="supplyAddCreateStep()">＋ 加入下一關</button></div></details>
@@ -16005,6 +16113,7 @@ async function supplyCreateJob(review=false){
     const relatedOrder=document.getElementById('supplyRelatedOrder')?.value||'';
     if(relatedOrder&&!supplyOrderCandidates(exact?.code||'').some(({order})=>order.id===relatedOrder))return showToast('關聯訂單與料號不符，請重新選擇','warn');
     if(quantity&&(!(Number(quantity)>0)||Number(quantity)>1e9))return showToast('數量請填正數，不確定可先留空','warn');
+    const delivery=scDeliveryValues(dueAt);if(!delivery)return;
     const first=supplyDueIso(document.getElementById('supplyFirstDue')?.value||'');
     if(first&&first>dueAt)return showToast('第一站完成時間晚於全程，請展開多站加工核對時間','warn');
     if(review){
@@ -16012,7 +16121,7 @@ async function supplyCreateJob(review=false){
       const route=supplyCreateSteps.map(s=>' → '+s.type+'（'+(s.supplier||'廠商待定')+'）').join('');
       if(!confirm(`確認已送交 ${supplier}？\n${title} · ${quantity||'數量未填'}\n${type}${route}\n全程預計 ${supplyDateTime(dueAt)}\n${link}\n確認後登記已送出，不扣庫存。`))return;
     }
-    const saved=await supplyWrite('create',null,{title,material_sku:exact?.code||'',quantity,due_at:dueAt,related_order:relatedOrder,steps:[{type,supplier,due_at:supplyDueIso(document.getElementById('supplyFirstDue')?.value||'')},...supplyCreateSteps]});
+    const saved=await supplyWrite('create',null,{delivery,title,material_sku:exact?.code||'',quantity,due_at:dueAt,related_order:relatedOrder,steps:[{type,supplier,due_at:supplyDueIso(document.getElementById('supplyFirstDue')?.value||'')},...supplyCreateSteps]});
     closeModal();renderTab('schedule');showToast('✅ 工作單已建立並回讀','ok');supplyOpenDetail(saved.id);
   }catch(error){showToast('建立失敗：'+error.message+'；請確認清單後再重試','err',8000);await loadSupplyChain(true);}
   finally{if(button)button.disabled=false;}
@@ -16020,6 +16129,7 @@ async function supplyCreateJob(review=false){
 function supplyEventLabel(event){
   const labels={WORK_CREATED:'建立並送交第一站',link_shortage_order:'確認缺料訂單關聯',unlink_shortage_order:'解除缺料訂單關聯',edit:'更正工作資料',archive:'移除錯誤工作',restore:'還原工作',insert_step:'插入工序',move_step:'調整未執行工序',remove_step:'移除未執行工序',send:'登記送出',advance:'完成本關並轉交',complete:'全部工序完成',prepare_inbound:'選擇入料',link_inbound:'正式入料單已建立',close:'僅結案'};
   if(supplyReplyFromEvent(event))return '記錄廠商回覆';
+  if(event?.action==='plan_supply')return '更新到料時間與訂單分配';
   return labels[event?.action]||event?.action||'流程紀錄';
 }
 function supplyOpenDetail(id){
@@ -16027,7 +16137,7 @@ function supplyOpenDetail(id){
   const current=job.steps?.[job.current_step]||{};
   const editable=canWriteSupplyChain()&&!job.archived_at&&['待送出','加工中'].includes(job.status);
   const canEditMetadata=canWriteSupplyChain()&&!job.archived_at&&['待送出','加工中','待決定','已結案'].includes(job.status);
-  const actions=supplyNextActions(job);
+  const actions=supplyNextActions(job)+(scCanPlan(job)?`<button class="btn btn-ghost" onclick="scOpenPlan('${id}')">到料與分配</button>`:'');
   const cards=(job.steps||[]).map((step,index)=>{
     const past=index<job.current_step||['待決定','待入料','待品檢','已結案'].includes(job.status),planned=index>job.current_step;
     const start=supplyStepStart(job,index);
@@ -16035,9 +16145,9 @@ function supplyOpenDetail(id){
     return `<div style="border:1px solid ${late?'var(--red)':'var(--border)'};border-radius:9px;background:var(--bg3);padding:10px 12px;margin-bottom:7px"><div style="display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap"><div><b style="color:var(--cyan2)">${index+1}.</b> <b>${escapeHtml(step.type)}</b> <span style="font-size:.72rem;color:var(--text3)">${past?'已完成':planned||job.status==='待送出'?'未執行':'目前'}</span><div style="font-size:.75rem;color:var(--text2)">${escapeHtml(step.supplier||'供應商待指定')}</div><div style="font-size:.72rem;color:${late?'var(--red)':'var(--text3)'};margin-top:5px">起始：${escapeHtml(start?supplyDateTime(start):'尚未開始')} · 本關預計：${escapeHtml(step.due_at?supplyDateTime(step.due_at):'未設定')}${late?' · 已逾期':''}</div></div>${editable&&planned?`<div style="display:flex;gap:4px"><button class="btn btn-ghost btn-xs" title="上移" onclick="supplyMoveStep('${id}',${index},-1)">↑</button><button class="btn btn-ghost btn-xs" title="下移" onclick="supplyMoveStep('${id}',${index},1)">↓</button><button class="btn btn-red btn-xs" title="移除" onclick="supplyRemoveStep('${id}',${index})">×</button></div>`:''}</div>${editable&&!past?`<button class="btn btn-ghost btn-xs" style="margin-top:7px" onclick="supplyOpenStepDue('${id}',${index})">${step.due_at?'修改':'設定'}本關預計</button>`:''}</div>${editable&&!past?`<button class="btn btn-ghost btn-sm" style="margin:0 0 12px 22px;color:var(--cyan2)" onclick="supplyOpenInsert('${id}',${index+1})">＋ 在這關之後插入工序</button>`:''}`;
   }).join('');
   const events=[...(job.events||[])].reverse().map(event=>`<div style="border-left:2px solid var(--cyan);padding:0 0 13px 12px;margin-left:4px"><b>${escapeHtml(supplyEventLabel(event))}</b>${supplyReplyFromEvent(event)?`<div>${escapeHtml(supplyReplyFromEvent(event))}</div>`:''}<div style="font-size:.72rem;color:var(--text3)">${escapeHtml(supplyDateTime(event.recorded_at))} · 角色 ${escapeHtml(event.role||'未知')}</div>${['link_shortage_order','unlink_shortage_order'].includes(event.action)&&event.detail?.order_id?`<div style="font-size:.75rem">原單 ${supplyRelatedOrderLink(event.detail.order_id)}${event.action==='unlink_shortage_order'?` · 原因：${escapeHtml(event.detail.reason||'未填')}`:''}</div>`:''}</div>`).join('');
-  const orderLinks=supplyOrderLinks(job).map(link=>`<br>關聯 ${supplyRelatedOrderLink(link.order_id)}${link.needed!=null?' · 關聯時需求 '+escapeHtml(String(link.needed))+'、缺 '+escapeHtml(String(link.missing))+'（現況請重新核對）':''}`).join('');
+  const orderLinks=supplyOrderLinks(job).map(link=>`<br>關聯 ${supplyRelatedOrderLink(link.order_id)} · ${scAllocation(job,link.order_id)!=null?`分配 ${scAllocation(job,link.order_id)} ${escapeHtml(job.unit||"件")}`:"待分配"}${link.needed!=null?' · 關聯時需求 '+escapeHtml(String(link.needed))+'、缺 '+escapeHtml(String(link.missing))+'（現況請重新核對）':''}`).join('');
   supplyModal(`<h3>${escapeHtml(job.title)}</h3><div style="font-size:.75rem;color:var(--text3);margin-bottom:10px">${escapeHtml(job.work_number)} · ${escapeHtml(job.material_sku||'暫用名稱')} ${job.quantity?'· '+Number(job.quantity).toLocaleString()+' '+escapeHtml(job.unit||'件'):''}</div>
-    <div class="info-warn" style="margin-bottom:12px"><b>目前：${escapeHtml(job.archived_at?'已移除':supplyStatusLabel(job.status))}</b> · ${escapeHtml(current.type||'加工已完成')} · ${escapeHtml(current.supplier||'供應商待指定')}<br>整段流程預計完成：${escapeHtml(supplyWholeDue(job))}。加工完成不代表已入庫。${orderLinks||(!/^[0-9a-f-]{32,36}$/i.test(job.related_order||'')&&job.related_order?`<br>原關聯 ${escapeHtml(job.related_order)}（請核對）`:'')}${orderLinks?'<br>多張訂單共用同批工作，不代表已分配或預留庫存。':''}${job.archived_at?`<br>移除原因：${escapeHtml(job.archived_reason||'未填')}`:''}</div>
+    <div class="info-warn" style="margin-bottom:12px"><b>目前：${escapeHtml(job.archived_at?'已移除':supplyStatusLabel(job.status))}</b> · ${escapeHtml(current.type||'加工已完成')} · ${escapeHtml(current.supplier||'供應商待指定')}<br>整段流程預計完成：${escapeHtml(supplyWholeDue(job))}。<br>預計回廠 ${scTime(job.outlook?.return_at)} · 預計入庫 ${scTime(job.outlook?.stock_at)}<br>實際入庫請核對入料紀錄。${orderLinks||(!/^[0-9a-f-]{32,36}$/i.test(job.related_order||'')&&job.related_order?`<br>原關聯 ${escapeHtml(job.related_order)}（請核對）`:'')}${orderLinks?'<br>分配僅供追蹤，不預留庫存。':''}${job.archived_at?`<br>移除原因：${escapeHtml(job.archived_reason||'未填')}`:''}</div>
     ${job.notes?`<div class="sc-context" style="white-space:pre-wrap">${escapeHtml(job.notes)}</div>`:''}
     ${job.status==='待品檢'&&['vic','manager','purchase'].includes(ROLE)?`<div class="sc-line"><button class="btn btn-ghost" onclick="supplyCheckReceipt('${id}',this)">核對實際入庫</button><span role="status"></span></div>`:''}
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px">${actions}</div><details class="sc-extra"><summary>流程圖與工作管理</summary><div class="sc-line"><button class="btn btn-ghost" onclick="supplyOpenFlow('${id}')">🔗 流程圖</button>${canEditMetadata?`<button class="btn btn-ghost" onclick="supplyOpenEdit('${id}')">修改工作</button>`:''}${editable?`<button class="btn btn-ghost" onclick="supplyOpenSaveTemplate('${id}')">儲存為固定流程</button>`:''}</div><div class="sc-line">${canWriteSupplyChain()&&job.archived_at?`<button class="btn btn-ghost" onclick="supplyPerform('restore','${id}')">還原工作</button>`:canWriteSupplyChain()&&!job.inbound_receipt_id&&job.status!=='待品檢'?`<button class="btn btn-red" onclick="supplyOpenArchive('${id}')">移除誤建工作</button>`:''}</div></details><div class="sc-line">${job.status==='待品檢'?'<button class="btn btn-ghost" onclick="closeModal();switchTab(\'inbound\')">查看入料／品檢</button>':''}</div>
@@ -16102,12 +16212,19 @@ function supplyOpenStepDue(id,at){
 function supplyOpenInsert(id,at){
   if(!canWriteSupplyChain())return denyViewOnlyAction();
   const job=supplyFind(id);if(!job)return;
-  supplyModal(`<h3>插入加工工序</h3><div class="info-warn" style="margin-bottom:12px">新工序會插入第 ${at} 關之後。已完成的交接紀錄不會改寫。</div><div class="form-row"><div><label class="field-label" for="supplyInsertType">工項 *</label>${supplyWorkTypeField('supplyInsert')}</div><div><label class="field-label" for="supplyInsertSupplier">供應商（可稍後指定）</label>${supplySupplierField('supplyInsert')}</div></div><div class="form-row"><div><label class="field-label" for="supplyInsertDue">本關預計完成（選填）</label><input class="inp" id="supplyInsertDue" type="datetime-local"></div></div><div class="form-actions"><button class="btn btn-ghost" onclick="supplyOpenDetail('${id}')">返回</button><button class="btn btn-blue" onclick="supplyInsertStep('${id}',${at})">插入工序</button></div>`);
+  supplyModal(`<h3>新增下一站</h3><div class="info-warn" style="margin-bottom:12px">新工序會插入第 ${at} 關之後。已完成的交接紀錄不會改寫。</div><div class="form-row"><div><label class="field-label" for="supplyInsertType">工項 *</label>${supplyWorkTypeField('supplyInsert')}</div><div><label class="field-label" for="supplyInsertSupplier">供應商（可稍後指定）</label>${supplySupplierField('supplyInsert')}</div></div><div class="form-row"><div><label class="field-label" for="supplyInsertDue">本站預計完成（或填天數）</label><input class="inp" id="supplyInsertDue" type="datetime-local"><label for="scDays" class="field-label">加工天數（自前站預計完成起算，含假日）</label><input class="inp" id="scDays" type="number" min="1" step="1" max="365" placeholder="例如 2，將順延後續時間"></div></div><div class="form-actions"><button class="btn btn-ghost" onclick="supplyOpenDetail('${id}')">返回</button><button class="btn btn-blue" onclick="supplyInsertStep('${id}',${at})">新增工序</button></div>`);
 }
 function supplyInsertStep(id,at){
   const type=document.getElementById('supplyInsertType')?.value||'';
   if(!type)return showToast('請先選工項','warn');
-  supplyPerform('insert_step',id,{at,step:{type,supplier:document.getElementById('supplyInsertSupplier')?.value||'',due_at:supplyDueIso(document.getElementById('supplyInsertDue')?.value||'')}});
+  const days=Number(document.getElementById('scDays')?.value||0),prior=supplyFind(id)?.steps[at-1]?.due_at;
+  let due=supplyDueIso(document.getElementById('supplyInsertDue')?.value||'');
+  if(days){
+    if(!prior||due||!Number.isInteger(days)||days<1||days>365)return showToast('請擇一填日期或天數，使用天數前須設定前站日期','warn');
+    due=new Date(Date.parse(prior)+days*86400000).toISOString();
+  }
+  if(prior&&due&&Date.parse(due)<Date.parse(prior))return showToast('完成日期早於前站，請核對','warn');
+  supplyPerform('insert_step',id,{at,days,step:{type,supplier:document.getElementById('supplyInsertSupplier')?.value||'',due_at:due}});
 }
 function supplyMoveStep(id,from,delta){
   const job=supplyFind(id),to=from+delta;
@@ -20072,7 +20189,7 @@ function loadOrderReadiness(){
   if(!TOKEN||orderReadinessRequest)return orderReadinessRequest||Promise.resolve();
   const owner=TOKEN,role=ROLE;
   const before=new Map(orders.map(o=>[o.id,o.status]));
-  const request=fetch(PROXY+'/api/orders/readiness?production=1',{
+  const request=fetch(PROXY+'/api/orders/readiness?production=1&tracking=1',{
     headers:erpWorkerHeaders(),cache:'no-store',signal:AbortSignal.timeout(18000),
   }).then(async response=>{
     const data=await response.json();
@@ -20104,7 +20221,7 @@ function pendingOrderMaterialChecks(rows,snapshot=orderReadinessSnapshot){
   for(const order of pending){
     const formal=ready?snapshot.rows.get(canonicalPageId(order.id)):null;
     const decision=formal&&formal.erpStatus===order.status
-      ? {label:formal.reason,unknown:['review','issued_pending_sync'].includes(formal.state),shortages:formal.lines.filter(l=>l.missing>0)}
+      ? {label:formal.reason,unknown:['review','issued_pending_sync'].includes(formal.state),shortages:formal.lines.filter(l=>l.missing>0).map(l=>({...l,outside:formal.outside?.filter(x=>String(x.sku||'').trim().toUpperCase()===String(l.code||'').trim().toUpperCase())??formal.outside,deadline:order.deadline}))}
       : {label:'正式領料狀態待更新',unknown:true,shortages:[]};
     if(decision.shortages.length)short++;
     if(decision.unknown)unknown++;
@@ -20117,7 +20234,7 @@ function renderPendingOrderShortage(decision){
   const missing=decision.shortages||[];
   if(!missing.length)return decision.unknown?`<div class="work-caption">${escapeHtml(decision.label)}</div>`:'';
   return `<div style="color:var(--red2);font-weight:700">缺料 ${missing.length} 項</div>${missing.map(item=>
-    `<div class="work-caption">${escapeHtml(item.code)} · 缺 ${item.missing}（需求 ${item.needed}／現有 ${item.stock}）</div>`).join('')}`;
+    `<div class="work-caption">${escapeHtml(item.code)} · 缺 ${item.missing}（需求 ${item.needed}／現有 ${item.stock}）${item.outside!==undefined?'<br>'+escapeHtml(scOutsideText(item.outside,item.missing,item.deadline)):''}</div>`).join('')}`;
 }
 function renderOrderWorkHint(o){
   const hint=orderWorkDecision(o);
@@ -20655,6 +20772,7 @@ async function openOrderTimeline(id,reportFocus=null){
     const {order,events,issues,sourceSummary,production}=await loadOrderProgress(id,{includeProduction:true,reportDay:reportFocus?.day});
     if(!active())return;
     host.innerHTML=renderOrderTimeline(order,events,issues,sourceSummary,production,reportFocus);
+    if(typeof scTimeline==='function')scTimeline(host,id,order).catch(()=>{});
     host.querySelector('[data-timeline-refresh]').onclick=()=>openOrderTimeline(id,reportFocus);
     const root=host.querySelector('[data-contract="ORDER_TIMELINE_V1"]');
     const owner=TOKEN,role=ROLE;

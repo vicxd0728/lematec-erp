@@ -58,6 +58,7 @@ async function pickingWorkerRequest(url,{body:b}={}){
  switch(b.action){
  case 'create':job={...b,id:crypto.randomUUID(),work_number:'QA-SC-'+String(++counter).padStart(3,'0'),status:'加工中',current_step:0,events:[],version:0};break;
  case 'edit':for(const k of ['title','quantity','unit','due_at','notes','related_order'])job[k]=b[k];if(b.step)Object.assign(job.steps[job.current_step],b.step);break;
+ case 'plan_supply':job.outlook={...b.delivery,allocations:b.allocations,allocated:b.allocations.reduce((s,a)=>s+a.quantity,0)};break;
  case 'insert_step':job.steps.splice(b.at,0,b.step);break;
  case 'advance':job.steps[++job.current_step].supplier=b.supplier;job.steps[job.current_step].started_at=now;break;
  case 'complete':job.status='待決定';break;

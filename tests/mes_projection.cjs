@@ -6,6 +6,10 @@ async function scenario({unstarted=false}={}){
  const flags={stale:false,broken:false,short:false};
  global.fetch=async(url,opt={})=>{
    const u=new URL(url);
+   if(u.pathname==='/rest/v1/erp_supply_jobs'){
+     assert.equal(opt.method||'GET','GET');
+     return Response.json([{id:unit,related_order:source.id,material_sku:'QA-X',status:'加工中',steps:[{type:'沖壓',supplier:'PRIVATE'}],current_step:0,work_number:'SC-QA',events:[]}]);
+   }
    if(u.pathname.endsWith('/query')){
      const row=await (await read('https://api.notion.com/v1/pages/'+source.id)).json();
      const sale=structuredClone(row);sale.id=customer;
@@ -97,6 +101,7 @@ if(require.main===module)require('node:test').test('CRM confirmed draft -> ERP p
  const read=global.fetch, pages=[], order={orderNo:'QA-MES-001',customerName:'QA',quantity:100,deadline:'2027-01-15',productPageId:f.source.productId};
  global.fetch=async(url,opt={})=>{
    const u=new URL(url);
+   if(u.pathname==='/rest/v1/erp_supply_jobs'){assert.equal(opt.method||'GET','GET');return Response.json([]);}
    if(u.pathname.endsWith('/query'))return Response.json({results:pages,has_more:false});
    if(u.pathname==='/v1/pages'&&opt.method==='POST'){
      const page={...JSON.parse(opt.body),object:'page',id:id()};
@@ -135,12 +140,15 @@ if(require.main===module)require('node:test').test('MES: floor report -> ERP + C
  const n=count();await f.call(path,'',null,401);await f.call(path,'invalid',null,403);await f.call(path,'manager',{},405);
  const erp=await f.call(path,'vic');
  const row=erp.orders.find(x=>x.id===f.customer);
+ assert.equal(row.outside?.[0]?.number,'SC-QA');
+ assert.equal(row.outside[0].supplier,undefined);
  assert.equal(row.done,20);assert.equal(row.sent,0);assert.equal(row.workId,f.source.id);
  assert.equal(row.batches[0].done,20);
  assert.equal(erp.orders.find(x=>x.id===f.other).done,null);
  assert.equal((await f.call(path,'sales')).orders.find(x=>x.id===f.customer).batches.length,0);
  const feed=async()=> (await f.call(crm,'sales')).orders;
  const records=await feed(),m=records.find(x=>x.id===f.customer).mes;
+ assert.equal(m.outside,undefined);
  assert.equal(m.done,20);assert.equal(records.find(x=>x.id===f.source.id).mes,undefined);
  assert.doesNotMatch(JSON.stringify(m),/PRIVATE|crew|batches|workId|note|stock|lines/i);
  assert.equal(count(),n);

@@ -9,7 +9,7 @@ const block=source.slice(source.indexOf('// Supply-chain work is a tracking ledg
 const org='00000000-0000-4000-8000-000000000001';
 const op=n=>`00000000-0000-4000-8000-${String(n).padStart(12,'0')}`;
 
-function harness({notionTypes=[],notionSuppliers=[],notionFails=false,enforceGlobal=false}={}){
+function harness({stage='待領料',notionTypes=[],notionSuppliers=[],notionFails=false,enforceGlobal=false}={}){
   const jobs=new Map(),suppliers=new Map(),templates=new Map(),workTypes=new Map(),materials=new Set(),receipts=new Map(),inboundItems=new Map(),materialRows=new Map(),transactions=new Map(),inventoryWrites=[];
   async function supabaseFetch(_env,path,options={}){
     const url=new URL(path,'https://db.test');
@@ -73,7 +73,7 @@ function harness({notionTypes=[],notionSuppliers=[],notionFails=false,enforceGlo
     canonicalNotionId:v=>String(v??'').replace(/-/g,'').toLowerCase(),
     erpBearerToken:()=> 'synthetic',
     corderRecoveryNotion:async(_token,id)=>({id}),
-    workstationCandidate:page=>({id:page.id,erpStatus:'待領料'}),
+    workstationCandidate:page=>({id:page.id,erpStatus:stage}),
     readOrderReadiness:async(_env,_ctx,orders)=>[{state:'shortage',lines:[{code:'QA-PART',needed:orders[0].id===op(805)?7:10,missing:5}]}],
     encodeURIComponent,
     deterministicUuid:async value=>op([...value].reduce((sum,c)=>sum+c.charCodeAt(0),0)),
@@ -122,7 +122,7 @@ test('supply reply goes through the ERP client and real Worker edit, replay keep
   const html=fs.readFileSync(path.join(__dirname,'../index.html'),'utf8');
   const sent=[],fields={scReply:'確認星期一交件',scDue:'2027-01-04T17:00',scStepDue:'2027-01-04T10:00'};
   const ui=vm.createContext({ROLE:'purchase',CURRENT_TAB:'schedule',progressCenterView:'supply',isViewOnly:()=>false,isAdminRole:()=>false,
-    document:{getElementById:key=>({value:fields[key]})},crypto:{randomUUID:()=>op(930)},closeModal(){},renderTab(){},showToast(){},
+    document:{getElementById:key=>({value:fields[key]})},confirm:()=>true,crypto:{randomUUID:()=>op(930)},closeModal(){},renderTab(){},showToast(){},
     pickingWorkerRequest:async(url,{body})=>{assert.equal(url,'/api/supply/write');sent.push(body);const r=await h.call(body);assert.equal(r.status,200);return r.data;}});
   vm.runInContext(html.slice(html.indexOf('let supplyJobs=[];'),html.indexOf('let schedules = [];'))+'\nsupplyOpenDetail=()=>{};loadSupplyChain=()=>{throw Error("unexpected error")}',ui);
   ui.row=structuredClone(h.jobs.get(id));vm.runInContext('supplyJobs=[row]',ui);
@@ -138,6 +138,44 @@ test('supply reply goes through the ERP client and real Worker edit, replay keep
   assert.equal(job.notes,'保留原備註\n廠商回覆 · 測試甲廠 · 確認星期一交件');
   assert.match(ui.supplyReplyFromEvent(job.events.at(-1)),/確認星期一交件/);
   assert.equal(h.inventoryWrites.length,0);
+});
+
+test('staged supply: exact links, assigned quantities, delivery shifts, retry, release and no stock writes',async()=>{
+  for(const stage of ['待領料','待排程','生產中','待檢驗']){
+    const h=harness({stage}),id=op(950),a=op(951),b=op(952);
+    h.materials.add('QA-PART');
+    const delivery={return_at:'2027-01-06T08:00:00Z',stock_at:'2027-01-07T01:00:00Z'};
+    const created=await h.call({action:'create',operation_id:id,title:'製作',quantity:5,related_order:a,material_sku:'QA-PART',
+      steps:[{type:'沖壓',supplier:'甲廠',due_at:'2027-01-03T02:00:00Z'},{type:'清洗',supplier:'乙廠',due_at:'2027-01-05T02:00:00Z'}],
+      due_at:'2027-01-05T02:00:00Z',delivery});
+    assert.equal(created.status,200);
+    const link={action:'link_shortage_order',operation_id:op(953),job_id:id,expected_version:1,order_id:b,allocated:2};
+    const added=await h.call(link);
+    if(stage==='待檢驗'){assert.equal(added.status,400);continue;}
+    assert.equal(added.status,200);
+    assert.equal(added.data.row.outlook.allocated,2);
+    const plan={action:'plan_supply',operation_id:op(954),job_id:id,expected_version:2,delivery,
+      allocations:[{order_id:a,quantity:3},{order_id:b,quantity:2}]};
+    assert.equal((await h.call(plan,{},'warehouse')).status,403);
+    for(const patch of [{order_id:a,quantity:3.0001},{order_id:b,quantity:1},{order_id:op(999),quantity:2},{order_id:a,quantity:-1}]){
+      assert.equal((await h.call({...plan,allocations:[patch,plan.allocations[1]]})).status,400);
+    }
+    assert.equal((await h.call({...plan,delivery:{...delivery,stock_at:delivery.return_at.replace('06','04')}})).status,400);
+    const both=await Promise.all([h.call(plan),h.call(plan)]);
+    assert.ok(both.every(r=>r.status===200));
+    assert.equal((await h.call(plan)).data.row.outlook.allocated,5);
+    assert.equal((await h.call({...plan,operation_id:op(955)})).status,409);
+    const delay=await h.call({action:'set_step_due',operation_id:op(956),job_id:id,expected_version:3,at:0,due_at:'2027-01-04T02:00:00Z'});
+    assert.equal(delay.data.row.steps[1].due_at,'2027-01-06T02:00:00.000Z');
+    assert.equal(delay.data.row.outlook.stock_at,'2027-01-08T01:00:00.000Z');
+    const inserted=await h.call({action:'insert_step',operation_id:op(957),job_id:id,expected_version:4,at:1,days:2,step:{type:'電鍍',supplier:'丙廠',due_at:'2027-01-06T02:00:00Z'}});
+    assert.equal(inserted.data.row.outlook.remaining,2);
+    assert.equal(inserted.data.row.outlook.return_at,'2027-01-09T08:00:00.000Z');
+    assert.equal(inserted.data.row.outlook.stock_at,'2027-01-10T01:00:00.000Z');
+    const unlinked=await h.call({action:'unlink_shortage_order',job_id:id,operation_id:op(958),expected_version:5,order_id:b,reason:'演練'});
+    assert.equal(unlinked.data.row.outlook.allocated,3);
+    assert.equal(unlinked.data.row.events.length,6);assert.equal(h.inventoryWrites.length,0);
+  }
 });
 
 test('supply receipt endpoint reads exact receipt and inventory proof without mutating stock',async()=>{

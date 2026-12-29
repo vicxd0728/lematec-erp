@@ -92,6 +92,18 @@ async function read(path){
   if(!res.ok)throw Error(res.status===401||res.status===403?'auth':'read');
   return res.json();
 }
+function outsideDetail(r){
+  if(r.outside===null)return '<p>供應進度暫時無法核對</p>';
+  if(!Array.isArray(r.outside))return '';
+  if(!r.outside.length)return missing(r)?'<p>缺料尚無關聯工作，請洽廠長或採購。</p>':'';
+  return '<div class="block"><b>外包與到料 · 預計時間不等於可用庫存</b>'+r.outside.map(x=>{
+    const late=x.stock_at&&r.due&&dayOf(new Date(x.stock_at))>r.due;
+    const source=key(x.order_id)===key(r.id)?r.number:r.workNo;
+    return '<p>'+esc(source)+' · '+esc(x.number)+' · '+esc(x.sku)+' · '+esc(x.status==='待品檢'?'待核對品檢與入庫':x.status)+
+      ' · '+(x.quantity==null?'未分配':'分配 '+fmt(x.quantity)+' '+esc(x.unit))+'<small>'+esc(x.step)+' · 後續 '+fmt(x.remaining)+' 站 · 回廠 '+dateTime(x.return_at)+
+      ' · 預計入庫 '+dateTime(x.stock_at)+(late?' · 晚於交期':'')+'</small></p>';
+  }).join('')+'</div>';
+}
 function validRows(a){
   return Array.isArray(a)&&a.every(r=>uuid.test(r.id))&&new Set(a.map(r=>key(r.id))).size===a.length;
 }
@@ -187,7 +199,7 @@ function staffLine(a){
 function orderRow(r){
   const p=plan(r),work=view!=='overview';
   return '<span><b>'+esc(work?r.workNo||r.number:r.number)+'</b><small>'+esc(r.sku||'料號待核對')+' · '+esc(work?'工單':kinds[r.kind])+'</small>'+staffLine(p?.daily?.plan?.assignment)+'</span>'+
-    '<span class="'+(urgent(r)?'risk':'ok')+'">'+esc(stage(r))+'<small class="'+(late(r)?'risk':'')+'">'+(view==='plan'&&!conflict(r)&&p?.floorPlan?'開工 '+dateTime(p.floorPlan.startAt):(late(r)?'逾期 ':'交期 ')+esc(r.due||'未填'))+'</small></span>'+
+    '<span class="'+(urgent(r)?'risk':'ok')+'">'+esc(stage(r))+(r.outside?.length?'<small>到料追蹤 '+r.outside.length+' 筆</small>':'')+'<small class="'+(late(r)?'risk':'')+'">'+(view==='plan'&&!conflict(r)&&p?.floorPlan?'開工 '+dateTime(p.floorPlan.startAt):(late(r)?'逾期 ':'交期 ')+esc(r.due||'未填'))+'</small></span>'+
     '<span>'+fmt(r.done)+' / '+fmt(r.planned)+' 件'+bar(r.done,r.planned)+'<small>'+esc(r.status)+(r.workId&&r.workId!==r.id?' · 連結組立':'')+'</small></span>';
 }
 function caseDetail(c){
@@ -216,6 +228,7 @@ function detail(r){
   html+='<div class="'+(urgent(r)?'warning':'block')+'"><b>'+esc(stage(r))+'</b>'+(r.reason?'<small>'+esc(r.reason)+'</small>':'')+r.lines.map(l=>'<div class="item"><b>'+esc(l.code)+'</b> · '+(r.material==='partial'?'待領 '+fmt(l.needed)+' · ':'')+'缺 '+fmt(l.missing)+'<small>需求 '+fmt(l.needed)+' · 可用 '+fmt(l.stock)+'</small></div>').join('')+'</div>';
   if(r.supply?.length)html+='<p>關聯分配 · '+r.supply.map(l=>esc(l.number)+' × '+fmt(l.qty)).join('、')+'</p>';
   if(r.material==='partial')html+='<p>實領可組 '+fmt(r.capacity)+' 件。補領前可計時與回報進度，不可送檢。</p>'+r.lines.map(l=>'<p>'+esc(l.code)+' 待領 '+fmt(l.needed)+' · 缺 '+fmt(l.missing)+'</p>').join('');
+  html+=outsideDetail(r);
   if(p&&!conflict(r)){
     if(p.floorPlan)html+='<p>預計開工 '+dateTime(p.floorPlan.startAt)+'</p><small>最晚發料 '+dateTime(p.floorPlan.issueBy)+'</small>';
     if(p.daily)html+='<p>今日報工 '+fmt(p.daily.quantity)+' / '+fmt(p.daily.target)+' 件</p>'+staffLine(p.daily.plan?.assignment);
