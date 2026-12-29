@@ -8980,6 +8980,9 @@ async function loadCoreEssentials({force=false}={}){
   // Retire the old Notion-to-Supabase snapshot queue. Replaying it could
   // overwrite newer Supabase BOM data after the source-of-truth cutover.
   localStorage.removeItem('lematec_pending_bom_snapshot_v1');
+  // Orders are independent of the stock revision. Keep the same serialized
+  // core read and attach both handlers before waiting for the version probe.
+  const pendingOrders=dbQueryAll(DB.orders).then(rows=>({rows}),error=>({error}));
   let versions=null;
   let versionCheckFailed=false;
   try{
@@ -9001,7 +9004,10 @@ async function loadCoreEssentials({force=false}={}){
           .then(rows=>({rows,error:null}))
           .catch(error=>({rows:null,error}))
         : Promise.resolve({rows:null,error:null,reused:true}),
-      dbQueryAll(DB.orders),
+      pendingOrders.then(result=>{
+        if('error' in result)throw result.error;
+        return result.rows;
+      }),
     ]);
   }catch(e){
     _bomDataError=e.message||String(e);
@@ -9045,9 +9051,11 @@ async function loadCoreEssentials({force=false}={}){
       checkedAt:versions.checkedAt,
     };
   }
+  const productsById=new Map();
+  for(const m of mats)if(!productsById.has(m.id))productsById.set(m.id,m);
   orders=oR.map(p=>{
     const productId=p.properties?.['成品']?.relation?.[0]?.id||'';
-    const productMat=mats.find(m=>m.id===productId);
+    const productMat=productsById.get(productId);
     const matCode=getRichText(p.properties,'料件編號')||getTitle(p.properties,'料件編號')||productMat?.code||'';
     return {
       id:p.id,
@@ -9175,17 +9183,17 @@ async function loadRoleComplements(){
   });
   await Promise.allSettled(jobs.map(fn=>fn()));
 }
-async function loadTabData(tab,{force=false}={}){
+async function loadTabData(tab,{force=false,entering=false}={}){
   if(tab==='customers'&&(force||!isFresh('customers')))return loadCustomersOnly();
   if(tab==='leave'&&ROLE!=='production'&&(force||!isFresh('leaves')))return loadLeavesOnly();
   if(tab==='announce'&&(force||!isFresh('announces')))return loadAnnouncesOnly();
   if(tab==='notes'&&(force||!isFresh('notes')))return loadNotes();
   if(tab==='corders'&&(force||!isFresh('corders')))return loadCorders();
-  if(tab==='picking'&&(force||!isFresh('picks')))return loadPicks();
+  if(tab==='picking'&&(force||!isFresh('picks')))return loadPicks(entering);
   if(tab==='orders'||tab==='schedule'&&progressCenterView==='orders'){
     return Promise.all([loadOrderReadiness(),force||!isFresh('picks')?loadPicks():null]);
   }
-  if((tab==='inbound'||tab==='qc'||tab==='ops')&&(force||!isFresh('inbounds')))return loadInbounds();
+  if((tab==='inbound'||tab==='qc'||tab==='ops')&&(force||!isFresh('inbounds')))return loadInbounds(entering);
   if(force&&tab==='schedule'&&CURRENT_TAB===tab&&progressCenterView==='productionQueue')return loadProductionQueue();
   if(force&&tab==='schedule'&&CURRENT_TAB===tab&&progressCenterView==='legacy')return loadSchedule();
   if(force&&tab==='schedule'&&CURRENT_TAB===tab&&progressCenterView==='workstation')return window.erpWorkstation?.refreshEmbedded?.();
@@ -9365,7 +9373,7 @@ function operationalReadState(scope,rows){
   const state=window._operationalReads?.[scope]||{};
   return {...state,ready:!!window['_'+scope+'Loaded']||rows.length>0};
 }
-function trackOperationalRead(scope,read){
+function trackOperationalRead(scope,read,entering=false){
   window._operationalReads=window._operationalReads||{};
   const prior=window._operationalReads[scope];
   if(prior?.promise)return prior.promise;
@@ -9373,13 +9381,13 @@ function trackOperationalRead(scope,read){
   const redraw=()=>{
     if((scope==='picks'&&CURRENT_TAB==='picking')||(scope==='inbounds'&&['inbound','qc','ops'].includes(CURRENT_TAB)))renderLoadedTab(CURRENT_TAB);
   };
-  redraw();
+  if(!entering)redraw();
   state.promise=Promise.resolve().then(read).catch(error=>{
     state.error=error?.message||String(error);throw error;
   }).finally(()=>{state.loading=false;state.promise=null;redraw();});
   return state.promise;
 }
-function loadPicks(){return trackOperationalRead('picks',readPicks);}
+function loadPicks(entering=false){return trackOperationalRead('picks',readPicks,entering===true);}
 function renderOperationalReadNotice(scope,label,state){
   if(!state.loading&&!state.error)return '';
   return `<div class="info-warn operational-read-notice" role="${state.error?'alert':'status'}">${state.error?`${label}清單更新失敗：${escapeHtml(state.error)}。${state.ready?'以下保留上次資料，更新成功前暫停此頁寫入操作。':'尚無可用資料，不代表沒有紀錄。'}`:`${label}清單載入中…${state.ready?'以下為上次資料，請等待更新完成。':'完成後才會顯示筆數。'}`}${!state.loading?` <button type="button" class="btn btn-ghost btn-sm" onclick="retryOperationalRead('${scope}')">重新讀取${label}清單</button>`:''}</div>`;
@@ -9590,7 +9598,7 @@ function mapNotionInbound(p){
     fallback:true,
   };
 }
-function loadInbounds(){return trackOperationalRead('inbounds',readInbounds);}
+function loadInbounds(entering=false){return trackOperationalRead('inbounds',readInbounds,entering===true);}
 async function readInbounds(){
   try{
     const data=await pickingWorkerRequest('/api/inbound/list?limit=10000');
@@ -10197,13 +10205,18 @@ function switchTab(tab){
     b.classList.toggle('active',roleTabs[i]===tab);
   });
   keepActiveNavTabVisible(tab);
+  // Publish the loading flag before the first paint. The shared read owns the
+  // final redraw (including failure), even if the user changes tabs meanwhile.
+  const tracked=['picking','inbound','qc'].includes(tab);
+  if(tracked)loadTabData(tab,{entering:true}).catch(e=>console.warn('tab data load failed:',tab,e));
   renderTab(tab);
   if(previousTab!==tab){
     const content=document.getElementById('mainContent');
     if(content)content.scrollTop=0;
     restoreListPosition(tab);
   }
-  if(!['notes','corders','stocklog','schedule','analytics'].includes(tab)){
+  // Inventory already starts and renders its own read in renderInventory.
+  if(!tracked&&!['inventory','notes','corders','stocklog','schedule','analytics'].includes(tab)){
     loadTabData(tab).then(()=>{
       renderLoadedTab(tab);
     }).catch(e=>console.warn('tab data load failed:',tab,e));
@@ -23942,11 +23955,15 @@ async function auditAllBomInventory(){
   const modal=document.getElementById('modalInner');
   modal.innerHTML='<h3>🔍 全料號 BOM 查驗</h3><div class="info-box">正在讀取 Supabase 有效料號與 BOM，請稍候...</div>';
   openModal();
+  const placeholder=modal.firstElementChild,owner=TOKEN,role=ROLE;
+  const current=()=>owner===TOKEN&&role===ROLE&&modal.firstElementChild===placeholder&&isModalOpen();
   try{
     const snapshot=await fetchFullBomAuditSnapshot();
+    if(!current())return;
     window._fullBomAudit={...buildFullBomAuditReport(snapshot.materials,snapshot.bomRows),versions:snapshot.versions,q:'',status:'all',type:'all',sort:'sku',page:1};
     renderFullBomAuditDialog();
   }catch(error){
+    if(!current())return;
     modal.innerHTML=`<h3>🔍 全料號 BOM 查驗</h3><div class="info-box info-warn">無法完成全量查驗：${escapeHtml(error.message)}</div><div class="form-actions"><button class="btn btn-ghost" onclick="closeModal()">關閉</button><button class="btn btn-blue" onclick="auditAllBomInventory()">重試</button></div>`;
   }
 }
@@ -23977,8 +23994,7 @@ function setFullBomAuditFilter(key,value,input){
   if(!audit)return;
   audit[key]=value;
   audit.page=1;
-  if(input)return queueOperationalSearch(input);
-  renderFullBomAuditResults();
+  renderFullBomAuditResults(input);
 }
 
 function setFullBomAuditPage(page){
@@ -23988,14 +24004,10 @@ function setFullBomAuditPage(page){
   renderFullBomAuditResults();
 }
 
-function renderFullBomAuditResults(){
+function renderFullBomAuditResults(typing){
   const audit=window._fullBomAudit,box=document.getElementById('fullBomAuditResults');
   if(!audit||!box)return;
   const input=document.getElementById('fullBomAuditSearch');
-  if(input?.isConnected&&!input._composing){
-    clearTimeout(input._listTimer);
-    operationalListBusy(input,false);
-  }
   const q=String(audit.q||'').trim().toLowerCase();
   // Index the current read-only snapshot only, never use it for writes or exports.
   if(q&&!audit.searchIndex)audit.searchIndex=new WeakMap();
@@ -24013,10 +24025,28 @@ function renderFullBomAuditResults(){
     }
     return audit.searchIndex.get(row).some(value=>value.includes(q));
   });
+  // A single search (including paste) never waits. Only defer broad results
+  // during rapid typing. Enter, clear and the final narrow match always win.
+  if(typing){
+    const now=performance.now(),interval=now-(typing._lastBomInput??-Infinity);
+    typing._lastBomInput=now;
+    if(q&&filtered.length>50&&interval<80)return queueOperationalSearch(typing);
+  }
+  if(input?.isConnected&&!input._composing){
+    clearTimeout(input._listTimer);
+    operationalListBusy(input,false);
+  }
   if(audit.sort==='updated')filtered.sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt)||a.sku.localeCompare(b.sku));
   const pageSize=50,pages=Math.max(1,Math.ceil(filtered.length/pageSize));
   audit.page=Math.min(audit.page,pages);
   const visible=filtered.slice((audit.page-1)*pageSize,audit.page*pageSize);
+  // This dialog holds an immutable audit snapshot. Avoid replacing the same
+  // visible rows while the query narrows (e.g. a common SKU prefix).
+  const last=box._bomWindow;
+  if(typing&&last?.audit===audit&&last.count===filtered.length&&last.page===audit.page&&
+     last.visible.length===visible.length&&visible.every((row,i)=>row===last.visible[i])&&
+     !box.querySelector('details[open]'))return;
+  box._bomWindow={audit,count:filtered.length,page:audit.page,visible};
   box.innerHTML=`<div style="font-size:.75rem;color:var(--text3);margin-bottom:8px">符合 ${filtered.length} / ${audit.rows.length} 筆 · 第 ${audit.page} / ${pages} 頁（每頁 50 筆）</div>
     <div style="max-height:420px;overflow:auto;border:1px solid var(--border);border-radius:10px">
       ${visible.map(row=>`<details style="border-bottom:1px solid var(--border);padding:9px 11px;font-size:.76rem">

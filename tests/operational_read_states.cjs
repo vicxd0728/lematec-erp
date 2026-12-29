@@ -9,7 +9,7 @@ function setup(){
     markLoaded:scope=>ctx.window['_'+scope+'Loaded']=true,mapSupabasePick:row=>row,mapSupabaseInbound:row=>row,mapNotionInbound:row=>row,
     pickingWorkerRequest:async url=>{requests.push(url);return {rows:[{id:'new'}]};},dbQueryAll:async()=>[],
     repairPendingPickingMirrors:()=>{},repairPendingInboundMirrors:()=>{},showToast:()=>{}});
-  vm.runInContext(section('function operationalReadState(','const _pickingMirrorJobs=')+section('function loadInbounds(){','const _inboundMirrorJobs='),ctx);
+  vm.runInContext(section('function operationalReadState(','const _pickingMirrorJobs=')+section('function loadInbounds(','const _inboundMirrorJobs='),ctx);
   return {ctx,requests,redraws};
 }
 test('initial read state distinguishes unknown from loaded empty and escapes errors',()=>{
@@ -40,4 +40,17 @@ test('successful empty fallback remains a known empty readonly source rather tha
 });
 test('read completion on another page never requests a redraw and retry allowlist blocks unknown scope',async()=>{
   const f=setup();f.ctx.CURRENT_TAB='orders';await f.ctx.loadPicks();assert.deepEqual(f.redraws,[]);assert.equal(await f.ctx.retryOperationalRead('orders'),false);assert.equal(f.requests.length,1);
+});
+test('entry renders loading itself, shared read completes on the current consumer only',async()=>{
+ const f=setup(),c=f.ctx;
+ c.CURRENT_TAB='inbound';
+ const read=c.loadInbounds(true);
+ assert.equal(c.window._operationalReads.inbounds.loading,true);
+ assert.deepEqual(f.redraws,[]);
+ c.CURRENT_TAB='qc';
+ assert.equal(c.loadInbounds(true),read);
+ await read;
+ assert.deepEqual(f.redraws,['qc']);
+ assert.equal(f.requests.length,1);
+ assert.equal(c.window._operationalReads.inbounds.loading,false);
 });

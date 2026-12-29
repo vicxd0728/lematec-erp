@@ -72,3 +72,19 @@ test('a definite access error never retries or uses old stock for a new row',asy
  assert.equal(t.reads(),1);assert.equal(report.errors,4);assert.match(report.coreReadError,/料號.*403/);
  assert.equal(report.stockImpact.length,0);
 });
+test('order failure during the version probe is handled immediately and prevents publishing a partial snapshot',async()=>{
+ const {c}=ready();
+ let release,attempts=0;
+ const oldOrders=c.orders,oldBoms=c.boms;
+ c.fetchWorkerInventoryVersions=()=>new Promise(resolve=>{release=resolve});
+ c.dbQueryAll=async()=>{attempts++;throw Error('simulated early orders failure')};
+ const read=c.loadCoreEssentials();
+ await new Promise(r=>setImmediate(r));
+ assert.equal(attempts,1);
+ release({inventory:'v1',bom:'v1'});
+ await assert.rejects(read,/simulated early orders failure/);
+ assert.equal(c._bomDataReady,false);
+ assert.equal(c._bomDataSource,'failed');
+ assert.equal(c.orders,oldOrders);
+ assert.equal(c.boms,oldBoms);
+});
