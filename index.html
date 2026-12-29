@@ -10926,7 +10926,7 @@ function renderOpsBoard(){
   const boardState=!complete?'部分資料待確認':totalAction===0?'運作穩定':totalAction<=20?'需留意':'需優先處理';
   return `<div class="ops-board">
     <div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:0 0 12px" data-live-board>
-      <a class="btn btn-blue" style="min-height:46px;display:inline-flex;align-items:center;gap:9px" href="https://live.lematec-erp.pages.dev/live/" target="_blank" rel="noopener">開啟智慧看板 V.6 ↗</a>
+      <a class="btn btn-blue" style="min-height:46px;display:inline-flex;align-items:center;gap:9px" href="https://live.lematec-erp.pages.dev/live/" target="_blank" rel="noopener">開啟智慧看板 V.7 ↗</a>
       ${ROLE==='qc'?'':`
       <a class="btn btn-ghost" style="min-height:46px;display:inline-flex;align-items:center" href="https://live.lematec-erp.pages.dev/live/?screen=6&amp;view=overview" target="_blank" rel="noopener">生產總覽 ↗</a>
       <a class="btn btn-ghost" style="min-height:46px;display:inline-flex;align-items:center" href="https://live.lematec-erp.pages.dev/live/?view=all" target="_blank" rel="noopener">全廠生產 ↗</a>
@@ -10935,7 +10935,7 @@ function renderOpsBoard(){
       <a class="btn btn-ghost" style="min-height:46px;display:inline-flex;align-items:center" href="https://live.lematec-erp.pages.dev/live/?view=line2" target="_blank" rel="noopener">產線二 ↗</a>
       <a class="btn btn-ghost" style="min-height:46px;display:inline-flex;align-items:center" href="https://live.lematec-erp.pages.dev/live/?view=line3" target="_blank" rel="noopener">產線三 ↗</a>
       `}
-      ${['vic','manager','sales','qc','warehouse','purchase','viewer'].includes(ROLE)?`<a class="btn btn-ghost" style="min-height:46px;display:inline-flex;align-items:center" href="https://live.lematec-erp.pages.dev/live/?view=office" target="_blank" rel="noopener">辦公室綜合看板 ↗</a>`:''}
+      ${['vic','manager','sales','qc','warehouse','purchase','viewer'].includes(ROLE)?`<a class="btn btn-ghost" style="min-height:46px;display:inline-flex;align-items:center" href="https://live.lematec-erp.pages.dev/live/?view=supply" target="_blank" rel="noopener">供應鏈到料 ↗</a><a class="btn btn-ghost" style="min-height:46px;display:inline-flex;align-items:center" href="https://live.lematec-erp.pages.dev/live/?view=office" target="_blank" rel="noopener">辦公室綜合看板 ↗</a>`:''}
     </div>
     <div class="ops-hero">
       <div>

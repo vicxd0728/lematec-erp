@@ -1865,6 +1865,8 @@ async function erpBoardSummary(request, env, cors) {
 // employee identity, itinerary, cost, event history or unpublished copy on TVs.
 async function officeSnapshot(request,env,role){
   const now=new Date(),day=taipeiDateString(now),token=erpBearerToken(request);
+  const canTrace=['vic','manager','purchase','warehouse','sales'].includes(role);
+  const openOrders=new Map(),allocationsByJob=new Map();
   const org=getSupabaseInventoryContext(env).then(({organization})=>encodeURIComponent(organization.id));
   const date=value=>!value?'':value.includes('T')?taipeiDateString(new Date(value)):value.slice(0,10);
   const text=parts=>cleanText((parts||[]).map(x=>x.plain_text||x.text?.content||'').join('')).replace(/\s+/g,' ');
@@ -1887,6 +1889,13 @@ async function officeSnapshot(request,env,role){
       number:text(p['訂單號']?.title),status:propSelect(p,'狀態'),due:date(propDate(p,'交期')),
       sent:date(propDate(p,'實際出貨日')||propDate(p,'出貨日'))===day,
     })).sort((a,b)=>(a.due||'9999').localeCompare(b.due||'9999')||a.number.localeCompare(b.number));
+    if(canTrace)for(const page of pages){
+      if(page.archived||page.in_trash)continue;
+      const p=page.properties,status=propSelect(p,'狀態');
+      if(!['已完成','取消','已取消'].includes(status))openOrders.set(canonicalNotionId(page.id),{
+        number:text(p['訂單號']?.title),due:date(propDate(p,'交期')),status
+      });
+    }
     const shipping=rows.filter(r=>r.sent||r.status==='待出貨');
     return {
       shipped:rows.filter(r=>r.sent).length,ready:rows.filter(r=>r.status==='待出貨').length,
@@ -1903,15 +1912,24 @@ async function officeSnapshot(request,env,role){
   };
   const supply=async()=>{
     const rows=await supabaseAll(env,'/rest/v1/erp_supply_jobs?organization_id=eq.'+await org+
-      '&archived_at=is.null&select=work_number,material_sku,due_at,due_date,status,current_step,steps&order=id.asc');
-    return rows.filter(r=>!r.archived_at&&['待送出','加工中','待入料','待品檢','待決定'].includes(r.status)).map(r=>{
+      '&archived_at=is.null&status=neq.'+encodeURIComponent('已結案')+
+      '&select=id,work_number,material_sku,due_at,due_date,status,current_step,steps,events,related_order,quantity,unit&order=id.asc');
+    const unique=new Map(rows.map((r,i)=>[r.id||i,r]));
+    return [...unique.values()].filter(r=>!r.archived_at&&['待送出','加工中','待入料','待品檢','待決定'].includes(r.status)).map(r=>{
       const tracking=['待送出','加工中'].includes(r.status);
       const stage=r.status==='加工中'&&r.steps?.[r.current_step]?.due_at;
       const earlier=stage&&(!r.due_at&&!r.due_date|| (r.due_at?Date.parse(stage)<Date.parse(r.due_at):date(stage)<=r.due_date));
       const at=earlier?stage:r.due_at;
       const due=tracking?date(at||r.due_date):'';
-      return {number:cleanText(r.work_number),sku:cleanText(r.material_sku),status:r.status,
-        due,stage:!!earlier,late:!!(tracking&&(at?Date.parse(at)<now.getTime():due&&due<day))};
+      const plan=supplyPlan(r),step=Number(r.current_step||0),count=r.steps?.length||0;
+      const job={number:cleanText(r.work_number),sku:cleanText(r.material_sku),status:r.status,
+        due,stage:!!earlier,late:!!(tracking&&(at?Date.parse(at)<now.getTime():due&&due<day)),
+        process:tracking?cleanText(r.steps?.[step]?.type):'',next:tracking?cleanText(r.steps?.[step+1]?.type):'',
+        step:tracking&&step<count?step+1:0,count,remaining:plan.remaining,
+        quantity:r.quantity??null,unit:cleanText(r.unit)||'件',
+        back:tracking?plan.return_at:null,stock:plan.stock_at,finish:tracking?r.due_at||null:null};
+      if(canTrace)allocationsByJob.set(job,plan.allocations);
+      return job;
     }).sort((a,b)=>Number(b.late)-Number(a.late)||(a.due||'9999').localeCompare(b.due||'9999'));
   };
   const outings=async()=>{
@@ -1935,6 +1953,15 @@ async function officeSnapshot(request,env,role){
       result[name]=await Promise.race([read(),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('timeout')),12500);})]);
     }catch{result[name]=null;}finally{clearTimeout(timer);}
   }));
+  // Bind by original UUID only. Never send raw events, supplier, notes or customer to a shared screen.
+  if(canTrace)for(const job of result.supply||[]){
+    job.links=result.orders?[]:null;
+    if(!job.links)continue;
+    for(const a of allocationsByJob.get(job)||[]){
+      const order=openOrders.get(canonicalNotionId(a.order_id));
+      if(order)job.links.push({...order,quantity:a.quantity,atRisk:!!(job.stock&&order.due&&date(job.stock)>order.due)});
+    }
+  }
   return result;
 }
 

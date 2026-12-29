@@ -11,7 +11,7 @@
   const [token,role]=session();
   const floor=['vic','manager','purchase','warehouse','production','sales','viewer','ai'].includes(role);
   const desk=['vic','manager','purchase','warehouse','sales','viewer','qc'].includes(role);
-  const titles={general:'通用',overview:'生產總覽',all:'全廠',map:'工廠地圖',line1:'產線一',line2:'產線二',line3:'產線三',shipping:'出貨',supply:'採購',checks:'品管',office:'辦公室'};
+  const titles={general:'通用',overview:'生產總覽',all:'全廠',map:'工廠地圖',line1:'產線一',line2:'產線二',line3:'產線三',shipping:'出貨',supply:'供應鏈',checks:'品管',office:'辦公室'};
   const factory=['all','map','line1','line2','line3'],business=['shipping','supply','checks','office'];
   const available=Object.keys(titles).filter(k=>k==='general'?desk&&floor:(k==='overview'||factory.includes(k))?floor:desk);
   const query=new URLSearchParams(location.search);
@@ -219,6 +219,7 @@
       positions.set(mode,{turn,page});
       ({turn,page}=positions.get(next)||{turn:0,page:0});
     }
+    if(next!=='supply'&&mode==='supply'){arrivalFilter='all';offsets.supply=0;}
     mode=next;autopage=true;left=seconds;dwell=0;
     if(manual)remember();
     menu();evaluateAlerts();draw();update();
@@ -323,7 +324,73 @@
        <span class="date ${past?'risk':due===day?'warn':''}">${due?(past?'已逾期 ':due===day?'今日 ':'交期 ')+esc(due.slice(5).replace('-','/')):'未填交期'}</span></div>`;
   }
   const offsets={};
+  let arrivalFilter='all';
+  const supplyActive=r=>['加工中','待送出'].includes(r.status);
+  const stampDay=iso=>Number.isFinite(Date.parse(iso))?new Date(Date.parse(iso)+28800000).toISOString().slice(0,10):'';
+  const eta=iso=>stampDay(iso)?stampDay(iso).slice(5).replace('-','/')+' '+clock.format(Date.parse(iso)).slice(0,5):'待確認';
+  const supplyUnits=(q,r)=>q==null?'未分配':Number(q).toLocaleString('zh-TW',{maximumFractionDigits:4})+' '+r.unit;
+  const riskOrder=r=>r.links?.find(a=>a.atRisk);
+  const supplyRisk=(r,d)=>riskOrder(r)?'晚於交期':r.back&&Date.parse(r.back)<Date.parse(d.readAt)?'回廠逾時':r.late?(r.stage?'本關逾期':'加工逾期'):'';
+  function arrivals(d){
+    const day=d.day,list=d.supply||[];
+    const plus=n=>new Date(Date.parse(day+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
+    const nextDay=plus(1),lastDay=plus(6);
+    const today=list.filter(r=>stampDay(r.back)===day),tomorrow=list.filter(r=>stampDay(r.back)===nextDay);
+    const risk=list.filter(r=>supplyRisk(r,d)),week=list.filter(r=>stampDay(r.back)>=day&&stampDay(r.back)<=lastDay);
+    const missing=list.filter(r=>supplyActive(r)&&!r.back);
+    const rank=r=>riskOrder(r)?0:supplyRisk(r,d)?1:stampDay(r.back)===day?2:3;
+    const all=[...list].sort((a,b)=>rank(a)-rank(b)||(a.back||'9999').localeCompare(b.back||'9999'));
+    const byBack=(a,b)=>a.back.localeCompare(b.back);
+    return {all,risk,today:today.sort(byBack),tomorrow:tomorrow.sort(byBack),week:week.sort(byBack),missing};
+  }
+  function supplyDetail(r){
+    const kv=(k,v)=>`<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`;
+    const links=r.links?.map(a=>kv(a.number||'未編號',a.status+' · '+supplyUnits(a.quantity,r)+' · 交期 '+(a.due||'待確認')+(a.atRisk?' · 預計入庫晚於交期':''))).join('');
+    detail.innerHTML=`<div class="edge"><h2>${esc(r.sku||'料號待確認')}</h2><button>關閉</button></div><dl>${kv('供應工作單',r.number||'未編號')}
+      ${kv('目前進度',[r.status,r.process,r.step?'第 '+r.step+' / '+r.count+' 站':''].filter(Boolean).join(' · '))}
+      ${r.quantity!=null?kv('本批數量',supplyUnits(r.quantity,r)):''}
+      ${supplyActive(r)?kv('後續加工',(r.remaining??'—')+' 站'+(r.next?' · 下一站 '+r.next:''))+kv('加工完成預估',eta(r.finish))+kv('預計回廠',eta(r.back)):''}
+      ${kv('預計入庫',eta(r.stock))}</dl>
+      ${r.links===undefined?'':`<h2>關聯中的未結訂單</h2>${links?'<dl>'+links+'</dl>':'<p>'+(r.links===null?'訂單資料待更新':'未查到已關聯的未結訂單')+'</p>'}`}
+      <p>分配量僅供安排。實際入庫以品檢與入料紀錄為準。</p>`;
+    detail.querySelector('button').onclick=()=>detail.close();detail.showModal();
+  }
+  function showSupply(d){
+    const groups=arrivals(d),rows=groups[arrivalFilter],size=4;
+    const n=Math.max(1,Math.ceil(rows.length/size)),pos=(offsets.supply||0)%n;
+    const controls=Object.entries({all:'全部',risk:'需跟進',today:'今日回廠',tomorrow:'明日回廠',week:'七天內',missing:'回廠待確認'}).map(([k,v])=>
+      `<button data-arrival="${k}" aria-pressed="${k===arrivalFilter}">${v} <b>${d.supply?groups[k].length:'—'}</b></button>`).join('');
+    const cards=rows.slice(pos*size,pos*size+size).map(r=>{
+      const risk=supplyRisk(r,d),a=riskOrder(r)||r.links?.[0];
+      const todo={'待入料':'倉庫核對收料','待品檢':'品管確認結果','待決定':'確認後續去向','待送出':'確認送出時間'};
+      const hint=a?.due?'交期 '+a.due.slice(5).replace('-','/'):todo[r.status]||
+        (r.due?(r.stage?'本關 ':'加工 ')+r.due.slice(5).replace('-','/')+' 到期':'請確認交期');
+      const subtitle=a?(a.number||'未編號')+' · '+supplyUnits(a.quantity,r)+(r.links.length>1?' 等 '+r.links.length+' 單':''):
+        r.links===null?'訂單待更新':r.links?'無未結關聯單':r.quantity!=null?'本批 '+supplyUnits(r.quantity,r):'';
+      const meta=(label,value,tone='')=>`<span><small>${esc(label)}</small><strong class="${tone}">${esc(value)}</strong></span>`;
+      return `<button class="arrivalRow${risk?' attention':''}" data-job="${d.supply.indexOf(r)}">
+        ${meta(r.number||'供應工作單',r.sku||'料號待確認')}
+        ${meta(r.step?'第 '+r.step+' / '+r.count+' 站 · 後續 '+r.remaining+' 站':'處理狀態',r.process&&r.status==='加工中'?r.process:r.status,'blue')}
+        ${meta('預計回廠',supplyActive(r)?eta(r.back):'已轉後續流程',stampDay(r.back)===d.day?'good':'')}
+        ${meta('預計入庫',eta(r.stock))}
+        ${meta(subtitle||'下一步',risk||hint,risk?'risk':'')}<i>›</i></button>`;
+    }).join('');
+    $('office').innerHTML=`<section class="desk supply arrivals"><div class="deskhead"><h2>供應鏈到料</h2><div><button id="pauseOffice">${autopage?'暫停翻頁':'自動翻頁'}</button>
+      ${n>1?`<button data-step="supply" aria-label="供應鏈下一頁">${pos+1} / ${n} ›</button>`:''}</div></div>
+      <div class="arrivalTabs">${controls}</div><div class="arrivalList">${cards||`<div class="clear">${d.supply?'目前沒有符合條件的工作單':'供應鏈資料待更新，請稍後重試'}</div>`}</div>
+      <small>每批只計一次 · 點工作單看分配明細 · 預計入庫時間僅供備料安排</small></section>`;
+    $('pauseOffice').onclick=()=>{autopage=!autopage;draw();};
+    $('gate').hidden=true;$('office').hidden=false;
+  }
   $('office').onclick=e=>{
+    const el=e.target.closest('button');
+    if(el?.dataset.arrival){
+      arrivalFilter=el.dataset.arrival;offsets.supply=0;dwell=0;
+      if(rotate)switchTo('supply',true);else draw();
+      return;
+    }
+    if(el?.dataset.job!==undefined){const r=officeData?.supply?.[Number(el.dataset.job)];if(r)supplyDetail(r);return;}
+    if(el?.dataset.view==='supply'){switchTo('supply',true);return;}
     const b=e.target.closest('[data-step]');
     if(!b)return;
     const key=b.dataset.step;
@@ -332,6 +399,7 @@
     $('office').querySelector('[data-step="'+key+'"]')?.focus({preventScroll:true});
   };
   function drawOffice(){
+    if(mode==='supply')return showSupply(snapshot);
     const {orders:o,incoming:i,supply:s,outings:t,announcements:a,day}=snapshot;
     const md=d=>d.slice(5,10).replace('-','/');
     const fault='<span class="warn">待更新</span>';
@@ -352,12 +420,9 @@
     const checks=[
       ...(o?.checks||[]).map(r=>row(r.number,r.status==='品檢異常'?'訂單複檢':'訂單待檢驗',r.status==='品檢異常'?'risk':'blue')),
       ...(i||[]).map(r=>row(r.number||'入料單','入料待檢 '+(r.received?md(r.received):''),'warn'))];
-    const active=s?.filter(r=>['待送出','加工中'].includes(r.status)).length;
-    const supplyStats=s&&mode==='supply'?
-      metric(s.filter(r=>r.status==='待送出').length,'待送出')+metric(s.filter(r=>r.status==='加工中').length,'加工中')+
-      metric(s.filter(r=>r.late).length,'追蹤逾期','risk')+metric(s.length-active,'後續待辦'):
-      s?metric(active,'進行中')+metric(s.filter(r=>r.late).length,'其中逾期','risk')+metric(s.length-active,'待處理'):fault;
-    const jobs=s?.map(r=>row(r.sku||r.number,r.status+(r.due?' · '+(r.stage?'本關':'')+(r.late?'逾期 ': ' ')+md(r.due):''),r.late?'risk':r.due===day?'warn':''))||[];
+    const batches=arrivals(snapshot);
+    const supplyStats=s?metric(s.length,'追蹤中')+metric(batches.today.length,'今日回廠')+metric(batches.risk.length,'需跟進','risk'):fault;
+    const jobs=batches.all.map(r=>row(r.sku||r.number,supplyRisk(r,snapshot)||(r.back?'回廠 '+eta(r.back):r.status),supplyRisk(r,snapshot)?'risk':stampDay(r.back)===day?'warn':''));
     const outside=t?.expected.map(at=>{
       if(!at)return '<span class="eta">未填返廠時間</span>';
       const d=new Date(at+28800000).toISOString().slice(0,10);
@@ -367,7 +432,7 @@
     $('office').innerHTML=[
       pane('shipping','今日出貨',o?metric(o.shipped,'今日已出貨','good')+metric(o.ready,'全部待出貨'):fault,
         shipping,!o?'訂單資料暫時無法讀取':!o.shipping?'此角色僅顯示統計':'今日尚無出貨或待出貨單'),
-      pane('supply','採購追蹤',supplyStats,
+      pane('supply','供應鏈',supplyStats,
         jobs,s?'供應鏈尚無待追蹤工作':'供應鏈資料暫時無法讀取'),
       pane('checks','品管待辦',(o?metric(o.checks.length,'訂單','blue'):'訂單 '+fault)+(i?metric(i.length,'入料','warn'):'入料 '+fault),
         checks,o&&i?'目前沒有待檢單':'尚無完整品管資料'),
@@ -376,6 +441,7 @@
       pane('announcements','公司公告','',bulletins,a?'目前沒有已發布公告':fault,1)
     ].join('');
     if(mode==='office')$('office').querySelector('.announcements .deskhead').insertAdjacentHTML('beforeend',`<button id="pauseOffice">${autopage?'暫停翻頁':'自動翻頁'}</button>`);
+    $('office').querySelector('.supply .deskhead')?.insertAdjacentHTML('beforeend','<button data-view="supply">到料明細 ›</button>');
     if($('pauseOffice'))$('pauseOffice').onclick=()=>{autopage=!autopage;draw()};
     $('gate').hidden=true;$('office').hidden=false;
   }
@@ -409,9 +475,19 @@
     for(const r of officeData?.orders?.checks||[]){
       if(r.status==='品檢異常')add('quality:'+fingerprint([r.number,r.due,'quality']),'checks','訂單品檢異常',r.number||'待核對原訂單','品管確認複檢結果，生管追蹤處置。',['general','office','checks'].some(k=>scopeNow.includes(k)));
     }
+    if(officeData?.supply){
+      const risks=arrivals(officeData).risk.filter(r=>riskOrder(r)||r.back&&Date.parse(r.back)<Date.parse(officeData.readAt));
+      if(risks.length){
+        const first=risks[0],target=riskOrder(first);
+        add('supply:'+fingerprint(risks.map(r=>[r.number,r.sku,r.back,r.stock,riskOrder(r)?.due].join('|')).sort()),
+          'supply','供應鏈 · '+risks.length+' 批需優先跟進',
+          [first.sku||first.number,target?target.number+' 交期 '+target.due+' · 預計入庫 '+eta(first.stock):'預計回廠 '+eta(first.back)+' 已超時'].join('　'),
+          '採購確認最新回廠時間，生管核對排程。',['general','office','supply'].some(k=>scopeNow.includes(k)));
+      }
+    }
     incidents=active.filter(a=>a.inScope);
     if(unhealthy()){breaking=null;return;}
-    const kept=seen.filter(id=>active.some(a=>a.id===id)||!uses(id.startsWith('quality:')?'office':'live'));
+    const kept=seen.filter(id=>active.some(a=>a.id===id)||!uses(/^(quality|supply):/.test(id)?'office':'live'));
     if(kept.length!==seen.length){seen=kept;store(historyKey,seen);}
     if(breaking){
       breaking=incidents.find(a=>a.id===breaking.id)||null;
@@ -456,8 +532,8 @@
     const rows=[];
     const note=(title,body,cls='blue')=>rows.push(`<div class="todo"><b class="${cls}">${esc(title)}</b><p>${esc(body)}</p></div>`);
     for(const a of incidents)note(a.title,a.action,'risk');
-    const urgent=s?.filter(r=>r.late).length||0;
-    if(urgent)note('採購逾期 '+urgent+' 筆','廠長與採購確認最新回廠時間。','warn');
+    const urgent=s?.filter(r=>r.late).length||0,batches=s?arrivals(d):null;
+    if(urgent&&!incidents.some(i=>i.view==='supply'))note('加工逾期 '+urgent+' 批','廠長與採購確認最新回廠時間。','warn');
     const late=o?.shipping?.filter(r=>r.ready&&r.due&&r.due<day)||[];
     if(late.length)note('待出貨逾期 '+late.length+' 筆','業務核對 '+late[0].number+' 出貨安排。','warn');
     const unchecked=production?.orders.filter(r=>r.erpStatus==='生產中'&&r.review).length;
@@ -476,7 +552,7 @@
     $('general').innerHTML=`<div class="overview"><section><div class="edge"><h2>三線生產進度</h2><small>本批完成 / 需求</small></div>${line('line1')}${line('line2')}${line('line3')}</section>
        <section><div class="edge"><h2>優先處理</h2><small>${rows.length>3?from/3+1+' / '+Math.ceil(rows.length/3):'下一步'}</small></div>${rows.slice(from,from+3).join('')}</section></div>
        <div class="tiles">${tile('shipping',o?.ready,o?'全部待出貨 · 今日已出貨 '+fmt(o.shipped)+' 筆':'訂單待更新')}
-       ${tile('supply',s?.length,s?'追蹤中 · 逾期 '+urgent+' 筆':'採購待更新')}
+       ${tile('supply',s?.length,s?'今日回廠 '+batches.today.length+' · 跟進 '+batches.risk.length:'供應待更新')}
        ${tile('checks',o&&d.incoming?o.checks.length+d.incoming.length:null,'訂單 '+fmt(o?.checks.length)+' · 入料 '+fmt(d.incoming?.length))}
        ${tile('office',d.outings?.expected.length,'人在外 · 公告 '+fmt(d.announcements?.length)+' 則')}</div>`;
     $('general').hidden=false;

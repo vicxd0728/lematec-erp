@@ -19,12 +19,15 @@ const testData=()=>{
  try{for(const [width,height] of [[1366,768],[390,844],[1024,768],[820,1180],[1920,1080],[3840,2160],[320,720]]){
    const ctx=await browser.newContext({viewport:{width,height},isMobile:width<=1024,hasTouch:width<=1024,serviceWorkers:'block'});
    const errors=[],writes=[];let count=0,offline=false,snapshot=testData(),partial=false;
+   let tracking=false;
    const officeData=()=>({
      day:snapshot.day,readAt:new Date().toISOString(),
      orders:{shipped:2,ready:4,shipping:Array.from({length:6},(_,i)=>({number:'QA-TW-120'+i,due:i===0?'2026-12-13':i===1?snapshot.day:'2026-12-16',ready:i<4,sent:i>=4})),
        checks:[{number:'QA-AS-251',status:'待檢驗'},{number:'QA-AS-252',status:'待檢驗'}]},
      incoming:[{number:'QA-IN-109',received:'2026-12-14'},{number:'QA-IN-111',received:'2026-12-14'}],
-     supply:partial?null:[{sku:'QA-SKC-07',status:'加工中',stage:true,late:true,due:'2026-12-13'},
+     supply:partial?null:[{sku:'QA-SKC-07',number:'SC-001',status:'加工中',stage:true,late:true,due:'2026-12-13',
+       step:1,count:3,remaining:2,process:'電鍍',next:'清洗',unit:'件',quantity:300,back:tracking?'2026-12-14T02:00:00Z':null,stock:tracking?'2026-12-15T03:00:00Z':null,
+       links:tracking?[{number:'QA-101',quantity:180,due:'2026-12-14',status:'待領料',atRisk:true},{number:'QA-102',quantity:120,due:'2026-12-16',status:'生產中'}]:[]},
        {sku:'QA-FLT-05D',status:'待送出',due:'2026-12-14'},{sku:'QA-Y-112',status:'加工中',due:'2026-12-17'},{sku:'QA-FC-35',status:'待入料'}],
      outings:{expected:[Date.now()+3600000,Date.now()+7200000],returned:3},
      announcements:[{pinned:true,title:'週五盤點前，請完成兩倉單據核對',date:'2026-12-14',
@@ -67,7 +70,8 @@ const testData=()=>{
      document.querySelector('#mainContent').innerHTML=renderOpsBoard();
    });
    const links=erp.locator('[data-live-board] a');
-   assert.equal(await links.count(),8);
+   assert.equal(await links.count(),9);
+   assert.equal(await erp.locator('[data-live-board] [href*="view=supply"]').count(),1);
    assert.equal(await erp.locator('[data-live-board] [href="https://live.lematec-erp.pages.dev/live/?screen=6&view=overview"]').count(),1);
    assert.equal(await erp.locator('[data-live-board] [href="https://live.lematec-erp.pages.dev/live/?view=map"]').count(),1);
    const [p]=await Promise.all([ctx.waitForEvent('page'),links.first().click()]);
@@ -146,8 +150,21 @@ const testData=()=>{
    await p.locator('#priority').click();await p.locator('#interrupt').waitFor();
    b.reason='交班';await poll();assert.ok(await p.locator('#interrupt').isHidden());
    for(const v of ['general','shipping','checks','supply','office','all']){
+     tracking=v==='supply';
      await p.locator('nav [data-view='+v+']').click();await poll();await fits();
      assert.equal(await mode(),v);
+     if(v==='supply'){
+       assert.match(await p.locator('[data-arrival=today]').innerText(),/1/);
+       assert.equal(await p.locator('.arrivalRow').count(),4);
+       await p.screenshot({path:path.join(out,width+'-supply.png'),fullPage:true});
+       await p.locator('[data-arrival=today]').click();
+       assert.equal(await p.locator('.arrivalRow').count(),1);
+       assert.match(await p.locator('.arrivalRow').innerText(),/晚於交期/);
+       await p.locator('.arrivalRow').click();
+       assert.match(await p.locator('#ov-detail').innerText(),/QA-101[\s\S]*180 件[\s\S]*QA-102[\s\S]*120 件/);
+       await p.locator('#ov-detail button').first().click();
+       await p.locator('[data-arrival=all]').click();
+     }
    }
    offline=true;await p.evaluate(()=>dispatchEvent(new Event('online')));await p.locator('#notice').waitFor();await fits();
    offline=false;snapshot.orders.forEach(o=>{o.batches=[];o.quantity=null;});

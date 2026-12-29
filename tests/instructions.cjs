@@ -240,19 +240,30 @@ if(require.main===module)test('office board filters public fields, preserves sep
   }});
   const a=page('QA-01','已完成'),b=page('QA-01','待出貨','2099-01-01'),c=page('QA-02','待檢驗','');
   const pin=page('置頂公告','已發佈');pin.properties['置頂']={checkbox:true};
-  let fail=false;
+  let fail=false,ordersFailed=false;
+  b.properties['交期']={date:{start:'2027-02-02'}};
+  c.properties['交期']={date:{start:'2027-02-04'}};
+  const other=id();
   global.fetch=async(url,opts={})=>{
     const u=new URL(url);
     if(url.endsWith('/query')){
       const body=JSON.parse(opts.body);
       if(url.includes('e2950944'))return Response.json({results:[page('SECRET','草稿'),page('SECRET','已發佈','2099-01-01'),page('可見','發佈'),pin]});
+      if(ordersFailed)return Response.json({}, {status:400});
       if(!body.filter)throw Error('missing date predicate');
       return Response.json(body.start_cursor?{results:[a,c]}:{results:[a,b],has_more:true,next_cursor:'two'});
     }
     if(opts.method&&opts.method!=='GET')throw Error('unexpected write');
     if(u.pathname.endsWith('/erp_supply_jobs')){
       if(fail)return Response.json({}, {status:503});
-      return Response.json([{work_number:'SUB1',status:'加工中',due_date:'2000-02-02',current_step:0,steps:[{due_at:'2000-01-01T12:00:00Z',supplier:'SECRET'}]},
+      const job={id:'QA-SUPPLY',work_number:'SUB1',status:'加工中',due_at:'2027-02-02T00:00:00Z',current_step:0,
+        related_order:b.id,material_sku:'QA-Y',steps:[{type:'電鍍',due_at:'2000-01-01T12:00:00Z',supplier:'SECRET'},{type:'清洗'}],events:[
+          {action:'link_shortage_order',detail:{order_id:c.id,material_sku:'qa-y'}},
+          {action:'link_shortage_order',detail:{order_id:other}},
+          {action:'unlink_shortage_order',detail:{order_id:other}},
+          {action:'plan_supply',detail:{notes:'SECRET',delivery:{base:'2027-02-01T00:00:00Z',return_at:'2027-02-01T04:00:00Z',stock_at:'2027-02-01T16:00:00Z'},
+           allocations:[{order_id:b.id,quantity:180},{order_id:c.id,quantity:120}]}}]};
+      return Response.json([job,job,
         {status:'待入料'},{status:'已完成',material_sku:'SECRET'},{status:'待送出',archived_at:day,work_number:'SECRET'}]);
     }
     if(u.pathname.endsWith('/inbound_receipts'))return Response.json([{inbound_number:'IN-1',qc_status:'待品檢'},{qc_status:'已通過'}]);
@@ -270,6 +281,15 @@ if(require.main===module)test('office board filters public fields, preserves sep
   assert.equal(d.orders.ready,1);assert.equal(d.orders.shipped,1);assert.equal(d.orders.shipping.length,2);
   assert.equal(d.orders.checks.length,1);assert.equal(d.incoming.length,1);
   assert.equal(d.supply.length,2);assert.ok(d.supply[0].late&&d.supply[0].stage);
+  assert.equal(d.supply[0].remaining,1);
+  assert.equal(d.supply[0].back,'2027-02-02T04:00:00.000Z');
+  assert.deepEqual(d.supply[0].links.map(a=>[a.number,a.quantity,a.atRisk]),[['QA-01',180,true],['QA-02',120,false]]);
+  assert.ok(!JSON.stringify(d.supply).includes(b.id));
+  for(const role of ['viewer','qc'])assert.equal((await call(route,role)).supply[0].links,undefined);
+  ordersFailed=true;
+  const failedOrders=await call(route,'warehouse');
+  assert.equal(failedOrders.supply[0].links,null);
+  ordersFailed=false;
   assert.deepEqual(d.announcements.map(x=>x.title),['置頂公告','可見']);
   assert.doesNotMatch(JSON.stringify(d),/SECRET/);
   assert.equal((await call(route,'qc')).orders.shipping,null);
