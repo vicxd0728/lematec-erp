@@ -5,9 +5,10 @@ const section=source.slice(source.indexOf('function _invFilter('),source.indexOf
 function setup(regions=true){
  const input={value:'Y-',selectionStart:1,selectionEnd:2,focused:0,focus(){this.focused++},setSelectionRange(a,b){this.selectionStart=a;this.selectionEnd=b}};
  const summary={innerHTML:'old summary'},results={innerHTML:'old rows'};let fullWrites=0;
+ for(const item of [summary,results])item.replaceChildren=function(...nodes){this.innerHTML=nodes.join('')};
  const main={scrollTo(){},set innerHTML(v){fullWrites++}};
  const elements={inv_q:input,mainContent:main,...regions?{invResultSummary:summary,invResults:results}:{}};
- const ctx=vm.createContext({window:{_invState:{q:'',page:3,pageSize:100}},document:{activeElement:input,getElementById:id=>elements[id],createElement:()=>({set innerHTML(v){},content:{querySelector:selector=>({innerHTML:selector==='#invResults'?'new rows':'new summary'})}})},renderInventory:()=>'<div>fixture</div>'});
+ const ctx=vm.createContext({window:{_invState:{q:'',page:3,pageSize:100}},document:{activeElement:input,getElementById:id=>elements[id],createElement:()=>({set innerHTML(v){},content:{querySelector:selector=>({childNodes:[selector==='#invResults'?'new rows':'new summary']})}})},renderInventory:()=>'<div>fixture</div>'});
  vm.runInContext(section,ctx);return {ctx,input,summary,results,fullWrites:()=>fullWrites};
 }
 test('query updates replace only result regions and keep the original focused input and selection',()=>{

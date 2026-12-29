@@ -45,7 +45,7 @@ class OrderFiltersAndEditContractTests(unittest.TestCase):
         list_body = function_body("_renderOrdersList")
         apply_body = function_body("applyOrderSearch")
         clear_body = function_body("clearOrderSearch")
-        self.assertIn("setTimeout(render,320)", filter_body)
+        self.assertIn("setTimeout(render,0)", filter_body)
         self.assertIn("autocomplete=\"off\"", list_body)
         self.assertIn("autocorrect=\"off\"", list_body)
         self.assertIn("spellcheck=\"false\"", list_body)
