@@ -160,7 +160,7 @@ const baseline=process.env.ERP_QA_BASELINE==='1';
    const box=()=>$('.inventory-scroll-table');
    const position=()=>[main.scrollTop,box().scrollTop,box().scrollLeft];
    main.scrollTop=350;box().scrollTop=600;box().scrollLeft=55;
-   await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+   // Switch immediately, without waiting for the browser to dispatch scroll events.
    const saved=position();
    ok(saved.some(Boolean),'not scrollable');
    clickTab('picking');ok(main.scrollTop===0,'wrong start');

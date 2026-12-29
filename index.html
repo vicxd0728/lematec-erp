@@ -10179,15 +10179,7 @@ function formatOptionalMoney(n){
 // ═══════════════════════════════════════════════
 // NAV & RENDERS
 // ═══════════════════════════════════════════════
-function watchListScroll(){
-  const main=document.getElementById('mainContent');
-  if(!main?.addEventListener||main._erpScrolled)return;
-  // A click can arrive while a very large, untouched list is still laying out.
-  // Do not force a layout of that list just to read three zero offsets.
-  const scrolled=main._erpScrolled=new WeakSet();
-  main.addEventListener('scroll',event=>scrolled.add(event.target),{capture:true,passive:true});
-}
-function buildNav(){watchListScroll();const nav=document.getElementById('roleNav');nav.innerHTML='';ROLES[ROLE].tabs.forEach(tab=>{const btn=document.createElement('button');btn.className='tab-btn'+(tab===CURRENT_TAB?' active':'');const label=TAB_LABELS[tab]||tab;const m=label.match(/^(\S+)\s*(.*)$/);btn.innerHTML=`<span class="tab-ico">${m?m[1]:''}</span><span class="tab-text">${m?m[2]:label}</span>`;btn.onclick=()=>activateErpTab(tab,true);nav.appendChild(btn);});}
+function buildNav(){const nav=document.getElementById('roleNav');nav.innerHTML='';ROLES[ROLE].tabs.forEach(tab=>{const btn=document.createElement('button');btn.className='tab-btn'+(tab===CURRENT_TAB?' active':'');const label=TAB_LABELS[tab]||tab;const m=label.match(/^(\S+)\s*(.*)$/);btn.innerHTML=`<span class="tab-ico">${m?m[1]:''}</span><span class="tab-text">${m?m[2]:label}</span>`;btn.onclick=()=>switchTab(tab);nav.appendChild(btn);});}
 function goHome(){
   switchTab(ROLE==='production'?'schedule':'dashboard');
   const content=document.getElementById('mainContent');
@@ -10222,20 +10214,15 @@ function dismissActionReceipt(id){
   if(CURRENT_TAB==='dashboard')renderTab('dashboard');
 }
 function switchTab(tab){
-  // Code-driven jumps may follow a synchronous scroll before its event fires.
-  return activateErpTab(tab,false);
-}
-function activateErpTab(tab,viaNav){
   if(typeof window!=='undefined')window._erpCoreEntry=null;
   const previousTab=CURRENT_TAB;
   if(previousTab!==tab){
+    // Read the outgoing position before changing classes or inserting the next
+    // table. Scroll events may not have fired when two tabs are tapped quickly.
     const content=document.getElementById('mainContent');
-    const scrolled=viaNav&&content?._erpScrolled;
-    rememberListPosition(previousTab,scrolled);
-    if(content&&(!scrolled||scrolled.has(content))){
-      content.scrollTop=0;
-      if(scrolled)scrolled.delete(content);
-    }
+    const top=content?.scrollTop||0;
+    rememberListPosition(previousTab,top);
+    if(top)content.scrollTop=0;
   }
   if(tab==='inventory')window._inventorySub='stock';
   if(previousTab==='orders'&&previousTab!==tab)clearOrderOverdueFilter();
@@ -10249,7 +10236,7 @@ function activateErpTab(tab,viaNav){
   // final redraw (including failure), even if the user changes tabs meanwhile.
   const tracked=['picking','inbound','qc'].includes(tab);
   if(tracked)loadTabData(tab,{entering:true}).catch(e=>console.warn('tab data load failed:',tab,e));
-  if(viaNav)requestAnimationFrame(()=>{if(CURRENT_TAB===tab)keepActiveNavTabVisible(tab);});
+  if(typeof requestAnimationFrame==='function')requestAnimationFrame(()=>{if(CURRENT_TAB===tab)keepActiveNavTabVisible(tab);});
   else keepActiveNavTabVisible(tab);
   renderTab(tab);
   if(previousTab!==tab)restoreListPosition(tab);
@@ -10288,15 +10275,14 @@ function listPositionTarget(tab){
   const key=JSON.stringify([ROLE,tab,scope,state?.page,box.querySelector('[data-row-key]')?.dataset.rowKey]);
   return {main,scroll,key};
 }
-function rememberListPosition(tab,scrolled){
+function rememberListPosition(tab,top){
   const t=listPositionTarget(tab);
   if(!t)return;
   const positions=window._listPositions||(window._listPositions={});
-  const mainMoved=!scrolled||scrolled.has(t.main);
-  const listMoved=!scrolled||scrolled.has(t.scroll);
-  if(!mainMoved&&!listMoved){delete positions[tab];return;}
-  positions[tab]={key:t.key,top:mainMoved?t.main.scrollTop:0,
-    y:listMoved?t.scroll.scrollTop:0,x:listMoved?t.scroll.scrollLeft:0};
+  const y=t.scroll.scrollTop,x=t.scroll.scrollLeft;
+  top=top??t.main.scrollTop;
+  if(!top&&!x&&!y){delete positions[tab];return;}
+  positions[tab]={key:t.key,top,y,x};
 }
 function restoreListPosition(tab){
   const saved=window._listPositions?.[tab];
@@ -10304,8 +10290,6 @@ function restoreListPosition(tab){
   delete window._listPositions[tab];
   const t=listPositionTarget(tab);
   if(!t||saved.key!==t.key)return;
-  if(saved.top)t.main._erpScrolled?.add(t.main);
-  if(saved.y||saved.x)t.main._erpScrolled?.add(t.scroll);
   t.main.scrollTop=saved.top;
   t.scroll.scrollTop=saved.y;
   t.scroll.scrollLeft=saved.x;
