@@ -24,7 +24,23 @@ export function fillMissingOrderSkus(orders, materials) {
   });
 }
 
-export function buildOrderReadiness(orders, {materials, balances, headers, components, picks, pickItems}) {
+// Only a verified cumulative pick can unlock timekeeping. Never promote an old draft.
+export function stagedCapacity(order,pick,items,parentId) {
+  const meta=pick?.source_payload;
+  if(order.kind!=='assembly'||pick?.status!=='缺料待補'||meta?.mode!=='staged608'||
+    meta.parent!==parentId||Number(pick.production_quantity)!==order.planned||!items.length||
+    new Set(items.map(i=>i.material_id)).size!==items.length)return null;
+  let kits=order.planned,positive=false,open=false;
+  for(const item of items){
+    const need=Math.round(Number(item.required_quantity)*10000),got=Math.round(Number(item.picked_quantity)*10000);
+    if(!item.material_id||!Number.isSafeInteger(need)||!Number.isSafeInteger(got*order.planned)||need<=0||got<0||got>need)return null;
+    kits=Math.min(kits,Math.floor(got*order.planned/need));
+    positive ||= got>0; open ||= got<need;
+  }
+  return positive&&open?kits:null;
+}
+
+export function buildOrderReadiness(orders, {materials, balances, headers, components, picks, pickItems, preview=false}) {
   const materialByPage = groupBy(materials, row => canonical(row.notion_page_id));
   const materialById = new Map(materials.map(row => [row.id, row]));
   const balancesById = groupBy(balances, row => row.material_id);
@@ -43,14 +59,15 @@ export function buildOrderReadiness(orders, {materials, balances, headers, compo
     if (active.length > 1) return result('review','有多張有效領料單');
     const pick = active[0];
     const issued = pick ? itemsByPick.get(pick.id) || [] : [];
+    const capacity=stagedCapacity(order,pick,issued,parent.id);
     if (pick && completed.has(pick.status)) {
       const full = Number(pick.production_quantity) === order.planned && issued.length &&
         issued.every(item => Number(item.required_quantity) > 0 && Number(item.required_quantity) === Number(item.picked_quantity));
       if (!full) return result('review','領料單數量或明細待核對');
-      return order.erpStatus === '待排程' ? result('scheduled') : result('issued_pending_sync','已領料，原單待同步');
+      return order.erpStatus !== '待領料' ? result('scheduled') : result('issued_pending_sync','已領料，原單待同步');
     }
-    if (order.erpStatus === '待排程') return result('review','待排程尚缺完整領料證據');
-    if (pick?.status === '待回料確認' || issued.some(item => Number(item.picked_quantity) > 0)) {
+    if (capacity===null && order.erpStatus !== '待領料') return result('review','待排程尚缺完整領料證據');
+    if (capacity===null && (pick?.status === '待回料確認' || issued.some(item => Number(item.picked_quantity) > 0))) {
       return result('review','已有實領或回料紀錄');
     }
     const assembly = order.kind === 'assembly';
@@ -72,14 +89,23 @@ export function buildOrderReadiness(orders, {materials, balances, headers, compo
       }
       required.set(item.id,sum);
     }
-    const lines = [];
+    if(preview&&(!assembly||picks.length>(capacity===null?0:1)))return result('review','已有領料單，請從原領料單續辦');
+    if(capacity!==null&&required.size!==issued.length)return result('review','原領料與現行 BOM 不符');
+    const lines = [],componentsPreview=[];
     for (const [id, amount] of required) {
       const stored = balancesById.get(id) || [];
       const units = Math.round(Number(stored[0]?.quantity ?? 0) * 10000);
       if (stored.length > 1 || !Number.isSafeInteger(units)) return result('review','正式庫存資料待核對');
-      if (amount > units) lines.push({code:materialById.get(id).sku,needed:amount/10000,stock:units/10000,missing:(amount-units)/10000});
+      const actual=issued.find(i=>i.material_id===id);
+      if(capacity!==null&&Math.round(Number(actual?.required_quantity)*10000)!==amount)return result('review','原領料與現行 BOM 不符');
+      const got=capacity===null?0:Math.round(Number(actual.picked_quantity)*10000),left=amount-got;
+      const code=materialById.get(id).sku;
+      if(preview)componentsPreview.push({id,code,need:amount/10000,was:got/10000,stock:units/10000,take:Math.min(left,Math.max(0,units))/10000});
+      if(left>0&&(capacity!==null||left>units))lines.push({code,needed:left/10000,stock:units/10000,missing:capacity!==null?Math.max(0,left-Math.max(0,units))/10000:(left-units)/10000});
     }
-    return result(lines.length?'shortage':'pending','',lines);
+    const row=capacity===null?result(lines.length?'shortage':'pending','',lines):
+      {...result('partial',lines.some(l=>l.missing>0)?'部分缺料':'待補領',lines),capacity};
+    return preview?{...row,parentId:parent.id,components:componentsPreview}:row;
   });
   return rows;
 }

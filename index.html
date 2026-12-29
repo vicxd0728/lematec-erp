@@ -2483,6 +2483,9 @@ function orderNeedsPicking(order){
   return !picks.some(pick=>canonicalPageId(pick.orderId)===canonicalPageId(order.id)&&
     ['已領料','已確認扣料'].includes(pick.status));
 }
+function stagedPick(o){
+  return typeof picks!=='undefined'&&picks.find(p=>p.staged&&canonicalPageId(p.orderId)===canonicalPageId(o.id)&&p.status==='缺料待補');
+}
 function floorWorkOrderLink(o){
   if((isDirectSSale(o)&&!['生產中','待檢驗','品檢異常'].includes(o.status))||!erpOrderInProductionScope(o)||!['待排程','生產中','待檢驗','品檢異常','待出貨'].includes(o.status))return '';
   const id=String(o.id||'').match(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i)?.[0];
@@ -6897,7 +6900,7 @@ function openModal(type,data){
     const overseaOpts = overseasCustomers.map(c=>`<option value="${c.id}" data-code="${c.code||''}" data-name="${c.name||''}">${c.code||''} — ${c.name||''}</option>`).join('');
     const domOpts = domesticCustomers.map(c=>`<option value="${c.id}" data-name="${(c.name||'').replace(/"/g,'&quot;')}" data-code="${(c.code||'').replace(/"/g,'&quot;')}">${c.name||''}${c.code?' ('+c.code+')':''}</option>`).join('');
     mi.innerHTML=`<h3>📋 新增訂單</h3>
-    <div style="display:flex;gap:4px;margin-bottom:14px;background:var(--bg3);border-radius:10px;padding:4px">
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(132px,1fr));gap:4px;margin-bottom:14px;background:var(--bg3);border-radius:10px;padding:4px">
       <button id="tabOverseas" type="button" onclick="switchOrderTab('overseas')" class="btn btn-ghost" style="flex:1;justify-content:center;font-size:0.75rem">🌍 國外訂單</button>
       <button id="tabDomestic" type="button" onclick="switchOrderTab('domestic')" class="btn btn-ghost" style="flex:1;justify-content:center;font-size:0.75rem">🏠 國內訂單</button>
       <button id="tabSfg" type="button" onclick="switchOrderTab('sfg')" class="btn btn-ghost" style="flex:1;justify-content:center;font-size:0.75rem">⚙️ 半成品</button>
@@ -6961,6 +6964,11 @@ function openModal(type,data){
         <label style="font-size:0.625rem;color:var(--text2);display:block;margin-bottom:4px">組立數量 *</label>
         <input class="inp" type="number" id="m_sfg_qty" value="1" min="1" step="1" inputmode="numeric" oninput="renderSfgSelectionSummary()">
       </div>
+      <label>訂單號碼（選填）<input class="inp" id="sfgNumber" maxlength="80" placeholder="留空自動編組立單號 SFG-…"></label>
+      <details style="margin:14px 0"><summary style="cursor:pointer;font-weight:700;padding:10px 0">關聯訂單（選填，可多選）</summary>
+        <p>同料號可合併組立，填入每張客戶單分配件數。多做的部分列為備庫。</p>
+        <div id="sfgAllocation">先選擇組立料號</div>
+      </details>
       <div style="margin-bottom:10px">
         <label style="font-size:0.625rem;color:var(--text2);display:block;margin-bottom:4px">建立內容</label>
         <div id="sfgBomList" style="font-size:0.6875rem;color:var(--text3);padding:8px;background:var(--bg3);border-radius:6px">請輸入並選擇組立品項</div>
@@ -7026,12 +7034,21 @@ function openModal(type,data){
     </div>`;
     renderItems();
     switchOrderTab(orderTypeTab);
+    const allocBox=document.getElementById('sfgAllocation');
+    if(allocBox)allocBox.closest('details').ontoggle=async e=>{
+      if(!e.target.open||allocBox.dataset.ready)return;
+      try{await fetchAssemblyAllocations();if(allocBox.isConnected&&!allocBox.querySelector('[data-sale]:focus')){
+        allocBox.dataset.ready='1';
+        if(![...allocBox.querySelectorAll('[data-sale]')].some(el=>el.value)){delete allocBox.dataset.product;refreshAssemblyEditor();}
+      }}catch{showToast('尚未讀到其他分配，儲存時將再核對需求。','warn');}
+    };
     document.getElementById('m_date').value=todayStr();
     if(window._pickShortageDraft&&orderTypeTab==='sfg'){
       const source=window._pickShortageDraft;
       selectSfgMaterial(source.materialId);
       const qty=document.getElementById('m_sfg_qty');if(qty)qty.value=String(source.suggestedQty);
       renderSfgSelectionSummary();
+      if(allocBox){delete allocBox.dataset.product;refreshAssemblyEditor();allocBox.closest('details').open=true;}
       const note=document.getElementById('m_note');if(note)note.value=`缺料來源訂單：${source.orderNo} [${source.orderId}]；料號：${source.code}`;
       const info=document.getElementById('sfgShortageSource');
       if(info){info.style.display='block';info.textContent=`由訂單 ${source.orderNo} 的 ${source.code} 缺料帶入；建議組立 ${source.suggestedQty} 件。請確認 BOM、其他待補單及實際需求後再建立。`}
@@ -9381,7 +9398,7 @@ function mapSupabasePick(row){
     person:row.picker_display||'',
     note:row.notes||'',
     source:row.source||'',
-    fingerprint:row.fingerprint||'',
+    fingerprint:row.fingerprint||'',staged:row.staged===true,
     created:row.created_at?.slice(0,10)||'',
     items:(row.items||[]).map(item=>({
       id:item.id,
@@ -15034,6 +15051,7 @@ function productionQueuePickingEvidence(order,pickRows,picksKnown){
   const pick=pickRows[0],status=String(pick.status||'').trim();
   const qty=Number(pick.production_quantity);
   const recorded=Number.isSafeInteger(qty)&&qty>0?qty:null;
+  if(pick.staged&&status==='缺料待補'&&recorded===order.qty)return {state:'部分已領',qty:recorded,next:'可先計時，補領後再送檢。'};
   if(!['已領料','已確認扣料'].includes(status)){
     const next=isPickingShortage(pick)?'倉管／生管：核對缺料明細與補料進度':'倉管：確認原領料完成後，再安排派工。';
     return {state:status||'狀態未記錄',qty:recorded,next};
@@ -15086,8 +15104,8 @@ function productionQueueRows(orders,schedules,picks,planning){
       next='查看原單與來源，確認後再安排';
     }
     if(exactSchedule||floorPlan||pickRows.length||!picks)next=picking.next;
-    const picked=['已領料','已確認扣料'].includes(picking.state);
-    const aligned=work?.issueState==='issued'&&work.planned===order.qty&&!!order.productId&&!order.hasMany&&
+    const picked=['已領料','已確認扣料','部分已領'].includes(picking.state);
+    const aligned=work?.issueState===(picking.state==='部分已領'?'partial':'issued')&&work.planned===order.qty&&!!order.productId&&!order.hasMany&&
       (!work.kind||canonicalPageId(work.productId)===canonicalPageId(order.productId))&&
       (!work.erpStatus||work.erpStatus===order.erpStatus)&&Number.isSafeInteger(allocated)&&allocated>=0&&allocated<=order.qty;
     if(picked&&aligned){
@@ -19868,7 +19886,7 @@ function pendingOrderMaterialChecks(rows,snapshot=orderReadinessSnapshot){
   for(const order of pending){
     const formal=ready?snapshot.rows.get(canonicalPageId(order.id)):null;
     const decision=formal&&formal.erpStatus===order.status
-      ? {label:formal.reason,unknown:['review','issued_pending_sync'].includes(formal.state),shortages:formal.lines}
+      ? {label:formal.reason,unknown:['review','issued_pending_sync'].includes(formal.state),shortages:formal.lines.filter(l=>l.missing>0)}
       : {label:'正式領料狀態待更新',unknown:true,shortages:[]};
     if(decision.shortages.length)short++;
     if(decision.unknown)unknown++;
@@ -20042,17 +20060,20 @@ function _renderOrdersList(tabs, soonOrders=[]){
   ${!data.length?`<tr class="order-empty-row"><td colspan="${canOperate?10:9}" role="status" style="padding:24px;white-space:normal">${!window._coreLoaded?'訂單尚未成功載入，請使用上方同步後再查詢。':orders.length?'目前條件沒有符合訂單；可重設搜尋、狀態與日期條件。':'已載入的訂單清單目前沒有資料。'}${orders.length?'<div style="margin-top:10px"><button class="btn btn-ghost btn-sm" onclick="resetOrderListFilters()">清除全部條件並顯示訂單</button></div>':''}</td></tr>`:''}
   ${page.rows.map(o=>{const reportId=orderReportKey(o);return`<tr data-order-list-row data-row-key="${escapeHtml(o.id)}" data-order-report-id="${escapeHtml(reportId||'')}">
     <td data-label="建立日" style="font-family:monospace;font-size:0.625rem;color:var(--text3)">${o.created||'—'}</td>
-    <td data-label="訂單號" style="font-family:monospace;color:var(--text);font-size:0.6875rem;font-weight:600">${escapeHtml(o.no||'—')}<div><button class="btn btn-ghost btn-xs" onclick="openOrderTimeline('${o.id}')" aria-label="查看訂單完整進度" title="查看完整時間軸與原始紀錄">完整進度</button>${floorWorkOrderLink(o)}${floorProductionHistoryLink(o)}${isSfgProductionOrder(o)?shortageSourceOrderLink(o.note):''}</div><div class="order-overdue-links" data-overdue-links></div></td>
+    <td data-label="訂單號" style="font-family:monospace;color:var(--text);font-size:0.6875rem;font-weight:600">${escapeHtml(o.no||'—')}<div><button class="btn btn-ghost btn-xs" onclick="openOrderTimeline('${o.id}')" aria-label="查看訂單完整進度" title="查看完整時間軸與原始紀錄">完整進度</button>${floorWorkOrderLink(o)}${floorProductionHistoryLink(o)}${isSfgProductionOrder(o)?shortageSourceOrderLink(o.note):''}${['vic','manager','production','warehouse','purchase','sales'].includes(ROLE)&&!isShopeeProductionOrder(o)?`<button class="btn btn-ghost btn-xs" onclick="viewAssemblyAllocation('${o.id}')">${isSfgProductionOrder(o)?'關聯訂單':'組立來源'}</button>`:''}</div><div class="order-overdue-links" data-overdue-links></div></td>
     <td data-label="客戶" style="font-size:0.6875rem;font-family:${(o.orderType==='國外'||o.orderType==='overseas'||!o.orderType)?'var(--f-mono)':'var(--f-ui)'}">${escapeHtml(orderCustomerLabel(o))}</td>
     <td data-label="品項" style="font-size:0.75rem;font-weight:600">${renderOrderProduct(o)}<div class="m-only order-mobile-detail">數量：${o.qty||0}${o.unitPrice!==null&&o.unitPrice!==undefined?'｜單價：'+formatOptionalMoney(o.unitPrice):''}｜交期：${o.deadline||'—'}${o.shipDate?'｜出貨：'+o.shipDate:''}</div></td>
     <td class="hide-m" style="font-family:monospace">${o.qty}</td>
     <td class="hide-m" style="font-family:monospace">${formatOptionalMoney(o.unitPrice)}</td>
     <td data-label="交期" style="font-family:monospace;font-size:0.6875rem">${o.deadline||'—'}</td>
     <td class="hide-m" style="font-family:monospace;font-size:0.6875rem;color:${o.shipDate?'var(--green2)':'var(--text3)'}">${o.shipDate||'—'}</td>
-    <td data-label="狀態與作業摘要">${pill(o.status)}${renderPendingOrderShortage(shortage.checks.get(o.id))}${o.status==='待領料'&&shortage.checks.has(o.id)?'':renderOrderWorkHint(o)}</td>
+    <td data-label="狀態與作業摘要">${pill(o.status)}${isSfgProductionOrder(o)&&stagedPick(o)?'<div class="work-caption">部分已領 · 待補領</div>':renderPendingOrderShortage(shortage.checks.get(o.id))}${o.status==='待領料'&&shortage.checks.has(o.id)?'':renderOrderWorkHint(o)}</td>
     ${canOperate?`<td data-label="操作"><div class="order-row-actions">
       ${o.status==='待排程'&&isDirectSSale(o)&&!orderNeedsPicking(o)&&(ROLE==='warehouse'||ROLE==='purchase'||isAdminRole())?`<button class="btn btn-green btn-sm" onclick="openPickPreview('${o.id}',true)">核對原領料轉待出貨</button>`:''}
-      ${orderNeedsPicking(o)&&(isShopeeProductionOrder(o)?canTransferShopeeStockRole():(ROLE==='warehouse'||ROLE==='purchase'||isAdminRole()))?`<button class="btn btn-green btn-sm" onclick="openPickPreview('${o.id}')">${isShopeeProductionOrder(o)?'轉入蝦皮庫存':isDirectSSale(o)?'領料待出貨':'🗂 領料'}</button>`:''}${o.status==='待出貨'&&canCompleteShipmentRole()?`<button class="btn btn-green btn-sm" onclick="openShipOrderModal('${o.id}')">🚚 出貨</button>`:''}<button class="btn btn-ghost btn-sm" data-status="${escapeHtml(o.status||'')}" onclick="openStatusModal('${o.id}',this.dataset.status)">狀態</button>${isShopeeProductionOrder(o)&&o.status==='生產中'&&canCompleteShopeeProductionRole()?`<button class="btn btn-green btn-sm" onclick="completeShopeeOrder('${o.id}','${o.no}','${o.matCode||o.product||''}',${o.qty||1})" title="完成並入庫">✅ 完成</button>`:''}
+      ${isSfgProductionOrder(o)&&['待領料','待排程','生產中'].includes(o.status)&&(ROLE==='warehouse'||ROLE==='purchase'||isAdminRole())&&
+        (stagedPick(o)||!orderActivePickingRecords(o.id).length||sessionStorage.getItem('assembly-issue:'+o.id))?`<button class="btn btn-blue btn-sm" onclick="openComponentIssue('${o.id}')">${stagedPick(o)?'補領':'部分領料'}</button>`:''}
+      ${stagedPick(o)&&o.status==='待領料'?`<button class="btn btn-ghost btn-sm" onclick="openPickPreview('${o.id}')">同步領料狀態</button>`:''}
+      ${!stagedPick(o)&&orderNeedsPicking(o)&&(isShopeeProductionOrder(o)?canTransferShopeeStockRole():(ROLE==='warehouse'||ROLE==='purchase'||isAdminRole()))?`<button class="btn btn-green btn-sm" onclick="openPickPreview('${o.id}')">${isShopeeProductionOrder(o)?'轉入蝦皮庫存':isDirectSSale(o)?'領料待出貨':'🗂 領料'}</button>`:''}${o.status==='待出貨'&&canCompleteShipmentRole()?`<button class="btn btn-green btn-sm" onclick="openShipOrderModal('${o.id}')">🚚 出貨</button>`:''}<button class="btn btn-ghost btn-sm" data-status="${escapeHtml(o.status||'')}" onclick="openStatusModal('${o.id}',this.dataset.status)">狀態</button>${isShopeeProductionOrder(o)&&o.status==='生產中'&&canCompleteShopeeProductionRole()?`<button class="btn btn-green btn-sm" onclick="completeShopeeOrder('${o.id}','${o.no}','${o.matCode||o.product||''}',${o.qty||1})" title="完成並入庫">✅ 完成</button>`:''}
       <details class="order-secondary-actions"><summary>編輯／刪除</summary><div><button class="btn btn-ghost btn-sm" onclick="openEditOrder('${o.id}')">編輯訂單</button><button class="btn btn-red btn-sm" data-order-no="${escapeHtml(o.no||'')}" onclick="deleteOrder('${o.id}',this.dataset.orderNo)">刪除訂單</button></div></details>
     </div></td>`:''}
   </tr>`;}).join('')}
@@ -28298,7 +28319,8 @@ async function confirmOrderIssueStatus(order){
 async function openPickPreview(orderId,verifyOnly=false){
   const order=orders.find(row=>row.id===orderId);
   if(verifyOnly&&(!isDirectSSale(order)||order?.status!=='待排程')){showToast('原單已變動，請重新同步。','warn');return;}
-  if(verifyOnly||(order?.status==='待領料'&&orderActivePickingRecords(order.id).some(isPickingPicked))){
+  if(order&&stagedPick(order)&&order.status!=='待領料')return openComponentIssue(order.id);
+  if(verifyOnly||(order?.status==='待領料'&&orderActivePickingRecords(order.id).some(p=>p.staged||isPickingPicked(p)))){
     const result=await confirmOrderIssueStatus(order);
     renderTab(CURRENT_TAB);
     showToast(result.pending?'領料狀態待同步：'+result.error:order.status==='待出貨'?'已核對原領料單，已轉待出貨':order.status==='生產中'?'原單已在生產中':'已核對原領料單，可安排開工',result.pending?'warn':'ok');
@@ -28316,6 +28338,7 @@ async function openWarehouseOrderTarget({id,action}){
   if(!(ROLE==='warehouse'||ROLE==='purchase'||isAdminRole())){
     showToast('目前角色無法辦理訂單領料','warn');return;
   }
+  if(stagedPick(order))return openPickPreview(order.id);
   if(!orderNeedsPicking(order)||isShopeeProductionOrder(order)){
     showToast('原單目前無法領料，請先核對訂單狀態與領料紀錄','warn');return;
   }
@@ -30867,6 +30890,7 @@ function selectSfgMaterial(id){
 }
 
 function renderSfgSelectionSummary(){
+  if(document.getElementById('sfgAllocation'))refreshAssemblyEditor();
   const box=document.getElementById('sfgBomList');
   if(!box)return;
   const mat=mats.find(m=>m.id===document.getElementById('m_sfg_sel')?.value);
@@ -31339,6 +31363,164 @@ async function submitNormalOrder(isDomestic){
   finally{window._normalOrderCreateRunning=false;if(cancel)cancel.disabled=false;}
 }
 
+// ERP 608. A supply allocation never creates finished stock or copies production events.
+let assemblyAllocations=null;
+async function fetchAssemblyAllocations(){
+  const res=await pickingWorkerRequest('/api/workstation/allocations');
+  if(!res.ok||!Array.isArray(res.allocations))throw Error('分配紀錄未取得');
+  assemblyAllocations=res.allocations;
+  return res.allocations;
+}
+function allocationEditor(box,productId,planned,existing=null){
+  const id=existing?.id,lines=existing?.lines||[];
+  const rows=orders.filter(o=>o.id!==id&&o.productId===productId&&!isShopeeProductionOrder(o)&&!isSfgProductionOrder(o)&&
+    ['待領料','待排程'].includes(o.status)&&Number.isSafeInteger(o.qty)&&o.qty>0);
+  const markup=rows.map(o=>{
+    const other=(assemblyAllocations||[]).filter(a=>a.id!==id).reduce((n,a)=>n+(a.lines.find(x=>x.id===o.id)?.qty||0),0);
+    const open=Math.max(0,o.qty-other),prev=lines.find(x=>x.id===o.id)?.qty;
+    const suggested=!id&&window._pickShortageDraft?.orderId===o.id?Math.min(planned,open):0;
+    return '<label style="display:grid;grid-template-columns:minmax(0,1fr) 94px;gap:8px;align-items:center;margin:8px 0"><span><b>'+escapeHtml(o.no)+'</b> · '+escapeHtml(o.cust||'')+'<br>需求 '+o.qty+' · 尚可分配 '+open+' · '+escapeHtml(o.deadline||'未排交期')+'</span>'+
+      '<input class="inp" style="min-height:44px" type="number" inputmode="numeric" min="0" max="'+open+'" data-sale="'+escapeHtml(o.id)+'" placeholder="不分配" value="'+(prev||suggested||'')+'"></label>';
+  });
+  const orphan=lines.filter(l=>!rows.some(o=>o.id===l.id));
+  box.innerHTML=(rows.length?'<input class="inp" type="search" placeholder="找訂單號碼或客戶"><div style="max-height:225px;overflow:auto">'+markup.join('')+'</div>':'目前沒有同料號待領料或待排程的客戶單。')+
+    (orphan.length?'<p>原分配單已異動，儲存將解除這些分配 '+escapeHtml(orphan.map(o=>o.number+' × '+o.qty).join('、'))+'</p>':'')+
+    '<div role="status" style="font-weight:bold;margin:8px 0"></div>';
+  box.dataset.product=productId;
+  box.readLines=()=>Array.from(box.querySelectorAll('[data-sale]')).filter(el=>el.value).map(el=>{
+    const qty=Number(el.value);
+    if(!el.validity.valid||!Number.isSafeInteger(qty)||qty<0||qty>Number(el.max))throw Error('請核對每張單的可分配件數');
+    return {id:el.dataset.sale,qty};
+  }).filter(entry=>entry.qty>0);
+  box.announce=()=>{
+    const goal=id?planned:Number(document.getElementById('m_sfg_qty')?.value);
+    const summary=box.querySelector('[role=status]');
+    try{
+      const total=box.readLines().reduce((n,l)=>n+l.qty,0);
+      summary.textContent='已分配 '+total+' 件 · '+(total>goal?'超出組立量 '+(total-goal)+' 件':'預計備庫 '+(goal-total)+' 件');
+    }catch(e){summary.textContent=e.message;}
+  };
+  box.oninput=e=>{
+    if(e.target.type==='search')for(const label of box.querySelectorAll('label'))
+      label.style.display=label.textContent.toLowerCase().includes(e.target.value.toLowerCase())?'grid':'none';
+    box.announce();
+  };
+  box.announce();
+}
+function refreshAssemblyEditor(){
+  const box=document.getElementById('sfgAllocation'),pid=document.getElementById('m_sfg_sel')?.value;
+  if(!box)return;
+  if(!pid){box.innerHTML='先選擇組立料號';delete box.dataset.product;box.readLines=null;return;}
+  if(box.dataset.product===pid){box.announce();return;}
+  allocationEditor(box,pid,Number(document.getElementById('m_sfg_qty')?.value));
+}
+async function saveAssemblyAllocation(orderId,productId,planned,revision,lines){
+  const body={orderId,productId,planned,lines,revision,requestId:crypto.randomUUID()};
+  const saved=await pickingWorkerRequest('/api/workstation/allocations',{method:'POST',body});
+  if(saved.allocation?.id!==orderId||saved.allocation.revision!==revision+1)throw Error('分配回執待核對');
+  await fetchAssemblyAllocations();
+}
+async function viewAssemblyAllocation(id){
+  const order=orders.find(o=>o.id===id),modal=document.getElementById('modalInner');
+  if(!order)return;
+  const token=crypto.randomUUID();
+  modal.innerHTML='<h3>'+escapeHtml(order.no)+' · 訂單關聯</h3><div id="supply-links" data-key="'+token+'">正在查詢…</div><button class="btn btn-ghost" onclick="closeModal()">關閉</button>';
+  openModal();
+  try{
+    const all=await fetchAssemblyAllocations(),box=document.getElementById('supply-links');
+    if(box?.dataset.key!==token)return;
+    const assembly=isSfgProductionOrder(order),entry=all.find(a=>a.id===id);
+    const refs=assembly?entry?.lines||[]:all.flatMap(a=>a.lines.filter(l=>l.id===id).map(l=>({...l,id:a.id,number:a.number})));
+    box.innerHTML='<p>'+escapeHtml(order.matCode||order.product)+' × '+order.qty+' · '+(assembly?'供應的客戶單':'由以下組立單供應')+'</p>'+
+      (refs.map(l=>'<button class="btn btn-ghost" data-origin="'+escapeHtml(l.id)+'">'+escapeHtml(l.number)+' × '+l.qty+' ↗</button>').join('')||'尚無數量分配')+
+      '<p>分配只用來追蹤需求。實際入庫依品檢合格結果辦理。</p>';
+    for(const btn of box.querySelectorAll('[data-origin]'))btn.onclick=()=>{closeModal();openOrderTimeline(btn.dataset.origin);};
+    if(!assembly||!['待領料','待排程','生產中'].includes(order.status)||!['vic','manager','sales','purchase','warehouse','production'].includes(ROLE))return;
+    const editor=document.createElement('div');box.append(editor);
+    allocationEditor(editor,order.productId,order.qty,entry||{id,lines:[]});
+    const save=document.createElement('button');save.className='btn btn-blue';save.textContent='儲存分配';box.append(save);
+    save.onclick=async()=>{
+      try{
+        const lines=editor.readLines();
+        if(lines.reduce((n,l)=>n+l.qty,0)>order.qty)throw Error('分配合計超過組立量');
+        if(!confirm('確認更新 '+order.no+' 的分配？留空會解除該筆關聯，保留原訂單及歷程。'))return;
+        save.disabled=true;
+        await saveAssemblyAllocation(id,order.productId,order.qty,entry?.revision||0,lines);
+        showToast('分配已儲存，未變動庫存','ok');if(box.isConnected)viewAssemblyAllocation(id);
+      }catch(e){showToast(e.message,'warn');save.disabled=false;}
+    };
+  }catch(e){const box=document.getElementById('supply-links');if(box?.dataset.key===token)box.textContent=e.message;}
+}
+async function openComponentIssue(id){
+  const o=orders.find(o=>o.id===id);
+  if(!o||!isSfgProductionOrder(o))return;
+  const key='assembly-issue:'+id,token=crypto.randomUUID(),modal=document.getElementById('modalInner');
+  modal.innerHTML='<h3>組立領料 · '+escapeHtml(o.no)+'</h3><div id="componentIssue" data-key="'+token+'">正在核對實領與庫存…</div><button class="btn btn-ghost" onclick="closeModal()">關閉</button>';
+  openModal();
+  const box=document.getElementById('componentIssue');
+  async function commit(body){
+    box.querySelectorAll('button,input').forEach(el=>el.disabled=true);
+    sessionStorage.setItem(key,JSON.stringify(body));
+    let result;
+    try{
+      result=await pickingWorkerRequest('/api/orders/stock-action',{method:'POST',body});
+      if(result.operation!==body.requestId||!result.transactions?.length)throw Error('原操作待確認');
+    }catch(e){
+      if(/庫存不足|請重新預覽|BOM 或|請重新核對|已領齊|請核對所有|請重新讀取|實領已異動/.test(e.message))sessionStorage.removeItem(key);
+      box.textContent=e.message+'。請關閉後重新查詢原單。';return;
+    }
+    sessionStorage.removeItem(key);
+    const sync=await confirmOrderIssueStatus(o);
+    if(box.isConnected)closeModal();
+    showToast(result.number+' · '+(result.partial?'部分已領':'已領齊')+(sync.pending?' · 狀態待同步，請核對原單':' · '+o.status),sync.pending?'warn':'ok',8000);
+    await Promise.allSettled([loadPicks(),refreshAffectedData({core:true,label:'已更新組立領料'})]);
+    if(CURRENT_TAB==='orders')renderTab(CURRENT_TAB);
+    const pick=typeof picks!=='undefined'&&picks.find(p=>p.staged&&p.orderId===id&&p.no===result.number);
+    if(pick?.notionId){
+      try{
+        for(const item of pick.items)if(item.notionId)
+          await updateWorkflowPageAfterInventory(item.notionId,{'實領數量':{number:item.pickedQty},'狀態':{select:{name:item.status}}},'組立領料明細 '+pick.no);
+        await updateWorkflowPageAfterInventory(pick.notionId,{'狀態':{select:{name:pick.status}}},'組立領料 '+pick.no);
+      }catch{showToast('實領已記錄，Notion 鏡像待核對。請勿再次扣料。','warn');}
+    }
+  }
+  try{
+    const pending=JSON.parse(sessionStorage.getItem(key)||'null');
+    if(pending){
+      box.innerHTML='<p>前次回執待確認，請核對原領料紀錄。續接會沿用原操作編號和數量。</p><button class="btn btn-blue">續接原領料</button>';
+      box.querySelector('button').onclick=()=>commit(pending);return;
+    }
+    const view=await pickingWorkerRequest('/api/orders/stock-audit?components=1&order_id='+encodeURIComponent(id));
+    if(!box.isConnected)return;
+    if(view.id!==id||view.productId!==o.productId||view.planned!==Number(o.qty))throw Error('原單產品或數量已變更，請重新同步');
+    box.innerHTML='<p>'+escapeHtml(o.matCode||o.product)+' · 組立 '+view.planned+' 件</p>'+
+      '<p>按實際發料填寫。可先領部分子件，之後從同一張工單補領。</p>'+
+      '<button class="btn btn-ghost" id="fillKits">只填整套</button> <button class="btn btn-ghost" id="fillAll">填入全部可領</button>'+
+      '<div style="max-height:46vh;overflow:auto">'+view.components.map((l,i)=>
+        '<label style="display:grid;grid-template-columns:minmax(0,1fr) 98px;align-items:center;padding:10px 0;border-bottom:1px solid var(--border2)"><span><b>'+escapeHtml(l.code)+'</b><br>需求 '+l.need+' · 已領 '+l.was+'<br>現有 '+l.stock+' · 尚欠 '+Number((l.need-l.was).toFixed(4))+'</span><span>本次實領<input class="inp" style="min-height:44px" type="number" step="0.0001" inputmode="decimal" min="0" max="'+l.take+'" value="'+l.take+'" data-part="'+i+'"></span></label>').join('')+'</div>'+
+      '<p role="status"></p><button class="btn btn-green" style="min-height:46px;width:100%">核對本次實領</button>';
+    const inputs=[...box.querySelectorAll('[data-part]')],submit=box.querySelector('.btn-green'),state=box.querySelector('[role=status]');
+    const kits=amounts=>Math.min(...view.components.map((l,i)=>Math.floor((Math.round(l.was*1e4)+Math.round(amounts[i]*1e4))*view.planned/Math.round(l.need*1e4))));
+    function update(){
+      submit.disabled=inputs.some(el=>!el.validity.valid)||!inputs.some(el=>Number(el.value)>0);
+      const n=kits(inputs.map(el=>Number(el.value)));
+      state.textContent=submit.disabled?'請確認本次件數不超過可領量':'領後可組 '+n+' / '+view.planned+' 件 · '+(n<view.planned?'部分領料，可開工計時，未領齊不可送檢':'已領齊，可開工計時');
+    }
+    box.oninput=update;
+    box.querySelector('#fillKits').onclick=()=>{
+      const n=kits(view.components.map(l=>l.take));
+      inputs.forEach((el,i)=>{const l=view.components[i];el.value=String(Math.max(0,+(l.need*n/view.planned-l.was).toFixed(4)));});update();
+    };
+    box.querySelector('#fillAll').onclick=()=>{inputs.forEach((el,i)=>el.value=String(view.components[i].take));update();};
+    update();
+    submit.onclick=()=>{
+      if(submit.disabled)return;
+      const lines=view.components.map(({id,need,was},i)=>({id,need,was,take:Number(inputs[i].value)}));
+      if(!confirm(o.no+' · 確認扣除以下實際發出的用料？\n'+lines.map((l,i)=>l.take?view.components[i].code+' × '+l.take:'').filter(Boolean).join('\n')+'\n'+state.textContent))return;
+      commit({action:'issue_components',order_id:id,requestId:crypto.randomUUID(),lines,planned:view.planned,productId:o.productId,parentId:view.parentId});
+    };
+  }catch(e){box.textContent=e.message;}
+}
 async function submitSFGOrder(){
   if(window._sfgCreateUncertain){showToast('上次組立單建立結果未確認；請先在訂單列表查核，避免重複開單','warn',8000);return;}
   const sfgId=document.getElementById('m_sfg_sel')?.value;
@@ -31350,7 +31532,17 @@ async function submitSFGOrder(){
   if(window._pickShortageDraft&&window._pickShortageDraft.materialId!==sfgId){showToast('帶入的組立料號已變更；請從缺料檢查重新開啟','warn');return;}
   const today=todayStr();
   const yr=today.slice(2,4); const mo=today.slice(5,7);
-  const orderNo=`SFG-${yr}${mo}-${Math.floor(Math.random()*9000+1000)}`;
+  const orderNo=document.getElementById('sfgNumber')?.value.trim()||`SFG-${yr}${mo}-${Math.floor(Math.random()*9000+1000)}`;
+  if(typeof orders!=='undefined'&&orders.some(o=>String(o.no||'').trim().toUpperCase()===orderNo.toUpperCase())){
+    showToast('訂單號碼已使用，請改用其他號碼或留空自動編號。','warn');return;
+  }
+  let allocations=[];
+  try{
+    const editor=document.getElementById('sfgAllocation');
+    allocations=editor?.readLines?.()||[];
+    if(allocations.reduce((n,l)=>n+l.qty,0)>qty)throw Error('分配量大於組立數量，請修正。');
+  }catch(e){showToast(e.message,'warn');return;}
+  let allocationError='';
   showToast('建立半成品生產單...','warn');
   try{
     const props={
@@ -31364,6 +31556,8 @@ async function submitSFGOrder(){
     if(sfgId) props['成品']={relation:[{id:sfgId}]};
     const created=await notionAPI('POST','pages',{parent:{database_id:DB.orders},properties:props});
     if(created?.object==='error'||!created?.id)throw new Error(created?.message||'訂單資料庫未確認建立成功');
+    if(allocations.length)try{await saveAssemblyAllocation(created.id,sfgId,qty,0,allocations);}
+    catch(e){allocationError=e.message;}
   }catch(e){
     window._sfgCreateUncertain=true;
     const warning=`組立單 ${orderNo} 建立結果未確認；表單已保留，請先查訂單列表，避免重複開單。`;
@@ -31376,7 +31570,8 @@ async function submitSFGOrder(){
   logUserAction('建立半成品單',orderNo,`${sfgMat?.code||sfgMat?.name||''} x ${qty}`,ROLE);
   try{
     await refreshAffectedData({core:true,label:'半成品訂單已更新'});
-    showToast(`✅ 半成品生產單 ${orderNo} 建立完成`,'ok');
+    if(allocationError)alert('組立單 '+orderNo+' 已建立，請勿重建。分配待核對，請從原單「關聯訂單」檢查。'+allocationError);
+    else showToast(`✅ 半成品生產單 ${orderNo} 建立完成`,'ok');
   }catch(e){showToast(`⚠ 半成品生產單 ${orderNo} 已建立，但列表更新失敗；請重新整理確認：${e.message}`,'warn',10000);}
 }
 

@@ -32,7 +32,7 @@ const views=qc?{tasks:'我的待辦'}:{overview:'全廠總覽',...(planner?{plan
 const query=new URLSearchParams(location.search);
 let view=Object.hasOwn(views,query.get('view'))?query.get('view'):qc?'tasks':'overview';
 let selected=query.get('order')||'',filter='',today='',orders=[],jobs=[],cases=[],plans=new Map(),taskError=false,planError=false,loading=false,again=false,locked=false;
-const missing=r=>r.material==='shortage';
+const missing=r=>r.material==='shortage'||r.material==='partial'&&r.short===true;
 const late=r=>!!r.due&&r.due<today&&!['已完成','已取消','已結案'].includes(r.status);
 const currentCases=r=>cases.filter(c=>key(c.orderId)&&(key(c.orderId)===key(r.id)||key(c.orderId)===key(r.workId)));
 const plan=r=>plans.get(r.workId);
@@ -53,6 +53,7 @@ function stage(r){
   if(conflict(r))return '排程與原單待核對';
   if(r.review)return '報工待核對';
   if(r.rework>0)return '返工 '+fmt(r.rework)+' 件';
+  if(r.material==='partial')return (r.short?'部分缺料':'可補領')+' · 可組 '+fmt(r.capacity)+' 件';
   if(missing(r))return '缺料 · 追供應';
   if(!r.sku)return '料號待核對';
   if(r.workStatus==='生產中'&&['pending','unknown'].includes(plan(r)?.issueState))return '生產中 · 領料待核對';
@@ -115,7 +116,7 @@ async function load(){
     // An order and its linked assembly share one execution. Prefer the actual production row.
     const byWork=new Map();
     for(const r of orders)if(r.workId&&(!byWork.has(r.workId)||r.id===r.workId))byWork.set(r.workId,r);
-    jobs=[...byWork.values()].filter(r=>!['已完成','已取消'].includes(r.workStatus));
+    jobs=[...byWork.values()].filter(r=>!['已完成','已取消'].includes(r.workStatus)&&!directIssue(r)&&!(r.kind!=='assembly'&&r.supply?.length));
     $('role').textContent=roles[role];$('day').textContent=today.replaceAll('-',' / ')+'　台北';
     $('stamp').textContent=clock.format(readAt)+' 讀取';
     warn([taskError?'待辦未能讀取，請重新讀取後再交辦。':'',planError?'開工計畫未能讀取，請重試後再安排。':''].filter(Boolean).join(' '));
@@ -143,24 +144,30 @@ function draw(){
     ['all','原單',()=>true,'含客戶單與組立單'],['missing','缺料原單',missing,'對應 '+affected+' 張生產工單',true],
     ['late','交期已過',late,'不含已完成訂單',true],['review','待核對',uncertain,'料號、領料、排程或報工',true]
   ]:view==='plan'?[
-    ['all','生產工單',()=>true,'關聯組立單計一次'],['pending','待領料',pendingIssue,'含待補領',true],
-    ['ready','未排開工',r=>!uncertain(r)&&r.workStatus==='待排程'&&plan(r)?.issueState==='issued'&&!plan(r)?.floorPlan&&!missing(r),'已核對領料'],['run','生產中',r=>r.workStatus==='生產中','依原單狀態']
+    ['all','生產工單',()=>true,'關聯組立單計一次'],['pending','待領料',r=>r.workStatus==='待領料','依原單狀態',true],
+    ['ready','未排開工',r=>!uncertain(r)&&r.workStatus==='待排程'&&['issued','partial'].includes(plan(r)?.issueState)&&!plan(r)?.floorPlan,'已核對領料'],['run','生產中',r=>r.workStatus==='生產中','依原單狀態']
   ]:[
     ['all','實績工單',()=>true,'含待核對工單'],['run','運轉中',active,'有計時中的批次'],['handoff','待送檢',r=>r.batches.some(b=>b.state==='done'),'有已完工批次'],['review','待核對',r=>r.review||r.rework>0,'含返工',true]
   ];
+  if(view==='overview'||view==='plan'){
+    if(view==='overview')metrics.push(['waiting','待領料',r=>r.status==='待領料','尚待倉管發料'],['run','生產中',r=>r.status==='生產中','含暫停與組裝中']);
+    metrics.push(['scheduled','待排程',r=>(view==='plan'?r.workStatus:r.status)==='待排程','含已領齊和分批領料'],
+      ['partial','部分領料',r=>r.material==='partial','可先計時，補齊後送檢',true]);
+  }
+  const term=$('query').value.trim().toLowerCase();
+  const searched=scope.filter(r=>[r.number,r.sku,r.workNo,r.orderNumber,r.owner,r.issue,...(r.lines||[]).map(l=>l.code),...(r.supply||[]).map(x=>x.number)].join(' ').toLowerCase().includes(term));
   const unavailable=k=>planError&&view==='plan'&&['pending','ready'].includes(k);
   if(unavailable(filter))filter='';
-  $('stats').innerHTML=task&&taskError?'':metrics.map(([k,label,test,hint,red])=>metric(k,label,unavailable(k)?null:scope.filter(test).length,hint,red)).join('');
+  $('stats').innerHTML=task&&taskError?'':metrics.map(([k,label,test,hint,red])=>metric(k,label,unavailable(k)?null:searched.filter(test).length,hint,red)).join('');
   for(const b of $('stats').children)b.disabled=!!unavailable(b.dataset.filter);
   $('lines').innerHTML=view!=='actual'?'':Object.entries(lines).map(([k,name])=>{
-    const batches=scope.filter(r=>!r.review).flatMap(r=>r.batches.filter(b=>b.line===k));
+    const batches=searched.filter(r=>!r.review).flatMap(r=>r.batches.filter(b=>b.line===k));
     const count=batches.filter(b=>b.state==='running').length;
     const sum=f=>batches.every(b=>Number.isFinite(b[f]))?batches.reduce((s,b)=>s+b[f],0):null;
     return '<button data-filter="'+k+'" aria-pressed="'+(filter===k)+'"><span class="pair">'+name+'<b class="ok">'+count+' 批運轉中</b></span><small>可核對批次 '+batches.length+' 批 · 已報工 '+fmt(sum('done'))+' / '+fmt(sum('planned'))+' 件</small>'+bar(sum('done'),sum('planned'))+'</button>';
   }).join('');
-  const test=Object.hasOwn(lines,filter)?r=>!r.review&&r.batches.some(b=>b.line===filter):metrics.find(m=>m[0]===filter)?.[2]||(()=>true);
-  const term=$('query').value.trim().toLowerCase();
-  const rows=scope.filter(r=>test(r)&&[r.number,r.sku,r.workNo,r.orderNumber,r.owner,r.issue,...(r.lines||[]).map(l=>l.code)].join(' ').toLowerCase().includes(term));
+  const test=Object.hasOwn(lines,filter)?r=>!r.review&&r.batches.some(b=>b.line===filter&&b.state==='running'):metrics.find(m=>m[0]===filter)?.[2]||(()=>true);
+  const rows=searched.filter(test);
   if(!task)rows.sort((x,y)=>view==='plan'?(plan(x)?.daily?.plan?.assignment?.rank??1000)-(plan(y)?.daily?.plan?.assignment?.rank??1000)||(plan(x)?.floorPlan?.startAt||'9999').localeCompare(plan(y)?.floorPlan?.startAt||'9999')||(x.due||'9999').localeCompare(y.due||'9999'):Number(urgent(y))-Number(urgent(x))||(x.due||'9999').localeCompare(y.due||'9999'));
   if(!selected&&rows.length)selected=rows[0].id;
   const row=rows.find(r=>r.id===selected);
@@ -206,17 +213,19 @@ function detail(r){
   let html='<div class="pair"><small>'+esc(kinds[r.kind])+' · '+esc(r.number)+'</small><span class="tag">'+esc(r.status)+'</span></div><h2>'+esc(r.sku||'料號待核對')+'</h2><p class="'+(late(r)?'risk':'')+'">交期 '+esc(r.due||'未填')+(late(r)?' · 已逾期':'')+'</p>';
   if(linked)html+='<p class="block">由組立單 <b>'+esc(r.workNo)+'</b> 執行 · '+esc(r.workStatus)+'<small>下方報工與送檢同屬這張組立單。</small></p>';
   html+='<div class="nums">'+[['需求',r.planned],['已報工',r.done],['已送檢',r.sent]].map(([name,n])=>'<div><small>'+name+' / 件</small><b>'+fmt(n)+'</b></div>').join('')+'</div>'+bar(r.done,r.planned);
-  html+='<div class="'+(urgent(r)?'warning':'block')+'"><b>'+esc(stage(r))+'</b>'+(r.reason?'<small>'+esc(r.reason)+'</small>':'')+r.lines.map(l=>'<div class="item"><b>'+esc(l.code)+'</b> · 缺 '+fmt(l.missing)+'<small>需求 '+fmt(l.needed)+' · 可用 '+fmt(l.stock)+'</small></div>').join('')+'</div>';
+  html+='<div class="'+(urgent(r)?'warning':'block')+'"><b>'+esc(stage(r))+'</b>'+(r.reason?'<small>'+esc(r.reason)+'</small>':'')+r.lines.map(l=>'<div class="item"><b>'+esc(l.code)+'</b> · '+(r.material==='partial'?'待領 '+fmt(l.needed)+' · ':'')+'缺 '+fmt(l.missing)+'<small>需求 '+fmt(l.needed)+' · 可用 '+fmt(l.stock)+'</small></div>').join('')+'</div>';
+  if(r.supply?.length)html+='<p>關聯分配 · '+r.supply.map(l=>esc(l.number)+' × '+fmt(l.qty)).join('、')+'</p>';
+  if(r.material==='partial')html+='<p>實領可組 '+fmt(r.capacity)+' 件。補領前可計時與回報進度，不可送檢。</p>'+r.lines.map(l=>'<p>'+esc(l.code)+' 待領 '+fmt(l.needed)+' · 缺 '+fmt(l.missing)+'</p>').join('');
   if(p&&!conflict(r)){
     if(p.floorPlan)html+='<p>預計開工 '+dateTime(p.floorPlan.startAt)+'</p><small>最晚發料 '+dateTime(p.floorPlan.issueBy)+'</small>';
     if(p.daily)html+='<p>今日報工 '+fmt(p.daily.quantity)+' / '+fmt(p.daily.target)+' 件</p>'+staffLine(p.daily.plan?.assignment);
   }
   if(r.batches.length&&!r.review)html+='<h3>批次實績</h3>'+r.batches.map(b=>'<div class="pair item"><b>'+esc(lines[b.line]||'未指定產線')+' · 第 '+fmt(b.number)+' 批</b><span>'+esc(states[b.state]||'待核對')+' '+fmt(b.done)+' / '+fmt(b.planned)+(b.estimatePct==null?'':'<small>本批估計 '+fmt(b.estimatePct)+'%</small>')+'<small>'+esc(batchClock(b))+'</small></span></div>').join('');
   const links=[];
-  const waiting=missing(r)||pendingIssue(r);
-  if(ok&&planner&&!directIssue(r)&&!planError&&p)links.push('<button type="button" data-plan="'+esc(w)+'" class="'+(!waiting&&!uncertain(r)?'primary':'')+'">'+(waiting?'查看排程':role==='production'?'安排今日工作':'安排與派工')+'</button>');
+  const waiting=missing(r)&&r.material!=='partial'||pendingIssue(r);
+  if(ok&&planner&&!directIssue(r)&&!(r.kind!=='assembly'&&r.supply?.length)&&!planError&&p)links.push('<button type="button" data-plan="'+esc(w)+'" class="'+(!waiting&&!uncertain(r)?'primary':'')+'">'+(waiting?'查看排程':role==='production'?'安排今日工作':'安排與派工')+'</button>');
   if(ok&&!directIssue(r)&&['待排程','生產中'].includes(r.workStatus)&&planner)links.push(link('/workstation/?order='+w,'現場工單'));
-  if(ok&&['待領料','待排程'].includes(r.workStatus)&&['warehouse','purchase','vic','manager'].includes(role)&&p?.issueState!=='issued'&&!['review','unknown','issued_pending_sync'].includes(r.material))links.push(link('/?order='+w+'&action=pick','領料核對',role==='warehouse'));
+  if(ok&&(r.material==='partial'||['待領料','待排程'].includes(r.workStatus))&&['warehouse','purchase','vic','manager'].includes(role)&&p?.issueState!=='issued'&&!['review','unknown','issued_pending_sync'].includes(r.material))links.push(link('/?order='+w+'&action=pick','領料核對',role==='warehouse'));
   if(w&&!conflict(r)&&['warehouse','purchase','vic','manager'].includes(role))links.push(link('/?progress=supply&sourceOrder='+w,'供應鏈追蹤',role==='purchase'||missing(r)&&lead));
   links.push(link('/?order='+r.id+'&action=order','原單進度'));
   if(linked)links.push(link('/?order='+w+'&action=order','組立進度'));
@@ -307,7 +316,7 @@ function renderPlanner(data,r){
   let html='<div class="plan-job"><small>'+esc(s.number)+' · '+esc(s.erpStatus)+'</small><h3>'+esc(s.sku)+'</h3>'+
     '<p data-dispatch-summary>已派工 '+fmt(allocated)+'／'+fmt(s.planned)+' 件 · 尚未派工 '+fmt(remaining)+' 件</p>'+
     '<p>已報工 '+fmt(done)+' 件 · 今日完成 '+fmt(d.quantity)+'／'+fmt(d.target)+' 件</p></div>';
-  if(!['待排程','生產中'].includes(s.erpStatus)||missing(r)||!Number.isSafeInteger(remaining)||remaining<0){
+  if(!['待排程','生產中'].includes(s.erpStatus)||(missing(r)&&r.material!=='partial')||!Number.isSafeInteger(remaining)||remaining<0){
     panel.innerHTML=html+'<p class="warning">請先核對領料及原單數量，完成後再安排。</p>';return;
   }
   const ready=s.writable&&!['review','unknown','issued_pending_sync'].includes(r.material);

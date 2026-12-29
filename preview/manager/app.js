@@ -487,16 +487,17 @@ async function loadFormalReadiness(){
   formalReadinessBusy=true;
   const status=get('formal-readiness-status'),items=get('formal-readiness-items');
   try{
-    const response=await fetch(worker+'/api/orders/readiness',{
+    const response=await fetch(worker+'/api/orders/readiness?production=1',{
       headers:{Authorization:'Bearer '+token,'X-ERP-Role':role},cache:'no-store',signal:AbortSignal.timeout(18000),
     });
     const report=await response.json();
     if(!response.ok||report.source!=='notion+supabase'||!Array.isArray(report.rows)||!report.readAt)throw Error('讀取失敗');
     const pending=report.rows.filter(row=>row.erpStatus==='待領料').length;
-    const shortage=report.rows.filter(row=>row.state==='shortage');
-    const scheduled=report.rows.filter(row=>row.state==='scheduled').length;
+    const partial=report.rows.filter(row=>row.state==='partial');
+    const shortage=report.rows.filter(row=>row.state==='shortage').concat(partial.filter(r=>r.lines.some(l=>l.missing>0)).map(r=>({...r,lines:r.lines.filter(l=>l.missing>0)})));
+    const scheduled=report.rows.filter(row=>row.erpStatus==='待排程'&&row.state==='scheduled').length;
     const review=report.rows.filter(row=>['review','issued_pending_sync'].includes(row.state)).length;
-    status.textContent='待領料 '+pending+' 筆 · 缺料 '+shortage.length+' 筆 · 已領料待排程 '+scheduled+' 筆'+(review?' · 待核對 '+review+' 筆':'')+
+    status.textContent='待領料 '+pending+' 筆 · 缺料 '+shortage.length+' 筆 · 部分領料 '+partial.length+' 筆 · 已領料待排程 '+scheduled+' 筆'+(review?' · 待核對 '+review+' 筆':'')+
       ' · 更新 '+timestamp(report.readAt)+'（台灣）';
     shortageRows=shortage;renderShortages();if(current&&!taskMode){renderOrders();renderSupply();}
   }catch{

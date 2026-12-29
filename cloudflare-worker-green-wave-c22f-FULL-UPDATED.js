@@ -1,7 +1,7 @@
 import {workstationStorage,workstationRoles,orderProgressRoles,workstationId,floorActions,orderWorkActions,runWorkstationClocks} from './erp-workstation-core.mjs';
 import {outingWriters, outingReaders, outingEmployeeNames, outingDayBounds, outingMonthBounds, staffOutingsStorage} from './erp-staff-outings.mjs';
 import {createManagerPilot,managerPilotStaffRoles} from './erp-manager-pilot.mjs';
-import {buildOrderReadiness, fillMissingOrderSkus} from './erp-order-readiness.mjs';
+import {stagedCapacity, buildOrderReadiness, fillMissingOrderSkus} from './erp-order-readiness.mjs';
 import {OrderGate} from './erp-order-gate.mjs';
 import {instructionRequest,instructionDriveStorage,instructionStorage,instructionFeedbackStorage,repairInstructionDrive,verifyAdminTicket} from './erp-instructions.mjs';
 import {employeeRoute,employeeStorage} from './erp-employee-service.mjs';
@@ -736,7 +736,7 @@ export class ProductionScheduleGuard {
     const cors={'Access-Control-Allow-Origin':'*','Cache-Control':'no-store'};
     this.orderGate??=new OrderGate(this.storage);
     let direct;
-    const canResumeReversal=input.kind==='stock'&&['reverse_picking','reverse_stockin'].includes(input.body?.action);
+    const canResumeReversal=input.kind==='stock'&&['issue_components','reverse_picking','reverse_stockin'].includes(input.body?.action);
     const proxyClose=input.kind==='proxy'&&(input.body?.body?.archived===true||input.body?.body?.in_trash===true||input.body?.body?.properties?.['狀態']?.select?.name==='取消');
     const canResumeClose=(input.kind==='stock'&&['cancel','archive'].includes(input.body?.action))||proxyClose;
     const stockRequest=()=>new Request(input.url,{method:'POST',headers:input.headers,body:JSON.stringify(input.body)});
@@ -833,6 +833,22 @@ async function guardedOrderProxy(input,env,cors){
     const req=new Request('https://erp-internal/api/orders/stock-action',{method:'POST',headers:{Authorization:`Bearer ${token}`,'X-ERP-Role':cleanText(role),'Content-Type':'application/json'},
       body:JSON.stringify({order_id:orderId,action:body?.archived===true||body?.in_trash===true?'archive':'cancel',expected_signature:proof.signature})});
     return erpOrderStockAction(req,env,cors,true);
+  }
+  const candidate=workstationCandidate(page);
+  if(candidate?.kind==='assembly'&&['待領料','待排程','待生產','生產中'].includes(candidate.erpStatus)&&
+     (next&&next!==candidate.erpStatus||body.properties?.['成品']||body.properties?.['訂購數量']||body.properties?.['訂單類型'])){
+    const deny=message=>Response.json({object:'error',code:'order_rejected_before_write',message},{status:409,headers:cors});
+    try{
+      const ctx=await getSupabaseInventoryContext(env);
+      const staged=await supabaseAll(env,'/rest/v1/pick_lists?organization_id=eq.'+ctx.organization.id+'&source_order_notion_page_id=eq.'+orderId+
+        '&archived_at=is.null&source_payload->>mode=eq.staged608&select=id,status,source_payload');
+      if(staged.some(p=>workstationActivePick(p)&&p.source_payload?.mode==='staged608')){
+        const changed=body.properties?.['訂購數量']&&body.properties['訂購數量'].number!==candidate.planned||
+          body.properties?.['成品']&&(body.properties['成品'].relation?.length!==1||body.properties['成品'].relation[0].id!==candidate.productId)||
+          body.properties?.['訂單類型']&&body.properties['訂單類型'].select?.name!==propSelect(page.properties,'訂單類型');
+        if(changed||next&&next!==candidate.erpStatus)return deny('此單已有分批實領，請由現場工單開工或送檢。若需改料或數量請先核對回料。');
+      }
+    }catch{return deny('分批領料暫時無法核對，請稍後重試。');}
   }
   const res=await fetch(`https://api.notion.com/v1/${endpoint}`,{method:'PATCH',headers:{Authorization:`Bearer ${token}`,'Notion-Version':notionVersionHeader,'Content-Type':'application/json'},body:JSON.stringify(body)});
   return new Response(await res.text(),{status:res.status,headers:{...cors,'Content-Type':'application/json','Cache-Control':'no-store'}});
@@ -949,6 +965,29 @@ async function workstationSource(env,organizationId,order,{verifyIssue=false,con
   source.pickingNumber=pick.pick_number;
   const items=await supabaseAll(env,`/rest/v1/pick_items?organization_id=eq.${org}&pick_list_id=eq.${pick.id}&select=item_display,required_quantity,picked_quantity,material_id`);
   source.pickingItems=items.map(row=>({name:row.item_display||'',required:Number(row.required_quantity),picked:Number(row.picked_quantity)}));
+  if(pick.source_payload?.mode==='staged608'){
+    const meta=pick.source_payload;
+    const fail={...source,block:'分批實領憑證、庫別或回料紀錄待核對，請回 ERP 原單確認。'};
+    if(order.kind!=='assembly'||meta.parent!==materials[0].id||meta.warehouse!==context?.warehouse?.id)return fail;
+    const receipts=await supabaseAll(env,'/rest/v1/inventory_transactions?organization_id=eq.'+org+'&source_id=eq.'+order.id+
+      '&select=id,material_id,warehouse_id,quantity_delta,source_type,source_number&order=id');
+    const ids=new Set(Object.values(meta.operations||{}).flatMap(op=>op.result.transactions));
+    const totals=new Map();
+    if(!receipts.length||receipts.length!==ids.size)return fail;
+    for(const tx of receipts){
+      if(!ids.delete(tx.id)||tx.source_type!=='order_pick_batch'||tx.warehouse_id!==meta.warehouse||
+        tx.source_number!==pick.pick_number||!(Number(tx.quantity_delta)<0))return fail;
+      totals.set(tx.material_id,(totals.get(tx.material_id)||0)-Math.round(Number(tx.quantity_delta)*10000));
+    }
+    for(const item of items){
+      if((totals.get(item.material_id)||0)!==Math.round(Number(item.picked_quantity)*10000))return fail;
+      totals.delete(item.material_id);
+    }
+    if(totals.size)return fail;
+    const capacity=stagedCapacity(order,pick,items,materials[0].id);
+    if(capacity!==null)return {...source,partial:true,capacity,issueConfirmed:true,writable:workstationFloorStatus(order.erpStatus),
+      block:order.erpStatus==='待領料'?'部分已領，請先同步狀態。':''};
+  }
   if(!workstationIssuedPick(pick,order.planned)) {
     const quantity=Number(pick.production_quantity);
     if(['已領料','已確認扣料'].includes(cleanText(pick.status))&&quantity!==order.planned){
@@ -1076,20 +1115,20 @@ function readMaterialInputs(env,context) {
   ]);
 }
 
-async function readOrderReadiness(env, context, orders, inputs=null) {
+async function readOrderReadiness(env, context, orders, inputs=null, preview=false) {
   const scope='&organization_id=eq.'+encodeURIComponent(context.organization.id);
-  const eligible=orders.filter(order=>['待領料','待排程'].includes(order.erpStatus));
+  const eligible=orders.filter(order=>['待領料','待排程'].includes(order.erpStatus)||order.kind==='assembly'&&workstationFloorStatus(order.erpStatus));
   if(!eligible.length)return [];
   const [[materials,balances,headers,components],picks]=await Promise.all([
     inputs||readMaterialInputs(env,context),
     Promise.all(chunkRows(eligible,50).map(batch=>supabaseAll(env,'/rest/v1/pick_lists?archived_at=is.null&source_order_notion_page_id=in.('+
-      batch.map(order=>order.id).join(',')+')&select=id,source_order_notion_page_id,status,production_quantity&order=id'+scope))).then(parts=>parts.flat()),
+      batch.map(order=>order.id).join(',')+')&select=id,source_order_notion_page_id,status,production_quantity,source_payload&order=id'+scope))).then(parts=>parts.flat()),
   ]);
   const activePicks=picks.filter(workstationActivePick);
   const pickItems=(await Promise.all(chunkRows(activePicks,50).map(batch=>supabaseAll(env,
     '/rest/v1/pick_items?pick_list_id=in.('+batch.map(pick=>pick.id).join(',')+
-    ')&select=id,pick_list_id,required_quantity,picked_quantity&order=id'+scope)))).flat();
-  return buildOrderReadiness(eligible,{materials,balances,headers,components,picks,pickItems});
+    ')&select=id,pick_list_id,material_id,required_quantity,picked_quantity&order=id'+scope)))).flat();
+  return buildOrderReadiness(eligible,{materials,balances,headers,components,picks,pickItems,preview});
 }
 
 async function managerResolveOrderSkus(env, organizationId, orders) {
@@ -1171,7 +1210,9 @@ const managerOrderLabels={assembly:'組立單',domestic:'國內訂單',overseas:
 
 function managerOrder(order,{daily,progress,readiness,shiftReports,slotCounts=shiftReports,pickingNumber,orderWork,batches}={}){
   const reported=Object.values(slotCounts||{}).some(shift=>shift?.confirmed>0);
-  const safety=readiness?.state==='shortage'?{key:'missing',label:'缺料待補',request:readiness.lines.map(line=>line.code+' 缺 '+line.missing).join('、'),
+  const safety=readiness?.state==='partial'?{key:readiness.lines.some(l=>l.missing>0)?'missing':'review',label:readiness.reason,
+    request:readiness.lines.map(l=>l.code+' 待補領 '+l.needed+(l.missing?' · 缺 '+l.missing:' · 可補領')).join('、'),source:'組立實領',materials:readiness.lines}:
+    readiness?.state==='shortage'?{key:'missing',label:'缺料待補',request:readiness.lines.map(line=>line.code+' 缺 '+line.missing).join('、'),
     source:'正式庫存與 BOM',materials:readiness.lines}:readiness&&['review','issued_pending_sync'].includes(readiness.state)?
     {key:'review',label:'領料待核對',request:readiness.reason,source:'正式領料'}:
     ['待檢驗','待品檢'].includes(order.erpStatus)?{key:'qc',label:order.erpStatus,request:'請核對原單的檢驗進度',source:'正式工單'}:null;
@@ -1241,8 +1282,8 @@ async function erpManagerWorkspace(request,env,cors,url){
       if(!order)return reply({error:'找不到 ERP 原工單。'},404);
       const [summary,source,checks,manual]=await Promise.all([
         store({kind:'order-summary',source:{id,erpStatus:order.erpStatus},managerDetail:!staff}),
-        workstationSource(env,organization.id,order).catch(()=>null),
-        ['待領料','待排程'].includes(order.erpStatus)?readOrderReadiness(env,context,[order]).catch(()=>[]):[],
+        workstationSource(env,organization.id,order,{context}).catch(()=>null),
+        ['待領料','待排程','生產中'].includes(order.erpStatus)?readOrderReadiness(env,context,[order]).catch(()=>[]):[],
         store({kind:'list',ids:[id],includeOrderWork:true}),
       ]);
       const [displayOrder] = await managerResolveOrderSkus(env, organization.id, [order]).catch(()=>[order]);
@@ -1363,7 +1404,7 @@ async function mesOrderRows(env,orders,actorRole,commercial=false,preload=null){
       done:review?null:p.done,sent:review?null:p.sent,rework:review?null:p.rework};
     if(commercial)return row;
     return {...row,number:o.number,kind:o.kind,sku:byId.get(o.id)?.sku||'',due:o.due,
-      workId:p?.workId||null,workNo:work.number,workStatus:work.erpStatus,
+      workId:p?.workId||null,workNo:work.number,workStatus:work.erpStatus,...(p?.supply?{supply:p.supply}:{}),...(check?.state==='partial'?{capacity:check.capacity,short:check.lines.some(l=>l.missing>0)}:{}),
       batches:detail?p?.batches||[]:[],lines:detail?check?.lines||[]:[],reason:detail?check?.reason||'':''};
   });
 }
@@ -1418,6 +1459,26 @@ async function erpWorkstation(request,env,cors,url,orderGuarded=false,reconcileO
   const qcKind=request.method==='GET'&&qcPath==='qc-board'?'qc-board':
     request.method==='POST'&&['qc-config','qc-rule','qc-draw','qc-complete'].includes(qcPath)?qcPath:'';
   if(qcKind&&!['qc','manager','vic'].includes(actorRole))return reply({error:'只有品管與主管可處理製程抽檢。'},403);
+  if(url.pathname==='/api/workstation/allocations'){
+    if(operatorCode||!['manager','vic','production','sales','warehouse','purchase'].includes(actorRole))return reply({error:'無權限查閱組立分配。'},403);
+    try{
+      const {organization}=await getSupabaseInventoryContext(env);
+      const binding=env.PRODUCTION_SCHEDULE_GUARD,stub=binding.get(binding.idFromName('erp-workstation:v1:'+organization.id));
+      let command,source,customers;
+      if(request.method==='POST'){
+        command=await request.json();
+        if(!workstationId.test(command.requestId)||!workstationId.test(command.orderId)||!Array.isArray(command.lines)||
+          command.lines.length>50||command.lines.some(l=>!workstationId.test(l.id)))return reply({error:'請核對分配單號及數量，每張工單最多 50 張來源單。'},400);
+        const pages=await workstationOrderPages(erpBearerToken(request));
+        source=pages.find(o=>o.id===command.orderId);
+        if(!source)return reply({error:'找不到有效組立單，請重新同步後查看。'},409);
+        customers=pages.filter(o=>command.lines.some(l=>l.id===o.id));
+      }else if(request.method!=='GET')return reply({error:'請核對操作方式。'},405);
+      const result=await stub.fetch('https://erp-internal/workstation',{method:'POST',
+        body:JSON.stringify({kind:'allocation',erpPlanning:true,actorRole,source,customers,command})});
+      return reply(await result.json(),result.status);
+    }catch{return reply({error:'組立分配待核對，請重新讀取原單，勿重複建單。'},503);}
+  }
   if(!summary&&!overdue&&!qcKind&&!activate&&!operatorCode&&!workstationRoles.includes(actorRole))return reply({error:'目前 ERP 角色不可使用現場生產回報。'},403);
   const floorView=!!operatorCode||actorRole==='production'||url.searchParams.get('view')==='floor';
   const erpPlanning=!operatorCode&&url.searchParams.get('view')!=='floor'&&url.searchParams.get('planning')==='1';
@@ -1543,6 +1604,7 @@ async function erpWorkstation(request,env,cors,url,orderGuarded=false,reconcileO
       const readinessById=new Map((readiness||[]).map(order=>[order.id,order]));
       const todayIds=Array.isArray(data.todayIds)?new Set(data.todayIds):null;
       return reply({source:'notion',readAt:new Date().toISOString(),reportPeriod:data.period,orders:orders.map(order=>({...order,
+        ...(data.supply?.[order.id]?{supply:data.supply[order.id]}:{}),
         ...(todayIds?{todayWork:todayIds.has(order.id),...(data.assignments?.[order.id]?{assignment:data.assignments[order.id]}:{}),linkedWork:!!data.links?.[order.id]}:{}),
         progress:erpPlanning||independent||order.kind==='assembly'?data.totals[order.id]||
           (!data.links?.[order.id]&&data.orderWork?.[order.id]?.progress?{quantity:data.orderWork[order.id].progress.quantity}:null):null,reporting:data.reporting?.[order.id]||null,
@@ -1552,7 +1614,7 @@ async function erpWorkstation(request,env,cors,url,orderGuarded=false,reconcileO
           hasStandaloneProgress:!!data.orderWork?.[order.id]?.progress&&!data.totals[order.id]}:{}),
         ...(independent?{orderWork:data.orderWork?.[order.id]||null,
         }:{}),
-        ...((independent||erpPlanning)?{issueState:planned.includes(order)?issued?(issued.has(order.id)?'issued':'pending'):'unknown':null}:{}),
+        ...((independent||erpPlanning)?{issueState:planned.includes(order)?issued?(readinessById.get(order.id)?.state==='partial'?'partial':issued.has(order.id)?'issued':'pending'):'unknown':null}:{}),
       }))});
     }
     if(lookup){
@@ -1667,6 +1729,8 @@ async function erpWorkstation(request,env,cors,url,orderGuarded=false,reconcileO
         catch{source.planning={reason:'正式庫存暫時無法核對。'};}
       }
     }
+    if(issue.partial&&['handoff','finish','short_close'].includes(command?.type))
+      return reply({error:'尚有子件未領齊，請先停表保存進度，補領完成後再完工送檢。',code:'order_rejected_before_write'},409);
     if(transfer&&!['生產中','待檢驗'].includes(order.erpStatus))
       return reply({error:'原單已離開生產階段，請重新核對。',code:'order_rejected_before_write'},409);
     if(command?.type==='start'||transfer)orderMayHaveWritten=true;
@@ -3829,6 +3893,7 @@ async function erpPickingList(request, env, cors) {
         notion_page_id: cleanText(row.notion_page_id),
         source_order_notion_page_id: cleanText(row.source_order_notion_page_id),
         source: cleanText(row.source),
+        staged:row?.source_payload?.mode==='staged608',
         fingerprint: cleanText(row?.source_payload?.fingerprint),
         created_at: cleanText(row.created_at),
         updated_at: cleanText(row.updated_at),
@@ -3873,6 +3938,7 @@ async function erpPickingCreate(request, env, cors) {
         : cleanText(row.pick_number) === pickNumber
     ) || null;
 
+    if(existing?.source_payload?.mode==='staged608')return resp400(cors,'已分批領料，請回組立原單核對或補領。');
     if (existing && ['已領料', '已確認扣料'].includes(cleanText(existing.status))) {
       const currentItems = await supabaseAll(
         env,
@@ -4002,7 +4068,7 @@ async function erpPickingCreate(request, env, cors) {
     } else {
       const data = await supabaseFetch(env, '/rest/v1/pick_lists?on_conflict=id&select=id,pick_number,status,notion_page_id,source_order_notion_page_id,source_payload', {
         method: 'POST',
-        headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
+        headers: { Prefer: 'return=representation' },
         body: JSON.stringify(masterRow),
       });
       savedMaster = Array.isArray(data) ? data[0] : data;
@@ -4128,8 +4194,9 @@ async function erpPickingStatus(request, env, cors) {
     if (!allowedStatuses.has(status)) return resp400(cors, 'Invalid picking status');
     const existing = await supabaseSingle(
       env,
-      `/rest/v1/pick_lists?id=eq.${encodeURIComponent(pickId)}&select=id,status,picked_at,notion_page_id,pick_number,source,source_order_notion_page_id&limit=1`
+      `/rest/v1/pick_lists?id=eq.${encodeURIComponent(pickId)}&select=id,status,picked_at,notion_page_id,pick_number,source,source_payload,source_order_notion_page_id&limit=1`
     );
+    if(existing.source_payload?.mode==='staged608')return resp400(cors,'分批領料請從原單補領或沖銷。');
     if (['已領料', '已確認扣料'].includes(cleanText(existing.status)) && !['已領料', '已確認扣料', '待回料確認', '已沖銷', '已退料'].includes(status)) {
       return new Response(JSON.stringify({ error: 'Completed picking cannot move back to an incomplete status' }), {
         status: 409,
@@ -6288,7 +6355,7 @@ async function erpSupplyWrite(request, env, cors) {
       const context=await getSupabaseInventoryContext(env);
       const [readiness]=await readOrderReadiness(env,context,[order]);
       const line=readiness?.lines?.find(item=>cleanSku(item.code)===cleanSku(current.material_sku));
-      if (readiness?.state!=='shortage'||!line||!(Number(line.needed)>0)||!(Number(line.missing)>0)) return resp400(cors,'此工作料號不是原訂單目前確認的缺料，請重新核對');
+      if (!['shortage','partial'].includes(readiness?.state)||!line||!(Number(line.needed)>0)||!(Number(line.missing)>0)) return resp400(cors,'此工作料號不是原訂單目前確認的缺料，請重新核對');
       if(!current.related_order) changes.related_order=order.id;
       detail={order_id:order.id,material_sku:current.material_sku,needed:Number(line.needed),missing:Number(line.missing),readiness:'shortage',note:'僅追蹤關聯，不預留或異動庫存'};
     } else if (action==='unlink_shortage_order') {
@@ -7185,6 +7252,39 @@ async function erpOrderStockAction(request,env,cors,orderGuarded=false){
     const body=request.method==='GET'?{order_id:new URL(request.url).searchParams.get('order_id')}:await request.json();
     if(!orderGuarded&&request.method==='POST')return guardedOrderOperation(request,env,cors,body.order_id,'stock',body);
     const token=erpBearerToken(request),role=cleanText(request.headers.get('X-ERP-Role')),scope=await orderStockScope(env,token,body.order_id);
+    if(body.action==='issue_components'||request.method==='GET'&&new URL(request.url).searchParams.get('components')==='1'){
+      if(!['vic','manager','warehouse','purchase'].includes(role))throw Error('請由倉管確認領料');
+      const order=workstationCandidate(scope.page),ctx=scope.context;
+      if(!order||order.kind!=='assembly'||order.id!==scope.order_id||!['待領料','待排程','生產中'].includes(order.erpStatus)||
+        !order.productId||!Number.isSafeInteger(order.planned)||order.planned<1)throw Error('原組立單已變更，請重新讀取');
+      if(request.method==='GET'){
+        const [view]=await readOrderReadiness(env,ctx,[order],null,true);
+        if(!view?.components?.length)throw Error(view?.reason||'請核對原領料單，無需再次領料');
+        return respOK(cors,{ok:true,...view,planned:order.planned,productId:order.productId});
+      }
+      if(!workstationId.test(body.requestId||'')||order.productId!==body.productId||order.planned!==body.planned||
+        !Array.isArray(body.lines)||!body.lines.length||body.lines.length>500||body.lines.some(l=>!workstationId.test(l.id||'')||
+         ![l.need,l.was,l.take].every(n=>Number.isFinite(n)&&n>=0))||!body.lines.some(l=>l.take>0))
+        throw Error('請重新預覽原單並輸入本次實領數量');
+      const parentRows=await supabaseAll(env,'/rest/v1/materials?organization_id=eq.'+ctx.organization.id+
+        '&notion_page_id=eq.'+order.productId+'&archived_at=is.null&select=id');
+      const [parent]=parentRows;
+      if(parentRows.length!==1||parent.id!==body.parentId)throw Error('組立料號已變更，請重新核對');
+      const pickId=await deterministicUuid(ctx.organization.id+':pick:order:'+canonicalNotionId(order.id));
+      const args={p_org:ctx.organization.id,p_wh:ctx.warehouse.id,p_order:order.id,p_parent:parent.id,p_pick:pickId,p_plan:order.planned,
+        p_operation:body.requestId,p_role:role,p_lines:body.lines};
+      let receipt;
+      try{
+        receipt=await supabaseFetch(env,'/rest/v1/rpc/erp_assembly_issue_v608',{method:'POST',body:JSON.stringify(args)});
+      }catch(e){
+        if(e.message.includes('Insufficient inventory'))throw Error('可用庫存不足，本次整批未扣料。請重新預覽。');
+        if(/異動|操作編號|不符|已有回料|已領齊|實領數量|權限不足/.test(e.message))throw e;
+        throw Error('尚未取得扣料回執，請保留本次操作並核對原領料紀錄。');
+      }
+      if(receipt?.order_id!==order.id||receipt?.operation!==body.requestId||!receipt.transactions?.length)
+        throw Error('領料回執待核對，請重新讀取原單。');
+      return respOK(cors,{ok:true,...receipt});
+    }
     if(request.method==='GET')return respOK(cors,{ok:true,complete:true,order_id:scope.order_id,order_number:scope.order_number,signature:scope.signature,rows:scope.rows,picks:scope.picks});
     if(!['vic','manager','sales','warehouse','purchase'].includes(role))throw Error('此角色無操作權限');
     const action=body.action;
@@ -7199,7 +7299,7 @@ async function erpOrderStockAction(request,env,cors,orderGuarded=false){
         await orderStockMirrorReceipt(env,scope,tx,Array.isArray(data)?data[0]:data,role);
       }
       if(action==='reverse_picking')for(const pick of scope.picks){
-        if(!/已領料|已確認|待回料確認/.test(pick.status))continue;
+        if(!/已領料|已確認|待回料確認|缺料待補/.test(pick.status))continue;
         const details=await orderStockAll(env,`/rest/v1/pick_items?organization_id=eq.${scope.context.organization.id}&pick_list_id=eq.${pick.id}&select=id,notion_page_id&order=id.asc`);
         mayHaveWritten=true;
         for(const pageId of [pick.notion_page_id,...details.map(d=>d.notion_page_id)].filter(Boolean)){

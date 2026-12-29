@@ -1081,6 +1081,61 @@ function liveBoard(sql,orders,now,overview=false){
     trend:{hours,days:[...history.values()].sort((a,b)=>a.day.localeCompare(b.day)),missing}}:{})};
 }
 
+// Allocation is supply intent only. A batch, a QC receipt and a stock-in stay on the assembly UUID.
+function allocationTables(sql){
+  sql.exec('CREATE TABLE IF NOT EXISTS floor_allocations (assembly TEXT PRIMARY KEY,revision INTEGER NOT NULL,body TEXT NOT NULL)');
+  sql.exec('CREATE TABLE IF NOT EXISTS floor_allocation_history (operation TEXT PRIMARY KEY,assembly TEXT NOT NULL,body TEXT NOT NULL)');
+}
+function allocations(sql){
+  if(![...sql.exec("SELECT name FROM sqlite_master WHERE type='table' AND name='floor_allocations'")].length)return [];
+  return [...sql.exec('SELECT body FROM floor_allocations')].map(row=>JSON.parse(row.body));
+}
+function allocationIndex(entries){
+  const map={};
+  for(const a of entries)for(const l of a.lines){
+    (map[a.id]??=[]).push({id:l.id,number:l.number,qty:l.qty});
+    (map[l.id]??=[]).push({id:a.id,number:a.number,qty:l.qty});
+  }
+  return map;
+}
+function saveAllocation(sql,payload,now){
+  const {source,customers,command,actorRole}=payload;
+  const all=allocations(sql),old=all.find(a=>a.id===source.id);
+  const history=[...sql.exec('SELECT body FROM floor_allocation_history WHERE operation=?',command.requestId)][0];
+  const signature=JSON.stringify([actorRole,source.id,command.revision,command.lines]);
+  if(history){
+    const prior=JSON.parse(history.body);
+    if(prior.signature!==signature||prior.revision!==old?.revision)reject(409,'分配版本已變更，請重新讀取。');
+    return {ok:true,allocation:old,duplicate:true};
+  }
+  if(source.kind!=='assembly'||!source.productId||!Number.isSafeInteger(source.planned)||source.planned<1||
+     source.productId!==command.productId||source.planned!==command.planned||
+     !['待領料','待排程','生產中'].includes(source.erpStatus)||(old?.revision||0)!==command.revision||
+     [...sql.exec('SELECT customer_id FROM floor_order_links WHERE assembly_id=?',source.id)].length)
+    reject(409,'組立單已變更或已有整單綁定，請重新核對。');
+  let total=0;
+  const seen=new Set();
+  const lines=command.lines.map(({id,qty})=>{
+    const sale=customers.find(o=>o.id===id);
+    if(!sale||!['domestic','overseas'].includes(sale.kind)||!['待領料','待排程'].includes(sale.erpStatus)||
+       sale.productId!==source.productId||seen.has(id)||planningLink(sql,id)||!Number.isSafeInteger(qty)||qty<=0||
+       !Number.isSafeInteger(sale.planned)||[...sql.exec('SELECT id FROM floor_batches WHERE order_id=? LIMIT 1',id)].length||
+       [...sql.exec('SELECT order_id FROM floor_daily_plans WHERE order_id=? LIMIT 1',id)].length||orderWorkRow(sql,id)?.progress||orderWorkRow(sql,id)?.plan)
+      reject(409,'請選同一料號且未獨立派工的客戶原單，數量須為正整數，不可重複。');
+    const reserved=all.filter(a=>a.id!==source.id).reduce((n,a)=>n+(a.lines.find(l=>l.id===id)?.qty||0),0);
+    if(qty+reserved>sale.planned)reject(409,sale.number+' 可分配 '+Math.max(0,sale.planned-reserved)+' 件，請重新核對。');
+    total+=qty;seen.add(id);
+    return {id,number:sale.number,qty};
+  });
+  if(total>source.planned)reject(409,'分配合計超過組立量，請減少分配。');
+  const allocation={id:source.id,number:source.number,productId:source.productId,planned:source.planned,
+    lines,surplus:source.planned-total,revision:command.revision+1,at:now,actorRole};
+  sql.exec('INSERT INTO floor_allocations VALUES (?,?,?) ON CONFLICT(assembly) DO UPDATE SET body=excluded.body,revision=excluded.revision',
+    source.id,allocation.revision,JSON.stringify(allocation));
+  sql.exec('INSERT INTO floor_allocation_history VALUES (?,?,?)',command.requestId,source.id,JSON.stringify({...allocation,signature}));
+  return {ok:true,allocation};
+}
+
 function atomicWorkstation(sql,payload,now) {
   accessTable(sql);
   if(payload.kind==='access-activate')return activateAccess(sql,payload,now);
@@ -1102,6 +1157,12 @@ function atomicWorkstation(sql,payload,now) {
   sql.exec('CREATE TABLE IF NOT EXISTS floor_order_work (order_id TEXT PRIMARY KEY, body TEXT NOT NULL)');
   sql.exec('CREATE TABLE IF NOT EXISTS floor_order_work_events (request_id TEXT PRIMARY KEY,order_id TEXT NOT NULL,actor TEXT NOT NULL,body TEXT NOT NULL,at INTEGER NOT NULL)');
   const {kind,actorRole,source,command}=payload;
+  if(kind==='allocation'){
+    if(!['vic','manager','sales','warehouse','purchase','production'].includes(actorRole))reject(403,'不可維護組立分配。');
+    if(!command)return {ok:true,allocations:allocations(sql)};
+    allocationTables(sql);
+    return saveAllocation(sql,payload,now);
+  }
   if(kind==='live')return liveBoard(sql,payload.orders,now,payload.overview===true);
   if(kind==='instruction-origin'){
     if(!workstationId.test(source?.id)||!workstationId.test(source.productId))reject(409,'原單缺少有效產品。');
@@ -1248,7 +1309,7 @@ function atomicWorkstation(sql,payload,now) {
       const today=value=>value&&Number.isFinite(Date.parse(value))&&new Date(Date.parse(value)+8*3600000).toISOString().slice(0,10)===period.day;
       return d?.target||d?.quantity||d?.activeMs>0||d?.pausedMs>0||today(work?.plan?.startAt)||today(work?.progress?.updatedAt);
     }):undefined;
-    return {totals,reporting,period,...(todayIds?{todayIds,assignments:Object.fromEntries(Object.entries(daily)
+    return {totals,reporting,period,...(payload.includeOrderWork?{supply:allocationIndex(allocations(sql))}:{}),...(todayIds?{todayIds,assignments:Object.fromEntries(Object.entries(daily)
       .filter(([id,d])=>d.plan?.assignment&&!links?.[id]).map(([id,d])=>[id,d.plan.assignment]))}:{}),...(payload.managerBatches?{managerBatches}:{}),...(payload.includeOrderWork?{orderWork,links}:{}),...(payload.erpPlanning?{daily,links}:{})};
   }
   const orderId=source.id;
@@ -1318,6 +1379,15 @@ function atomicWorkstation(sql,payload,now) {
   }
   const linkedAssembly=(payload.erpPlanning||payload.includeOrderWork)?planningLink(sql,orderId):null;
   const openingQuantity=source.customerProduction&&!rows.length?orderWorkRow(sql,orderId)?.progress?.quantity??0:0;
+  if(payload.erpPlanning||payload.includeOrderWork){
+    const links=allocationIndex(allocations(sql));
+    if(command?.type==='link-assembly'&&(links[source.id]||links[command.assemblyId]))reject(409,'已有數量分配，請在 ERP 組立單查看。');
+    if(source.customerProduction&&links[source.id]?.length){
+      source.writable=false;
+      source.block='此客戶需求已分配至組立工單，請從組立單開工。';
+      if(kind==='event'||kind==='order-work-event')reject(409,source.block);
+    }
+  }
   const canProduce=source.writable;
   const customerReady=()=>{
     const plan=[...sql.exec('SELECT body FROM floor_daily_plans WHERE order_id=? ORDER BY day DESC LIMIT 1',orderId)][0];
@@ -1529,18 +1599,27 @@ export async function workstationStorage(request,storage) {
     }
     if(payload.kind==='mes'){
       if(!orderProgressRoles.includes(payload.actorRole))reject(403,'此角色不可查看製造摘要。');
-      return Response.json({rows:mesSnapshot(storage.sql,payload.orders,Date.now())});
+      const supply=allocationIndex(allocations(storage.sql));
+      return Response.json({rows:mesSnapshot(storage.sql,payload.orders,Date.now()).map(o=>supply[o.id]?{...o,supply:supply[o.id]}:o)});
     }
     const activation=payload.actorRole==='floor-invite'&&payload.kind==='access-activate';
     const qcAccess=['qc','qc-cron'].includes(payload.actorRole)&&String(payload.kind).startsWith('qc-');
     const summary=['order-summary','order-overdue','live'].includes(payload.kind);
     if(summary&&!orderProgressRoles.includes(payload.actorRole))reject(403,'目前角色不可查看訂單報工。');
-    if(!summary&&!activation&&!qcAccess&&!workstationRoles.includes(payload.actorRole)&&payload.actorRole!=='floor')reject(403,'目前角色不可使用生產回報。');
+    if(!summary&&!activation&&!qcAccess&&!(payload.kind==='allocation'&&payload.actorRole==='sales')&&!workstationRoles.includes(payload.actorRole)&&payload.actorRole!=='floor')reject(403,'目前角色不可使用生產回報。');
     if(['event','read'].includes(payload.kind)){
       registerExistingOrderClocks(storage,payload.source?.id);
       await runWorkstationClocks(storage);
     }
-    const result=storage.transactionSync(()=>atomicWorkstation(storage.sql,payload,Date.now()));
+    const result=storage.transactionSync(()=>{
+      const result=atomicWorkstation(storage.sql,payload,Date.now());
+      if(payload.kind==='event'&&payload.source?.partial){
+        const qty=projectTotals(result.batches).quantity;
+        if(!Number.isSafeInteger(payload.source.capacity)||qty>payload.source.capacity)
+          reject(409,'實報超出已領可組的 '+payload.source.capacity+' 件。請填估計進度或先補領。');
+      }
+      return result;
+    });
     committed=true;
     if(payload.kind==='event')await runWorkstationClocks(storage);
     return Response.json(result);

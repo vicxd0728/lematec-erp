@@ -92,7 +92,7 @@ const csp=read('_headers').split('/mes/*')[1].split('Content-Security-Policy: ')
       r.material='shortage';r.workStatus=r.status='待領料';r.due='2001-01-01';
       r.lines=[{code:'QA-07',needed:100,stock:60,missing:40}];
      }
-     if(short&&s==='/api/workstation/orders')for(const r of body.orders.filter(x=>[f.source.id,f.customer].includes(x.id)))r.erpStatus='待領料';
+     if(short&&s==='/api/workstation/orders')for(const r of body.orders.filter(x=>[f.source.id,f.customer].includes(x.id))){r.erpStatus='待領料';r.issueState=null;}
      if(conflict&&s==='/api/workstation/orders')body.orders.find(r=>r.id===f.source.id).planned=999;
      return route.fulfill({status:response.status,headers:{'access-control-allow-origin':'*'},json:body});
     }

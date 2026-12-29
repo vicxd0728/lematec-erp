@@ -18,6 +18,11 @@ async function scenario({unstarted=false}={}){
    }
    if(u.searchParams.get('notion_page_id')?.startsWith('in.'))return Response.json([{...f.parent,notion_page_id:source.productId}]);
    if(/\/(bom_headers|bom_items)$/.test(u.pathname)||(flags.short&&u.pathname.endsWith('/pick_lists')))return Response.json([]);
+   if(/\/(pick_lists|pick_items)$/.test(u.pathname)){
+     const rows=await (await read(url,opt)).json();
+     const pick=(await (await read('https://db.invalid/rest/v1/pick_lists?organization_id=eq.'+f.env.SUPABASE_ORGANIZATION_ID)).json())[0];
+     return Response.json(rows.map(r=>u.pathname.endsWith('/pick_lists')?{...r,source_order_notion_page_id:source.id}:{...r,pick_list_id:pick?.id,material_id:f.child.id}));
+   }
    return read(url,opt);
  };
  const act=(type,version,extra={})=>({type,workUnitId:unit,orderId:source.id,requestId:id(),expectedVersion:version,quantityDelta:0,occurredAt:new Date().toISOString(),...extra});
