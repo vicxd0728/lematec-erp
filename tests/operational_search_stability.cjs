@@ -5,8 +5,8 @@ const section=(a,b)=>html.slice(html.indexOf(a),html.indexOf(b,html.indexOf(a)+a
 function setup(ids,missing=''){
  let full=0,focus=0;
  const input={value:'Y-GAH',selectionStart:2,selectionEnd:4,focus(){focus++},setSelectionRange(){}};
- const nodes=Object.fromEntries(ids.map(id=>[id,{innerHTML:'old'}]));
- const ctx=vm.createContext({window:{_PICK_PAGE:4},SORT:{},document:{activeElement:input,getElementById:id=>nodes[id]||(['pickingSearch','inboundSearch'].includes(id)?input:null),createElement:()=>({set innerHTML(v){},content:{querySelector:s=>s==='#'+missing?null:{innerHTML:s+' new'}}})},renderPicking:()=>'<fixture>',renderInbound:()=>'<fixture>',renderTab:()=>full++});
+ const nodes=Object.fromEntries(ids.map(id=>[id,{innerHTML:'old',replaceChildren(...nodes){this.innerHTML=nodes.join('')}}]));
+ const ctx=vm.createContext({window:{_PICK_PAGE:4},SORT:{},document:{activeElement:input,getElementById:id=>nodes[id]||(['pickingSearch','inboundSearch'].includes(id)?input:null),createElement:()=>({set innerHTML(v){},content:{querySelector:s=>s==='#'+missing?null:{childNodes:[s+' new']}}})},renderPicking:()=>'<fixture>',renderInbound:()=>'<fixture>',renderTab:()=>full++});
  vm.runInContext(section('function refreshOperationalListRegions(','function pickingSearchRows('),ctx);
  vm.runInContext(section('function updatePickingSearch(','function resetPickingFilters('),ctx);
  vm.runInContext(section('function inboundListFilters(','function changeInboundPage('),ctx);

@@ -2264,6 +2264,8 @@ html[data-theme="warm"] #themePanel{
 .order-pager :is(button,select){min-height:44px}
 .order-pager button:disabled{opacity:.52;cursor:default}
 @media(max-width:560px){.order-pager{justify-content:center;gap:6px;padding:6px}.order-pager span{width:100%;text-align:center}.order-pager :is(button,select){padding:6px 9px}}
+#pickingOverview[aria-busy=true],#pickingStatusFilters[aria-busy=true],#pickingResults[aria-busy=true],
+#inboundResults[aria-busy=true],#inboundStatusCounts[aria-busy=true],#fullBomAuditResults[aria-busy=true],
 #invResults[aria-busy=true]{opacity:.55;pointer-events:none}
 #invQuickFilters[aria-busy=true],#invResultSummary[aria-busy=true]{opacity:.55;pointer-events:none}
 @media(max-width:960px){
@@ -8210,6 +8212,7 @@ async function endErpRole(keepKey){
   endingRole=true;
   window._listPositions=null;
   window._orderPage=null;
+  window._qcListPages=null;
   clearTimeout(window._inventoryInputTimer);
   stopCronNotice();
   stopAutoSync();stopLiveClock();
@@ -8502,6 +8505,24 @@ function isEditingNow(){
 }
 function shouldDelayAutoSync(){
   return isModalOpen()||isEditingNow()||document.body?.dataset?.busy==='1';
+}
+// Composition events are not reflected as inline handlers in all browsers.
+for(const type of ['compositionstart','compositionend','keydown']){
+  document.addEventListener(type,event=>{
+    const input=event.target;
+    if(!['pickingSearch','inboundSearch','fullBomAuditSearch'].includes(input?.id))return;
+    if(type==='compositionstart'){
+      input._composing=true;
+      clearTimeout(input._listTimer);
+      operationalListBusy(input,true);
+    }else if(type==='compositionend'){
+      input._composing=false;
+      input.dispatchEvent(new Event('input'));
+    }else if(event.key==='Enter'&&!input._composing&&!event.isComposing&&event.keyCode!==229){
+      event.preventDefault();
+      flushOperationalSearch(input);
+    }
+  },true);
 }
 // A completed read must eventually reach the screen without replacing an active draft.
 function renderLoadedTab(tab){
@@ -22042,8 +22063,31 @@ function refreshOperationalListRegions(ids,render){
   template.innerHTML=render();
   const replacements=ids.map(id=>template.content.querySelector('#'+id));
   if(replacements.some(node=>!node))return false;
-  targets.forEach((node,index)=>{node.innerHTML=replacements[index].innerHTML;});
+  targets.forEach((node,index)=>node.replaceChildren(...replacements[index].childNodes));
   return true;
+}
+function operationalListBusy(input,busy){
+  const regions=input.id==='pickingSearch'?['pickingOverview','pickingStatusFilters','pickingResults']:
+    input.id==='inboundSearch'?['inboundStatusCounts','inboundResults']:['fullBomAuditResults'];
+  for(const id of regions){
+    const region=document.getElementById(id);
+    if(!region)continue;
+    region.inert=busy;
+    region.setAttribute('aria-busy',String(busy));
+  }
+}
+function queueOperationalSearch(input){
+  clearTimeout(input._listTimer);
+  operationalListBusy(input,true);
+  input._listTimer=setTimeout(()=>flushOperationalSearch(input),input.id==='fullBomAuditSearch'?40:95);
+}
+function flushOperationalSearch(input){
+  clearTimeout(input._listTimer);
+  if(!input.isConnected||input._composing||document.getElementById(input.id)!==input)return;
+  if(input.id==='pickingSearch')updatePickingSearch(input,true);
+  else if(input.id==='inboundSearch')updateInboundSearch(input,true);
+  else setFullBomAuditFilter('q',input.value);
+  operationalListBusy(input,false);
 }
 function pickingSearchRows(rows,query,index){
   const q=String(query||'').normalize('NFKC').trim().toLocaleLowerCase();
@@ -22067,9 +22111,10 @@ function pickingOrderIndex(){
   }
   return index;
 }
-function updatePickingSearch(input){
+function updatePickingSearch(input,immediate=false){
   if(input._composing)return;
   window._PICK_Q=input.value;window._PICK_PAGE=1;
+  if(!immediate&&input.isConnected)return queueOperationalSearch(input);
   if(refreshOperationalListRegions(['pickingOverview','pickingStatusFilters','pickingResults'],renderPicking))return;
   const cursor=input.selectionStart;
   renderTab('picking');
@@ -22266,25 +22311,31 @@ function setInboundStatus(status){
   inboundListFilters().status=status;inboundListFilters().page=1;
   renderTab('inbound');
 }
+function inboundStatusMatches(i,status){
+  const qc=String(i.qcStatus||''),stock=String(i.stStatus||'');
+  if(status==='pending')return qc!=='已取消'&&stock!=='已取消'&&(/待/.test(qc)||/待/.test(stock));
+  if(status==='cancelled')return qc==='已取消';
+  if(status==='stocked')return stock==='已入庫';
+  if(status==='returned')return /不合格/.test(qc)||/^退回/.test(stock);
+  return true;
+}
 function filterInboundRows(rows,filters=inboundListFilters()){
   const q=String(filters.q||'').normalize('NFKC').trim().toLocaleLowerCase();
-  const byMaterial=new Map(mats.map(m=>[m.id,m]));
+  const terms=q.split(/\s+/);
+  const byMaterial=q?new Map(mats.map(m=>[m.id,m])):null;
   return applyDateFilterValue(filters.date||'6',rows,'date').filter(i=>{
-    const qc=String(i.qcStatus||''),stock=String(i.stStatus||'');
-    if(filters.status==='pending'&&([qc,stock].includes('已取消')||!(/待/.test(qc)||/待/.test(stock))))return false;
-    if(filters.status==='cancelled'&&qc!=='已取消')return false;
-    if(filters.status==='stocked'&&stock!=='已入庫')return false;
-    if(filters.status==='returned'&&!(/不合格/.test(qc)||/^退回/.test(stock)))return false;
+    if(!inboundStatusMatches(i,filters.status))return false;
     if(!q)return true;
     const mat=byMaterial.get(i.matId)||{};
     const blob=[i.no,i.matCode,i.matName,mat.code,mat.name,i.supplier,i.note].map(v=>String(v||'')).join(' ').normalize('NFKC').toLocaleLowerCase();
-    return q.split(/\s+/).every(term=>blob.includes(term));
+    return terms.every(term=>blob.includes(term));
   });
 }
-function updateInboundSearch(input){
+function updateInboundSearch(input,immediate=false){
   if(input._composing)return;
   const filters=inboundListFilters();
   filters.q=input.value;filters.page=1;
+  if(!immediate&&input.isConnected)return queueOperationalSearch(input);
   if(refreshOperationalListRegions(['inboundStatusCounts','inboundResults'],renderInbound))return;
   const cursor=input.selectionStart;
   renderTab('inbound');
@@ -22429,11 +22480,11 @@ function renderInbound(){
   const canAdd=dashboardCanCreateInbound()&&!fallback&&!readState.loading&&!readState.error;
   const filters=inboundListFilters();
   const dateVal=filters.date||'6';
-  const data=applySort('inbound',filterInboundRows(inbounds,filters));
+  const scoped=filterInboundRows(inbounds,{...filters,status:'all'});
+  const data=applySort('inbound',filters.status==='all'?scoped:scoped.filter(i=>inboundStatusMatches(i,filters.status)));
   const pageSize=100,pageCount=Math.max(1,Math.ceil(data.length/pageSize));
   filters.page=Math.min(Math.max(1,Number(filters.page)||1),pageCount);
   const pageRows=data.slice((filters.page-1)*pageSize,filters.page*pageSize);
-  const scoped=filterInboundRows(inbounds,{...filters,status:'all'});
   const quickStatuses=[['all','全部'],['pending','待品檢／入庫'],['stocked','已入庫'],['returned','品檢退回'],['cancelled','已取消']];
   const cancelSelected=inboundCancelSelection();
   const cancelRows=canAdd?inbounds.filter(i=>cancelSelected.has(i.id)&&canCancelInbound(i)):[];
@@ -22447,7 +22498,7 @@ function renderInbound(){
     </div>
     <span id="inboundCreateAction">${canAdd?`<button class="btn btn-blue btn-sm" onclick="openModal('newInbound')">＋ 新增入料單</button>`:''}</span>
   </div>
-  <div id="inboundStatusCounts" class="filter-bar" aria-label="入料狀態統計">${quickStatuses.map(([value,label])=>`<button class="filter-chip ${filters.status===value?'active':''}" onclick="setInboundStatus('${value}')">${label} ${value==='all'?scoped.length:filterInboundRows(scoped,{q:'',date:'0',status:value}).length}</button>`).join('')}<span style="font-size:.7rem;color:var(--text3)">依目前搜尋與日期統計；點擊篩選</span></div>
+  <div id="inboundStatusCounts" class="filter-bar" aria-label="入料狀態統計">${quickStatuses.map(([value,label])=>`<button class="filter-chip ${filters.status===value?'active':''}" onclick="setInboundStatus('${value}')">${label} ${value==='all'?scoped.length:scoped.filter(i=>inboundStatusMatches(i,value)).length}</button>`).join('')}<span style="font-size:.7rem;color:var(--text3)">依目前搜尋與日期統計；點擊篩選</span></div>
   <div id="inboundResults" class="operational-results">
   ${canAdd?`<div class="filter-bar" aria-label="入料批量作業"><span>已選 ${cancelRows.length} 筆（可跨頁）</span><button class="btn btn-ghost btn-sm" ${!cancelPage.length?'disabled':''} onclick="toggleInboundCancelPage(true)">選取本頁可取消 ${cancelPage.length} 筆</button><button class="btn btn-ghost btn-sm" onclick="window._inboundCancelSelected=[];renderTab('inbound')">清除選取</button><button class="btn btn-red btn-sm" ${!cancelRows.length?'disabled':''} onclick="openCancelInboundBatch()">批量取消入料 ${cancelRows.length} 筆</button></div>`:''}
   <div class="panel"><div class="panel-hdr"><span class="panel-title">入料單 <span class="badge">${data.length}</span></span><span style="font-size:.7rem;color:var(--text3)">已載入 ${inbounds.length} 筆 · 符合 ${data.length} 筆 · 第 ${filters.page}/${pageCount} 頁；搜尋範圍為已載入資料</span></div>
@@ -23911,7 +23962,7 @@ function renderFullBomAuditDialog(){
     </div>
     ${audit.globalIssues.length?`<div class="info-box info-warn" style="max-height:110px;overflow:auto">${audit.globalIssues.length} 筆 BOM 關聯未對應有效料號：<br>${audit.globalIssues.slice(0,30).map(escapeHtml).join('<br>')}${audit.globalIssues.length>30?'…':''}</div>`:''}
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin:12px 0">
-      <input class="inp" id="fullBomAuditSearch" placeholder="搜尋料號、名稱或 BOM 子件" oninput="setFullBomAuditFilter('q',this.value)" style="flex:2;min-width:180px">
+      <input class="inp" id="fullBomAuditSearch" placeholder="搜尋料號、名稱或 BOM 子件" oninput="if(!this._composing)setFullBomAuditFilter('q',this.value,this)" style="flex:2;min-width:180px">
       <select class="inp" onchange="setFullBomAuditFilter('status',this.value)" style="flex:1;min-width:110px"><option value="all">全部狀態</option><option value="needs_bom">待確認補 BOM</option><option value="no_bom">所有未設 BOM</option><option value="has_bom">有 BOM</option><option value="direct">C 端直接扣料</option><option value="review">關聯需查驗</option><option value="similar">相近料號候選</option></select>
       <select class="inp" onchange="setFullBomAuditFilter('type',this.value)" style="flex:1;min-width:110px"><option value="all">全部類型</option>${types.map(type=>`<option value="${escapeHtml(type)}">${escapeHtml(type)}</option>`).join('')}</select>
       <select class="inp" onchange="setFullBomAuditFilter('sort',this.value)" style="flex:1;min-width:110px"><option value="sku">料號順序</option><option value="updated">最近更新</option></select>
@@ -23921,11 +23972,12 @@ function renderFullBomAuditDialog(){
   renderFullBomAuditResults();
 }
 
-function setFullBomAuditFilter(key,value){
+function setFullBomAuditFilter(key,value,input){
   const audit=window._fullBomAudit;
   if(!audit)return;
   audit[key]=value;
   audit.page=1;
+  if(input)return queueOperationalSearch(input);
   renderFullBomAuditResults();
 }
 
@@ -23939,7 +23991,14 @@ function setFullBomAuditPage(page){
 function renderFullBomAuditResults(){
   const audit=window._fullBomAudit,box=document.getElementById('fullBomAuditResults');
   if(!audit||!box)return;
+  const input=document.getElementById('fullBomAuditSearch');
+  if(input?.isConnected&&!input._composing){
+    clearTimeout(input._listTimer);
+    operationalListBusy(input,false);
+  }
   const q=String(audit.q||'').trim().toLowerCase();
+  // Index the current read-only snapshot only, never use it for writes or exports.
+  if(q&&!audit.searchIndex)audit.searchIndex=new WeakMap();
   const filtered=audit.rows.filter(row=>{
     if(audit.type!=='all'&&row.type!==audit.type)return false;
     if(audit.status==='review'&&!row.issues.length)return false;
@@ -23948,7 +24007,11 @@ function renderFullBomAuditResults(){
     if(audit.status==='needs_bom'&&(row.children.length||/^S-/i.test(row.sku)||!['成品','半成品'].includes(row.type)))return false;
     if(audit.status==='has_bom'&&!row.children.length)return false;
     if(audit.status==='no_bom'&&row.children.length)return false;
-    return !q||[row.sku,row.name,...row.children.map(child=>child.sku)].some(value=>String(value).toLowerCase().includes(q));
+    if(!q)return true;
+    if(!audit.searchIndex.has(row)){
+      audit.searchIndex.set(row,[row.sku,row.name,...row.children.map(child=>child.sku)].map(v=>String(v).toLowerCase()));
+    }
+    return audit.searchIndex.get(row).some(value=>value.includes(q));
   });
   if(audit.sort==='updated')filtered.sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt)||a.sku.localeCompare(b.sku));
   const pageSize=50,pages=Math.max(1,Math.ceil(filtered.length/pageSize));
@@ -26898,10 +26961,13 @@ function applyQCPendingSearch(kind,clear=false){
 function qcPendingRows(kind,rows){
   const q=qcPendingSearchState(kind).q.normalize('NFKC').trim().toLocaleLowerCase();
   if(!q)return rows;
+  const byId=new Map();
+  for(const mat of mats)if(!byId.has(mat.id))byId.set(mat.id,mat);
+  const terms=q.split(/\s+/);
   return rows.filter(row=>{
-    const mat=mats.find(m=>m.id===(row.matId||row.productId))||{};
+    const mat=byId.get(row.matId||row.productId)||{};
     const blob=[row.no,row.matCode,row.matName,mat.code,mat.name,row.supplier,row.cust,row.customer,row.product,kind==='orders'?orderProductName(row):''].map(v=>String(v||'')).join(' ').normalize('NFKC').toLocaleLowerCase();
-    return q.split(/\s+/).every(term=>blob.includes(term));
+    return terms.every(term=>blob.includes(term));
   });
 }
 function renderQCPendingToolbar(kind,count,total){
@@ -26937,10 +27003,37 @@ function resetQCHistoryFilters(){
   renderTab('qc');
 }
 function qcHistoryMatches(row,query,material){
+  if(!query)return true;
   const norm=v=>String(v??'').normalize('NFKC').trim().toLowerCase();
   const terms=norm(query).split(/\s+/);
   const text=norm([row.no,row.orderRef,row.matName,row.matCode,row.inspector,row.note,row.badReason,row.handling,row.rejectReason,row.supplier,material?.name,material?.code].join(' '));
   return terms.every(term=>text.includes(term));
+}
+function turnQCHistoryPage(kind,n){
+  const state=window._qcListPages;
+  if(CURRENT_TAB!=='qc'||QC_SUB!=='inspect'||!state||!Number.isInteger(n)||n<0||
+     !['order','inbound','manual','legacy'].includes(kind))return;
+  state.pages[kind]=n;
+  renderTab('qc');
+  document.querySelector('[data-qc-pager="'+kind+'"]')?.scrollIntoView({block:'start',behavior:'instant'});
+}
+function qcHistoryTable(kind,rows,head,renderRow,state){
+  const size=50,pages=Math.ceil(rows.length/size);
+  const page=Math.max(0,Math.min(state.pages[kind]??1,pages));
+  state.pages[kind]=page;
+  const start=page?(page-1)*size:0;
+  const shown=page?rows.slice(start,start+size):rows;
+  const title={order:'訂單品管',inbound:'入料品管',manual:'手動品檢',legacy:'舊入料'}[kind];
+  const pager=rows.length<=size?'':`<nav class="order-pager" data-qc-pager="${kind}" aria-label="${title}分頁">
+    <span role="status">${start+1}–${start+shown.length} / ${rows.length} 筆</span>
+    <button type="button" class="btn btn-ghost btn-sm" onclick="turnQCHistoryPage('${kind}',${page-1})" ${page<=1?'disabled':''}>上一頁</button>
+    <select class="inp" aria-label="${title}頁碼" onchange="turnQCHistoryPage('${kind}',Number(this.value))">
+      ${Array.from({length:pages},(_,i)=>`<option value="${i+1}" ${page===i+1?'selected':''}>第 ${i+1} 頁</option>`).join('')}
+      <option value="0" ${page===0?'selected':''}>顯示全部</option>
+    </select>
+    <button type="button" class="btn btn-ghost btn-sm" onclick="turnQCHistoryPage('${kind}',${page+1})" ${!page||page===pages?'disabled':''}>下一頁</button>
+  </nav>`;
+  return pager+`<div class="table-wrap"><table class="qc-work-table${kind==='legacy'?'':' qc-history-grid'}">${head}${shown.map(renderRow).join('')}</table></div>`+pager;
 }
 function renderQCTab(){
   if(QC_SUB==='history')QC_SUB='inspect';
@@ -27121,10 +27214,13 @@ function renderQCTab(){
       ${_qcDateOpts.map(([v,l])=>{const a=QC_DATE===v;return`<button onclick="setQCDateRange('${v}')" style="padding:3px 10px;border-radius:6px;font-size:0.6875rem;cursor:pointer;border:1px solid ${a?'var(--blue)':'var(--border)'};background:${a?'rgba(77,142,245,.12)':'var(--bg3)'};color:${a?'var(--blue)':'var(--text2)'}">${l}</button>`;}).join('')}
     </div>`;
 
+    const orderIds=new Set(orders.map(o=>o.id));
+    const byMaterial=new Map();
+    for(const mat of mats)if(!byMaterial.has(mat.id))byMaterial.set(mat.id,mat);
     function qcInspectionKind(ins){
       const ref=ins.orderRef||ins.no||'';
       if(ref.startsWith('IB-'))return 'inbound';
-      if(/^(ORD-|SO-|SFG-|26|25|24)/.test(ref)||ins.type==='訂單'||(ins.orderId&&orders.some(o=>o.id===ins.orderId)))return 'order';
+      if(/^(ORD-|SO-|SFG-|26|25|24)/.test(ref)||ins.type==='訂單'||(ins.orderId&&orderIds.has(ins.orderId)))return 'order';
       return 'manual';
     }
     function insFilter(ins){
@@ -27162,7 +27258,7 @@ function renderQCTab(){
       <td data-label="查閱"><button type="button" class="btn btn-ghost btn-sm" data-qc-id="${escapeHtml(ins.id||'')}" onclick="openQCRecordDetails(this.dataset.qcId)">查看明細</button></td>
     </tr>`; }
     function inboundHistoryRow(i){
-      const mat=mats.find(m=>m.id===i.matId);
+      const mat=byMaterial.get(i.matId);
       const isFail=i.qcStatus==='品檢不合格';
       return `<tr>
         <td data-label="入料單號" style="font-family:monospace;font-size:0.6875rem">${escapeHtml(i.no||'—')}</td>
@@ -27182,35 +27278,38 @@ function renderQCTab(){
       if(linkedInboundNos.has(i.no))return false;
       if(QC_FILTER==='pass'&&i.qcStatus!=='品檢通過')return false;
       if(QC_FILTER==='fail'&&i.qcStatus!=='品檢不合格')return false;
-      if(!qcHistoryMatches(i,historySearch.q,mats.find(m=>m.id===i.matId)))return false;
+      if(!qcHistoryMatches(i,historySearch.q,byMaterial.get(i.matId)))return false;
       return qcRecordInDateRange(i);
     });
 
+    const key=JSON.stringify([ROLE,QC_DATE,QC_KIND,QC_FILTER,scope,historySearch.q,typeof SORT==='undefined'?null:SORT.qch]);
+    if(window._qcListPages?.key!==key)window._qcListPages={key,pages:{}};
+    const pages=window._qcListPages;
     let content = '';
     if(ordIns.length){
       content += `<div class="panel" style="margin-bottom:12px">
         <div class="panel-hdr"><span class="panel-title">📋 訂單品管檢驗</span><span class="badge">${ordIns.length}</span></div>
-        <div class="table-wrap"><table class="qc-work-table qc-history-grid">${thead}${ordIns.map(insRow).join('')}</table></div>
+        ${qcHistoryTable('order',ordIns,thead,insRow,pages)}
       </div>`;
     }
     if(ibIns.length){
       const allIbOther = [...ibIns];
       content += `<div class="panel">
         <div class="panel-hdr"><span class="panel-title">📥 入料品管檢驗</span><span class="badge">${allIbOther.length}</span></div>
-        <div class="table-wrap"><table class="qc-work-table qc-history-grid">${thead}${allIbOther.map(insRow).join('')}</table></div>
+        ${qcHistoryTable('inbound',allIbOther,thead,insRow,pages)}
       </div>`;
     }
     if(otherIns.length){
       content += `<div class="panel">
         <div class="panel-hdr"><span class="panel-title">🔬 手動 / 開發 / 臨時品檢</span><span class="badge">${otherIns.length}</span></div>
-        <div class="table-wrap"><table class="qc-work-table qc-history-grid">${thead}${otherIns.map(insRow).join('')}</table></div>
+        ${qcHistoryTable('manual',otherIns,thead,insRow,pages)}
       </div>`;
     }
     if(extraDoneInbound.length){
       content += `<div class="panel" style="margin-top:12px">
         <div class="panel-hdr"><span class="panel-title">✅ 入料已檢測補充</span><span class="badge">${extraDoneInbound.length}</span></div>
         <div style="padding:0 14px 10px;color:var(--text3);font-size:.76rem">此區保留舊入料狀態紀錄；若已建立正式品管檢驗單，會優先顯示在上方入料品管檢驗。</div>
-        <div class="table-wrap"><table class="qc-work-table">${inboundHistoryHead}${applySort('qch',extraDoneInbound).map(inboundHistoryRow).join('')}</table></div>
+        ${qcHistoryTable('legacy',applySort('qch',extraDoneInbound),inboundHistoryHead,inboundHistoryRow,pages)}
       </div>`;
     }
     if(!content) content = `<div class="panel"><div style="padding:28px;text-align:center;color:var(--text3)">目前沒有符合條件的檢驗紀錄<div style="margin-top:10px"><button class="btn btn-ghost btn-sm" onclick="resetQCHistoryFilters()">清除搜尋與結果／類型篩選</button></div></div></div>`;

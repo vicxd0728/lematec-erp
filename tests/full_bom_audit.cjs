@@ -87,7 +87,7 @@ test('online audit refuses incomplete or version-drifted primary reads',async()=
 });
 
 test('audit list filters candidate BOM gaps and searches all loaded SKUs',()=>{
- const code=section('function setFullBomAuditFilter(key,value){','function downloadFullBomAuditCsv(){');
+ const code=section('function setFullBomAuditFilter(key,value,input){','function downloadFullBomAuditCsv(){');
  const box={innerHTML:''};
  const rows=[
   {sku:'Z-NEW',name:'New',type:'成品',stock:0,updatedAt:'',children:[],usedIn:0,issues:[],similar:[],directStock:0},
