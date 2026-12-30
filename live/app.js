@@ -329,8 +329,10 @@
   const stampDay=iso=>Number.isFinite(Date.parse(iso))?new Date(Date.parse(iso)+28800000).toISOString().slice(0,10):'';
   const eta=iso=>stampDay(iso)?stampDay(iso).slice(5).replace('-','/')+' '+clock.format(Date.parse(iso)).slice(0,5):'待確認';
   const supplyUnits=(q,r)=>q==null?'未分配':Number(q).toLocaleString('zh-TW',{maximumFractionDigits:4})+' '+r.unit;
-  const riskOrder=r=>r.links?.find(a=>a.atRisk);
-  const supplyRisk=(r,d)=>riskOrder(r)?'晚於交期':r.back&&Date.parse(r.back)<Date.parse(d.readAt)?'回廠逾時':r.late?(r.stage?'本關逾期':'加工逾期'):'';
+  const received=r=>r.fulfillment?.state==='stocked';
+  const riskOrder=r=>!received(r)&&r.links?.find(a=>a.atRisk);
+  const supplyRisk=(r,d)=>r.fulfillment?.partial?'部分入庫待核對':received(r)?'':['rejected','cancelled','unknown'].includes(r.fulfillment?.state)?r.fulfillment.label:
+    r.fulfillment?.risks?.includes('入庫逾期')?'入庫逾期':riskOrder(r)?'晚於交期':r.back&&Date.parse(r.back)<Date.parse(d.readAt)?'回廠逾時':r.late?(r.stage?'本關逾期':'加工逾期'):'';
   function arrivals(d){
     const day=d.day,list=d.supply||[];
     const plus=n=>new Date(Date.parse(day+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
@@ -345,12 +347,12 @@
   }
   function supplyDetail(r){
     const kv=(k,v)=>`<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`;
-    const links=r.links?.map(a=>kv(a.number||'未編號',a.status+' · '+supplyUnits(a.quantity,r)+' · 交期 '+(a.due||'待確認')+(a.atRisk?' · 預計入庫晚於交期':''))).join('');
+    const links=r.links?.map(a=>kv(a.number||'未編號',a.status+' · '+supplyUnits(a.quantity,r)+' · 交期 '+(a.due||'待確認')+(!received(r)&&a.atRisk?' · 預計入庫晚於交期':''))).join('');
     detail.innerHTML=`<div class="edge"><h2>${esc(r.sku||'料號待確認')}</h2><button>關閉</button></div><dl>${kv('供應工作單',r.number||'未編號')}
-      ${kv('目前進度',[r.status,r.process,r.step?'第 '+r.step+' / '+r.count+' 站':''].filter(Boolean).join(' · '))}
+      ${kv('目前進度',[r.fulfillment?.label||r.status,r.process,r.step?'第 '+r.step+' / '+r.count+' 站':''].filter(Boolean).join(' · '))}
       ${r.quantity!=null?kv('本批數量',supplyUnits(r.quantity,r)):''}
       ${supplyActive(r)?kv('後續加工',(r.remaining??'—')+' 站'+(r.next?' · 下一站 '+r.next:''))+kv('加工完成預估',eta(r.finish))+kv('預計回廠',eta(r.back)):''}
-      ${kv('預計入庫',eta(r.stock))}</dl>
+      ${received(r)?kv('實際入庫',eta(r.fulfillment.at)+' · 本批 '+supplyUnits(r.fulfillment.quantity,r)):kv('預計入庫',eta(r.stock))}</dl>
       ${r.links===undefined?'':`<h2>關聯中的未結訂單</h2>${links?'<dl>'+links+'</dl>':'<p>'+(r.links===null?'訂單資料待更新':'未查到已關聯的未結訂單')+'</p>'}`}
       <p>分配量僅供安排。實際入庫以品檢與入料紀錄為準。</p>`;
     detail.querySelector('button').onclick=()=>detail.close();detail.showModal();
@@ -363,16 +365,16 @@
     const cards=rows.slice(pos*size,pos*size+size).map(r=>{
       const risk=supplyRisk(r,d),a=riskOrder(r)||r.links?.[0];
       const todo={'待入料':'倉庫核對收料','待品檢':'品管確認結果','待決定':'確認後續去向','待送出':'確認送出時間'};
-      const hint=a?.due?'交期 '+a.due.slice(5).replace('-','/'):todo[r.status]||
+      const hint=received(r)?'領料前核對庫存':a?.due?'交期 '+a.due.slice(5).replace('-','/'):todo[r.status]||
         (r.due?(r.stage?'本關 ':'加工 ')+r.due.slice(5).replace('-','/')+' 到期':'請確認交期');
       const subtitle=a?(a.number||'未編號')+' · '+supplyUnits(a.quantity,r)+(r.links.length>1?' 等 '+r.links.length+' 單':''):
         r.links===null?'訂單待更新':r.links?'無未結關聯單':r.quantity!=null?'本批 '+supplyUnits(r.quantity,r):'';
       const meta=(label,value,tone='')=>`<span><small>${esc(label)}</small><strong class="${tone}">${esc(value)}</strong></span>`;
       return `<button class="arrivalRow${risk?' attention':''}" data-job="${d.supply.indexOf(r)}">
         ${meta(r.number||'供應工作單',r.sku||'料號待確認')}
-        ${meta(r.step?'第 '+r.step+' / '+r.count+' 站 · 後續 '+r.remaining+' 站':'處理狀態',r.process&&r.status==='加工中'?r.process:r.status,'blue')}
+        ${meta(r.step?'第 '+r.step+' / '+r.count+' 站 · 後續 '+r.remaining+' 站':'處理狀態',r.process&&r.status==='加工中'?r.process:r.fulfillment?.label||r.status,'blue')}
         ${meta('預計回廠',supplyActive(r)?eta(r.back):'已轉後續流程',stampDay(r.back)===d.day?'good':'')}
-        ${meta('預計入庫',eta(r.stock))}
+        ${received(r)?meta('本批入庫 '+supplyUnits(r.fulfillment.quantity,r),eta(r.fulfillment.at)):meta('預計入庫',eta(r.stock))}
         ${meta(subtitle||'下一步',risk||hint,risk?'risk':'')}<i>›</i></button>`;
     }).join('');
     $('office').innerHTML=`<section class="desk supply arrivals"><div class="deskhead"><h2>供應鏈到料</h2><div><button id="pauseOffice">${autopage?'暫停翻頁':'自動翻頁'}</button>
@@ -422,7 +424,7 @@
       ...(i||[]).map(r=>row(r.number||'入料單','入料待檢 '+(r.received?md(r.received):''),'warn'))];
     const batches=arrivals(snapshot);
     const supplyStats=s?metric(s.length,'追蹤中')+metric(batches.today.length,'今日回廠')+metric(batches.risk.length,'需跟進','risk'):fault;
-    const jobs=batches.all.map(r=>row(r.sku||r.number,supplyRisk(r,snapshot)||(r.back?'回廠 '+eta(r.back):r.status),supplyRisk(r,snapshot)?'risk':stampDay(r.back)===day?'warn':''));
+    const jobs=batches.all.map(r=>row(r.sku||r.number,supplyRisk(r,snapshot)||(r.back?'回廠 '+eta(r.back):r.fulfillment?.label||r.status),supplyRisk(r,snapshot)?'risk':stampDay(r.back)===day?'warn':''));
     const outside=t?.expected.map(at=>{
       if(!at)return '<span class="eta">未填返廠時間</span>';
       const d=new Date(at+28800000).toISOString().slice(0,10);
@@ -476,12 +478,12 @@
       if(r.status==='品檢異常')add('quality:'+fingerprint([r.number,r.due,'quality']),'checks','訂單品檢異常',r.number||'待核對原訂單','品管確認複檢結果，生管追蹤處置。',['general','office','checks'].some(k=>scopeNow.includes(k)));
     }
     if(officeData?.supply){
-      const risks=arrivals(officeData).risk.filter(r=>riskOrder(r)||r.back&&Date.parse(r.back)<Date.parse(officeData.readAt));
+      const risks=arrivals(officeData).risk;
       if(risks.length){
         const first=risks[0],target=riskOrder(first);
         add('supply:'+fingerprint(risks.map(r=>[r.number,r.sku,r.back,r.stock,riskOrder(r)?.due].join('|')).sort()),
           'supply','供應鏈 · '+risks.length+' 批需優先跟進',
-          [first.sku||first.number,target?target.number+' 交期 '+target.due+' · 預計入庫 '+eta(first.stock):'預計回廠 '+eta(first.back)+' 已超時'].join('　'),
+          [first.sku||first.number,target?target.number+' 交期 '+target.due+' · 預計入庫 '+eta(first.stock):supplyRisk(first,officeData)+' · '+(first.fulfillment?.label||first.status)].join('　'),
           '採購確認最新回廠時間，生管核對排程。',['general','office','supply'].some(k=>scopeNow.includes(k)));
       }
     }

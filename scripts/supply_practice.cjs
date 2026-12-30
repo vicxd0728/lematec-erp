@@ -70,7 +70,7 @@ async function pickingWorkerRequest(url,{body:b}={}){
  case 'plan_supply':job.outlook={...b.delivery,allocations:b.allocations,allocated:b.allocations.reduce((s,a)=>s+a.quantity,0)};break;
  case 'insert_step':job.steps.splice(b.at,0,b.step);break;
  case 'advance':job.steps[++job.current_step].supplier=b.supplier;job.steps[job.current_step].started_at=now;break;
- case 'complete':job.status='待決定';break;
+ case 'complete':job.status=b.to_inbound?'待入料':'待決定';break;
  case 'close':job.status='已結案';break;
  case 'prepare_inbound':job.status='待入料';break;
  case 'archive':job.archived_at=now;job.archived_reason=b.reason;break;

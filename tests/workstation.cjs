@@ -794,6 +794,7 @@ test('worker denies anonymous and disallowed role requests and keeps exact order
   let picked=6,pickQuantity=10,includeArchived=false,stored,allowFloor=false,sourceReads=0,materialReads=0,startStatusRace=false;
   const context=vm.createContext({
     Response, URL, AbortSignal, workstationId,workstationRoles,orderProgressRoles,floorActions,orderWorkActions,crypto,TextEncoder,Uint8Array,
+    supplyOutlookIndex:async()=>new Map(),supplyForOrder:()=>[],
     BOARD_DB:{orders:db},canonicalNotionId:v=>String(v||'').replace(/-/g,'').toLowerCase(),
     sha256Short:async value=>require('node:crypto').createHash('sha256').update(value).digest('hex').slice(0,24),
     propSelect:(p,key)=>p[key]?.select?.name||'',propDate:()=>'',cleanText:v=>String(v||'').trim(),cleanSku:v=>String(v||'').trim().toUpperCase(),

@@ -71,7 +71,7 @@
         <div class="numbers">${[['需求',r.planned],['已報工',r.done],['已送檢',r.sent]].map(([k,n])=>`<div><small>${k}</small><strong>${fmt(n)}</strong></div>`).join('')}</div>
         <div class="note ${risk(r)?'alert':''}"><b>${esc(next(r))}</b>${r.reason?'<p>'+esc(r.reason)+'</p>':''}
         ${r.lines.map(x=>`<p>${esc(x.code)} · 需求 ${esc(String(x.needed))} / 可用 ${esc(String(x.stock))} / 缺 ${esc(String(x.missing))}</p>`).join('')}</div>
-        ${r.outside===null?'<p>供應進度待核對</p>':(r.outside||[]).map(x=>`<p>${esc(x.number)} · ${esc(x.sku||'')} · ${esc(x.status==='待品檢'?'品檢追蹤':x.status)} · ${x.quantity==null?'未分配':'分配 '+fmt(x.quantity)} · 後續 ${x.remaining} 站<br>回廠 ${scTime(x.return_at)} · 預計入庫 ${scTime(x.stock_at)}${r.due&&scDay(x.stock_at)>r.due?' · 晚於交期':''}</p>`).join('')}
+        ${r.outside===null?'<p>供應進度待核對</p>':(r.outside||[]).map(x=>`<p>${esc(x.number)} · ${esc(x.sku||'')} · ${esc(scProgressLabel(x))} · ${x.quantity==null?'未分配':'分配 '+fmt(x.quantity)}${x.fulfillment?.state==='stocked'?' · 本批入庫 '+fmt(x.fulfillment.quantity)+' · '+scTime(x.fulfillment.at):` · 後續 ${x.remaining} 站<br>回廠 ${scTime(x.return_at)} · 預計入庫 ${scTime(x.stock_at)}${r.due&&scDay(x.stock_at)>r.due?' · 晚於交期':''}`}</p>`).join('')}
         ${r.batches.length?'<h3>生產批次</h3>':''}
         ${r.batches.map(b=>`<div class="pair batch"><b>第 ${fmt(b.number)} 批 · ${esc(({line1:'產線一',line2:'產線二',line3:'產線三'})[b.line]||b.line||'未指定產線')}</b><span>${esc(labels[b.state]||'待核對')} · ${fmt(b.done)} / ${fmt(b.planned)} 件</span></div>`).join('')}
         <p class="summary">— 表示尚無可核對的數字。送檢後仍需品管判定，出貨以 ERP 原單為準。</p>

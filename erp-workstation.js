@@ -11,6 +11,13 @@
   let syncing=false, syncFailed=false, drawBoard=null;
   let queue='production',readAt=null,reportPanelOpen=false;
   const taipeiTime=new Intl.DateTimeFormat('zh-TW',{timeZone:'Asia/Taipei',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
+  function appendArrivals(card,order){
+    if(order.arrivals===null)card.append(element('p','到料進度待核對','ws-muted'));
+    for(const a of order.arrivals||[]){
+      const eta=a.eta&&!a.stocked?' · 預計入庫 '+new Date(a.eta).toLocaleString('zh-TW',{timeZone:'Asia/Taipei',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}):'';
+      card.append(element('p',a.sku+' · '+a.label+eta+(a.late?' · 已逾期':''),a.late?'info-warn':'erp-floor-card-meta'));
+    }
+  }
   const productionOrder=order=>!order.linkedAssembly&&!order.linkedWork&&!(order.kind!=='assembly'&&order.supply?.length)&&['待排程','生產中'].includes(order.erpStatus)&&
     !(order.erpStatus==='待排程'&&['domestic','overseas'].includes(order.kind)&&/^S-/i.test(order.sku||''));
   const planOf=o=>o.orderWork?.plan||o.floorPlan;
@@ -799,6 +806,7 @@
         }
         if(today)card.append(element('p',dailyProgress(today)+' · 作業 '+time(today.activeMs),'erp-floor-card-meta'));
         else if(order.daily?.target||order.daily?.quantity||order.daily?.activeMs>0)card.append(element('p',dailyText(order.daily),'erp-floor-card-meta'));
+        appendArrivals(card,order);
         if(order.supply?.length)card.append(element('p','分配 · '+order.supply.map(x=>x.number+' × '+x.qty).join('、'),'erp-floor-card-meta'));
         if(order.linkedAssembly)card.append(element('p','組立單 '+order.linkedAssembly.number,'erp-floor-card-meta'));
         if(order.materialCheck?.state==='shortage')card.append(element('p','缺料 '+order.materialCheck.lines.map(item=>item.code+' 缺 '+item.missing).join('、'),'info-warn'));
@@ -856,6 +864,7 @@
     const state=element('div');
     state.append(badge('ERP '+order.erpStatus,order.erpStatus==='生產中'?'active':''));
     if(progress?.activeLines?.length)state.append(badge(lineList(progress.activeLines),'active'));
+    appendArrivals(state,order);
     if(order.materialCheck?.state==='shortage')state.append(element('p','缺料 '+order.materialCheck.lines.map(item=>item.code+' 缺 '+item.missing).join('、'),'ws-muted'));
     else if(['review','issued_pending_sync'].includes(order.materialCheck?.state))state.append(element('p',order.materialCheck.reason,'ws-muted'));
     if(progress?.timeReview)state.append(badge('超時待確認 '+progress.timeReview+' 批','active'));

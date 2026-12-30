@@ -99,9 +99,9 @@ function outsideDetail(r){
   return '<div class="block"><b>外包與到料 · 預計時間不等於可用庫存</b>'+r.outside.map(x=>{
     const late=x.stock_at&&r.due&&dayOf(new Date(x.stock_at))>r.due;
     const source=key(x.order_id)===key(r.id)?r.number:r.workNo;
-    return '<p>'+esc(source)+' · '+esc(x.number)+' · '+esc(x.sku)+' · '+esc(x.status==='待品檢'?'待核對品檢與入庫':x.status)+
-      ' · '+(x.quantity==null?'未分配':'分配 '+fmt(x.quantity)+' '+esc(x.unit))+'<small>'+esc(x.step)+' · 後續 '+fmt(x.remaining)+' 站 · 回廠 '+dateTime(x.return_at)+
-      ' · 預計入庫 '+dateTime(x.stock_at)+(late?' · 晚於交期':'')+'</small></p>';
+    return '<p>'+esc(source)+' · '+esc(x.number)+' · '+esc(x.sku)+' · '+esc(x.fulfillment?[x.fulfillment.label,...x.fulfillment.risks].join(' · '):x.status==='待品檢'?'待核對品檢與入庫':x.status)+
+      ' · '+(x.quantity==null?'未分配':'分配 '+fmt(x.quantity)+' '+esc(x.unit))+'<small>'+(x.fulfillment?.state==='stocked'?'本批入庫 '+fmt(x.fulfillment.quantity)+' · '+dateTime(x.fulfillment.at):esc(x.step)+' · 後續 '+fmt(x.remaining)+' 站 · 回廠 '+dateTime(x.return_at)+
+      ' · 預計入庫 '+dateTime(x.stock_at)+(late?' · 晚於交期':''))+'</small></p>';
   }).join('')+'</div>';
 }
 function validRows(a){
@@ -199,7 +199,7 @@ function staffLine(a){
 function orderRow(r){
   const p=plan(r),work=view!=='overview';
   return '<span><b>'+esc(work?r.workNo||r.number:r.number)+'</b><small>'+esc(r.sku||'料號待核對')+' · '+esc(work?'工單':kinds[r.kind])+'</small>'+staffLine(p?.daily?.plan?.assignment)+'</span>'+
-    '<span class="'+(urgent(r)?'risk':'ok')+'">'+esc(stage(r))+(r.outside?.length?'<small>到料追蹤 '+r.outside.length+' 筆</small>':'')+'<small class="'+(late(r)?'risk':'')+'">'+(view==='plan'&&!conflict(r)&&p?.floorPlan?'開工 '+dateTime(p.floorPlan.startAt):(late(r)?'逾期 ':'交期 ')+esc(r.due||'未填'))+'</small></span>'+
+    '<span class="'+(urgent(r)?'risk':'ok')+'">'+esc(stage(r))+(r.outside?.length?'<small>到料追蹤 '+r.outside.length+' 筆 · '+esc(r.outside.find(x=>x.fulfillment?.risks?.length)?.fulfillment.risks.join('、')||r.outside[0].fulfillment?.label||r.outside[0].status||'待查')+'</small>':'')+'<small class="'+(late(r)?'risk':'')+'">'+(view==='plan'&&!conflict(r)&&p?.floorPlan?'開工 '+dateTime(p.floorPlan.startAt):(late(r)?'逾期 ':'交期 ')+esc(r.due||'未填'))+'</small></span>'+
     '<span>'+fmt(r.done)+' / '+fmt(r.planned)+' 件'+bar(r.done,r.planned)+'<small>'+esc(r.status)+(r.workId&&r.workId!==r.id?' · 連結組立':'')+'</small></span>';
 }
 function caseDetail(c){

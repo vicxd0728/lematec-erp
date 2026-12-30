@@ -243,9 +243,10 @@ const jobHasOrder=(job,id)=>linkedOrders(job).some(link=>orderKey(link.order_id)
 const outsideTime=v=>v&&Number.isFinite(Date.parse(v))?new Date(Date.parse(v)+28800000).toISOString().slice(0,16).replace('T',' '):'待確認';
 const assigned=(job,id)=>job.outlook?.allocations?.find(a=>orderKey(a.order_id)===orderKey(id))?.quantity;
 function outsideProgress(job,id){
-  const n=assigned(job,id),plan=job.outlook;
+  const n=assigned(job,id),plan=job.outlook,f=job.fulfillment;
+  if(f?.state==='stocked')return f.label+' · 本批實收 '+f.quantity+' '+(job.unit||'件')+' · '+outsideTime(f.at)+(id&&n!=null?' · 原分配 '+n:'')+' · 領料前核對庫存';
   return (id?(n==null?'未分配':'分配 '+n+' '+(job.unit||'件'))+' · ':'')+
-    (plan?'後續 '+plan.remaining+' 站 · ':'')+'預計回廠 '+outsideTime(plan?.return_at)+' · 預計入庫 '+outsideTime(plan?.stock_at);
+    (f?[f.label,...f.risks].join(' · ')+' · ':'')+(plan?'後續 '+plan.remaining+' 站 · ':'')+'預計回廠 '+outsideTime(plan?.return_at)+' · 預計入庫 '+outsideTime(plan?.stock_at);
 }
 const shortageLinkKey='lematec-shortage-link:'+role;
 let shortageLinkPending=null, shortageLinkBusy=false;
@@ -432,10 +433,11 @@ function renderShortages(){
       for(const item of row.lines){
         const linked=supplyRows.filter(job=>!job.archived_at&&job.status!=='已結案'&&skuKey(item.code)===skuKey(job.material_sku)&&jobHasOrder(job,row.id));
         if(!linked.length){add(line,'p',item.code+' · 尚未查到關聯安排','detail');continue;}
-        const unconfirmed=linked.some(j=>assigned(j,row.id)==null||['待送出','待品檢'].includes(j.status)||(j.unit||'件')!==(linked[0].unit||'件'));
-        const shortage=Math.round((item.missing-linked.reduce((sum,j)=>sum+(assigned(j,row.id)||0),0))*10000)/10000;
+        const incoming=linked.filter(j=>!['stocked','rejected','cancelled'].includes(j.fulfillment?.state));
+        const unconfirmed=incoming.some(j=>assigned(j,row.id)==null||j.status==='待送出'||j.fulfillment?.state==='unknown'||(j.unit||'件')!==(incoming[0].unit||'件'));
+        const shortage=Math.round((item.missing-incoming.reduce((sum,j)=>sum+(assigned(j,row.id)||0),0))*10000)/10000;
         add(line,'p',item.code+' · '+(unconfirmed?'分配或到料待核對':shortage>0?'安排不足，尚差 '+shortage:'已安排，尚未入庫'),'detail');
-        for(const job of linked)add(line,'p',job.work_number+' · '+outsideProgress(job,row.id)+(row.due&&job.outlook?.stock_at&&outsideTime(job.outlook.stock_at).slice(0,10)>row.due?' · 晚於訂單交期':''),'detail');
+        for(const job of linked)add(line,'p',job.work_number+' · '+outsideProgress(job,row.id)+ (job.fulfillment?.state!=='stocked'&&row.due&&job.outlook?.stock_at&&outsideTime(job.outlook.stock_at).slice(0,10)>row.due?' · 晚於訂單交期':''),'detail');
       }
       const matches=supplyRows.filter(job=>['待送出','加工中'].includes(job.status)&&codes.has(skuKey(job.material_sku)));
       if(matches.length){
@@ -631,7 +633,7 @@ function renderSupply(){
       const step=Array.isArray(job.steps)?job.steps[Number(job.current_step)||0]:null;
       const card=add(list,'article','','case');
       add(card,'h3',(job.work_number||'未編號')+' · '+(job.material_sku||'料號待核對'));
-      add(card,'p',(job.work_number||'未編號')+' · '+(job.status||'狀態待核對')+' · '+(job.quantity==null?'數量未填':'數量 '+job.quantity+' '+(job.unit||'件'))+' · '+(step?.type||'工項待核對')+' · '+(step?.supplier||'供應商待核對'),'detail');
+      add(card,'p',(job.work_number||'未編號')+' · '+(job.fulfillment?.label||job.status||'狀態待核對')+' · '+(job.quantity==null?'數量未填':'數量 '+job.quantity+' '+(job.unit||'件'))+' · '+(step?.type||'工項待核對')+' · '+(step?.supplier||'供應商待核對'),'detail');
       const due=job.outlook?.stock_at?outsideTime(job.outlook.stock_at).slice(0,10):job.due_date||'';
       add(card,'p','加工完成預計 '+(job.due_date||'待確認')+' · '+outsideProgress(job),'detail');
       for(const link of linkedOrders(job)){
