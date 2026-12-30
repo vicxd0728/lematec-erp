@@ -54,9 +54,11 @@ class CorderCompletedEditContractTests(unittest.TestCase):
 
     def test_edit_button_is_not_limited_to_shipping_status(self):
         render_body = function_body("renderCorders")
-        self.assertIn("const actions=canOperate&&o.status==='出貨中'", render_body)
+        self.assertIn("const actions=canOperate&&!reversalPending&&o.status==='出貨中'", render_body)
         self.assertIn("const manage=canOperate?`<div class=\"corder-actions\">", render_body)
-        self.assertIn("openEditCorder('${o.id}')", render_body)
+        manage = render_body.split("const manage=canOperate?", 1)[1].split("if(isMobile)", 1)[0]
+        self.assertIn("o.status!=='需確認'&&!reversalPending?", manage)
+        self.assertIn("openEditCorder('${o.id}')", manage)
 
 
 if __name__ == "__main__":

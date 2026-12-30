@@ -57,8 +57,12 @@ class CorderNumberSequenceTests(unittest.TestCase):
     def test_excel_import_checks_sequence_before_batch_reservation(self):
         import_body = function_body("importShopeeExcel")
         apply_body = function_body("applyCorderImportPreflightOnce")
-        self.assertIn("buildCorderImportPreflight(incoming)", import_body)
-        self.assertNotIn("reserveCorderNumbers(newOrderKeys.length)", import_body)
+        self.assertIn("await prepareCorderImportPreflight(incoming)", import_body)
+        prepare = function_body("prepareCorderImportPreflight")
+        self.assertIn("buildCorderImportPreflight(incoming)", prepare)
+        self.assertNotIn("reserveCorderNumbers(", import_body + prepare)
+        self.assertLess(apply_body.index("await loadCorders("), apply_body.index("const verified=buildCorderImportPreflight(incoming)"))
+        self.assertLess(apply_body.index("if(verified.errors"), apply_body.index("ensureCorderSequenceReady"))
         self.assertLess(
             apply_body.index("ensureCorderSequenceReady"),
             apply_body.index("reserveCorderNumbers(newOrderKeys.length)"),

@@ -60,9 +60,14 @@ class CorderReturnWorkflowTest(unittest.TestCase):
 
     def test_return_statuses_are_filterable_but_fully_returned_is_not_active_recent(self):
         body = function_body("renderCorders")
-        self.assertIn("['','需確認','回料待續接','出貨中','已完成','部分退貨','已退貨','已取消']", body)
-        self.assertIn('data-icon="↩"', body)
-        self.assertIn("退貨</span><strong>${countReturn}</strong>", body)
+        opts = re.search(r"const statusOpts=\[([^\]]+)\]", body)
+        self.assertIsNotNone(opts)
+        self.assertEqual(set(re.findall(r"'([^']*)'", opts[1])),
+                         {'','需確認','回料待續接','出貨中','已完成','returns','部分退貨','已退貨','已取消','data-incomplete'})
+        self.assertIn("corderMatchesStatus(o,STATUS)", body)
+        self.assertIn("renderCorderStatusCards(", body)
+        self.assertIn("corderMatchesStatus(row,key)", function_body("renderCorderStatusCards"))
+        self.assertIn("row.status==='部分退貨'||row.status==='已退貨'", function_body("corderMatchesStatus"))
         recent_body = function_body("corderRecentFilter")
         self.assertIn("activeStatusFilter('狀態','已退貨')", recent_body)
         self.assertNotIn("activeStatusFilter('狀態','部分退貨')", recent_body)

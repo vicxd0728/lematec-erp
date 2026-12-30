@@ -13,7 +13,8 @@ class CorderPrimaryContractTests(unittest.TestCase):
     def test_legacy_115_database_is_not_written_by_frontend(self):
         self.assertNotIn("syncToShopee115", INDEX)
         self.assertNotIn("loadShopee115RowsForMatch", INDEX)
-        self.assertNotIn("sMatches", INDEX)
+        # Match the old identifier without mistaking inboundStatusMatches for it.
+        self.assertNotRegex(INDEX, r"(?<![\w$])sMatches(?![\w$])")
 
     def test_shipping_labels_only_update_primary_corders(self):
         self.assertIn("回填C端客戶名稱", INDEX)

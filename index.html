@@ -30750,6 +30750,7 @@ function openCorderImportPreflightModal(report){
   const duplicateLines=(report.duplicateDetails||[]).map(x=>`${x.shopeeNo||'無蝦皮單號'} / ${x.buyer||'無買家'} / ${x.sku||'無料號'}：${x.count} 列（Excel 行 ${x.lines.join('、')}）`);
   const firstErrorAction=report.firstErrorRow?`<button class="btn btn-yellow btn-sm" onclick="location.hash='corder-import-row-${report.firstErrorRow}'">跳到第一個錯誤</button>`:'';
   document.getElementById('modalInner').innerHTML=`<h3>C-order 匯入預覽</h3>
+    ${report.ordersChanged?'<div role="alert" class="info-box info-warn">原單或用料已有變動，已更新下方預覽。請核對略過、續接和扣料明細，再按確認。本次未保留新單號、未建單、未扣庫。</div>':''}
     <div id="corder-preflight-read-status" class="info-box ${report.coreReadError?'info-warn':'info-tip'}" role="status">${report.coreReadError?'資料讀取失敗：'+escapeHtml(report.coreReadError)+'。本次解析資料仍保留，請按下方重新檢查，不需重傳或重建訂單。':'料號與 BOM 已載入，請核對下方品項與庫存影響；尚未建單或扣料。'}</div>
     ${renderPreflightCenter({
       title:report.title,
@@ -31026,7 +31027,20 @@ async function applyCorderImportPreflightOnce(){
   let ok=0, skip=0, warn=0, failed=0;
   const warnList=[];
   const assignedNos=new Map();
-  const newOrderKeys=buildCorderImportPreflight(incoming).newOrderKeys||[];
+  // A full reload can turn a new row into a skip/resume or reveal an older order.
+  // Compare the reviewed decisions per row, not the provisional serial numbers.
+  const verified=buildCorderImportPreflight(incoming);
+  const decisions=r=>(r.rows||[]).map(x=>[x.pairKey,x.existingNo,x.qty,x.warn,x.shipPlan?.refs]);
+  if(verified.errors||verified.coreReadError||
+     JSON.stringify(verified.stockImpact)!==JSON.stringify(report.stockImpact)||
+     JSON.stringify(decisions(verified))!==JSON.stringify(decisions(report))){
+    verified.coreRead=freshReport.coreRead;
+    verified.ordersChanged=true;
+    openCorderImportPreflightModal(verified);
+    showToast('重新核對後，訂單或用料已有變動。請查看最新預覽再確認。未保留新單號、未建單、未扣庫。','warn',12000);
+    return;
+  }
+  const newOrderKeys=verified.newOrderKeys||[];
   try{
     if(newOrderKeys.length) await ensureCorderSequenceReady();
     const reservedRange=newOrderKeys.length?await reserveCorderNumbers(newOrderKeys.length):null;

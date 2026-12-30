@@ -1,0 +1,2 @@
+# The skin manifests verify the byte lengths of the published SVG files.
+icons/skins/*.svg text eol=lf

@@ -54,12 +54,17 @@ class InventoryTransactionSafetyTest(unittest.TestCase):
         start = INDEX.index("async function submitCorder")
         end = INDEX.index("async function", start + 30)
         section = INDEX[start:end]
-        self.assertLess(
-            section.index("stagedOrder=await"),
-            section.index("deductCorderStockByBom"),
-        )
-        self.assertIn("if(!committed){", section)
-        self.assertIn("archiveNotionPageQuietly(stagedOrder?.id)", section)
+        checkpoints = [
+            "name:'需確認'", "stagedOrder=await notionAPI('POST','pages'",
+            "!stagedOrder?.id", "assertCorderInternalNoForIdentity(orderNo,shopeeNo,buyer,stagedOrder.id",
+            "stockAttempted=true", "await requestCorderResume(stagedOrder.id)", "committed=true",
+        ]
+        offsets = [section.index(marker) for marker in checkpoints]
+        self.assertEqual(offsets, sorted(offsets))
+        self.assertNotIn("deductCorderStock", section)
+        self.assertEqual(section.count("requestCorderResume("), 1)
+        self.assertEqual(section.count("archiveNotionPageQuietly("), 1)
+        self.assertRegex(section, r"if\(!committed&&!stockAttempted\)\{\s*await archiveNotionPageQuietly\(stagedOrder\?\.id\)")
 
     def test_workflow_and_notion_mirrors_are_queued(self):
         self.assertIn("queueInventoryNotionMirror", INDEX)

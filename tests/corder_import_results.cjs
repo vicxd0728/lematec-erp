@@ -42,6 +42,25 @@ function setup(options={}){
  vm.runInContext(code,c);c.window._corderImportPreflight={incoming:JSON.parse(JSON.stringify(incoming)),stockImpact:[],errors:0};
  return {c,store,local,events,pages,calls,toasts,counts:()=>({created,deducted,reserved})};
 }
+test('a change during full order reload requires review before reserving, staging or deducting',async()=>{
+ for(const change of [{errors:1},{stockImpact:[{id:'part',qty:2}]},{existingNo:'SHPTW12345'},{warn:'原單需確認'}]){
+   const h=setup(),c=h.c;
+   const preview={incoming,errors:0,stockImpact:[],rows:incoming.map(x=>({...x,existingNo:'',warn:''})),newOrderKeys:['SHOP0|||BUYER0']};
+   c.window._corderImportPreflight=preview;
+   let shown=null,sequence=0;
+   c.prepareCorderImportPreflight=async()=>preview;
+   c.openCorderImportPreflightModal=r=>{shown=r};
+   c.ensureCorderSequenceReady=async()=>{sequence++};
+   c.loadCorders=async opts=>{
+     assert.equal(opts.strict,true);assert.equal(opts.skipAutoComplete,true);
+     c.buildCorderImportPreflight=()=>({...preview,...change,rows:[{...preview.rows[0],...change},...preview.rows.slice(1)]});
+   };
+   await c.applyCorderImportPreflight();
+   assert.deepEqual(h.counts(),{created:0,deducted:0,reserved:0});
+   assert.equal(sequence,0);assert.ok(shown&&shown!==preview);
+   assert.match(h.toasts.at(-1),/未保留新單號/);
+ }
+});
 test('three executable rows: third create failure remains visible with reserved number and exact error',async()=>{
  const h=setup();await h.c.applyCorderImportPreflight();const r=h.c.window._corderImportResult;
  assert.equal(r.rows.length,3);assert.equal(r.rows[0].state,'完成');assert.equal(r.rows[1].state,'完成');
