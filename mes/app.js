@@ -13,7 +13,8 @@ const link=(url,label,primary=false)=>{
   return '<a href="'+esc(station+url)+'"'+(station?' target="_top"':'')+' class="'+(primary?'primary':'')+'">'+esc(label)+'</a>';
 };
 const tz={timeZone:'Asia/Taipei'},clock=new Intl.DateTimeFormat('zh-TW',{...tz,hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
-const dayOf=date=>new Intl.DateTimeFormat('sv-SE',tz).format(date);
+const dayFormat=new Intl.DateTimeFormat('sv-SE',tz);
+const dayOf=date=>dayFormat.format(date);
 const dateTime=value=>Number.isFinite(Date.parse(value))?dayOf(new Date(value)).slice(5)+' '+clock.format(new Date(value)):'待核對';
 const lines={line1:'產線一',line2:'產線二',line3:'產線三'};
 const states={ready:'待開工',running:'生產中',paused:'已暫停',review:'待核對',done:'待送檢',handedOff:'已送檢',shortClosed:'部分結案',unassigned:'待派工'};
@@ -69,7 +70,9 @@ function stage(r){
   return r.workStatus||r.status;
 }
 function warn(message){$('notice').hidden=!message;$('notice').textContent=message;}
+let selectVisible=null;
 function clearData(){
+  selectVisible=null;
   closePlanning();
   if(locked){
     closeCase();
@@ -168,7 +171,7 @@ function draw(){
       ['partial','部分領料',r=>r.material==='partial','可先計時，補齊後送檢',true]);
   }
   const term=$('query').value.trim().toLowerCase();
-  const searched=scope.filter(r=>[r.number,r.sku,r.workNo,r.orderNumber,r.owner,r.issue,...(r.lines||[]).map(l=>l.code),...(r.supply||[]).map(x=>x.number)].join(' ').toLowerCase().includes(term));
+  const searched=!term?scope:scope.filter(r=>[r.number,r.sku,r.workNo,r.orderNumber,r.owner,r.issue,...(r.lines||[]).map(l=>l.code),...(r.supply||[]).map(x=>x.number)].join(' ').toLowerCase().includes(term));
   const unavailable=k=>planError&&view==='plan'&&['pending','ready'].includes(k);
   if(unavailable(filter))filter='';
   $('stats').innerHTML=task&&taskError?'':metrics.map(([k,label,test,hint,red])=>metric(k,label,unavailable(k)?null:searched.filter(test).length,hint,red)).join('');
@@ -189,7 +192,18 @@ function draw(){
   const scroll=$('rows').scrollTop;
   $('rows').innerHTML=rows.map(r=>'<button class="row" data-select="'+esc(r.id)+'" aria-pressed="'+(row===r)+'">'+(task?caseRow(r):orderRow(r))+'</button>').join('')||'<p class="empty">'+noData+'</p>';
   $('rows').scrollTop=scroll;
-  $('detail').innerHTML=row?(task?caseDetail(row):detail(row))+'<button class="back">返回清單 ↑</button>':'<p class="empty">'+(selected?'原紀錄不在目前清單，請清除篩選或重新核對原單。':noData)+'</p>';
+  const showDetail=row=>{$('detail').innerHTML=row?(task?caseDetail(row):detail(row))+'<button class="back">返回清單 ↑</button>':'<p class="empty">'+(selected?'原紀錄不在目前清單，請清除篩選或重新核對原單。':noData)+'</p>';};
+  showDetail(row);
+  // Full refresh replaces this closure and its list. Selection changes only the detail pane.
+  selectVisible=(id,button)=>{
+    if(!$('rows').contains(button))return false;
+    const chosen=rows.find(r=>r.id===id);
+    if(!chosen)return false;
+    $('rows').querySelector('[aria-pressed=true]')?.setAttribute('aria-pressed','false');
+    button.setAttribute('aria-pressed','true');
+    showDetail(chosen);
+    return true;
+  };
 }
 function caseRow(r){
   return '<span><b>'+esc(r.orderNumber)+'</b><small>'+esc(r.owner)+'</small></span><span>'+esc(r.status)+'<small class="'+(late(r)?'risk':'')+'">'+esc(r.due||'未填期限')+'</small></span><span>'+esc(r.issue)+'</span>';
@@ -656,7 +670,7 @@ $('workspace').addEventListener('click',event=>{
   else if(b.id==='clear')reset();
   else if(b.classList.contains('back')){($('rows').querySelector('[aria-pressed=true]')||$('query')).focus();return;}
   else return;
-  draw();
+  if(!d.select||!selectVisible?.(selected,b))draw();
   if(d.select&&matchMedia('(max-width:760px)').matches){$('detail').focus();$('detail').scrollIntoView({block:'start'});}
 });
 $('query').oninput=()=>{selected='';$('rows').scrollTop=0;draw();};

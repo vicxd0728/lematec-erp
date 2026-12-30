@@ -598,7 +598,7 @@
     const orderCard=o=>`<div class="zoneCard"><div class="edge"><b>${esc(o.number)}</b><span>${esc(o.erpStatus)}</span></div><p>${esc(o.sku)} · ${fmt(o.planned)} 件</p><span class="${o.due&&o.due.slice(0,10)<day?'risk':''}">交期 ${esc(o.due||'未填')}</span></div>`;
     const orderList=list=>list.slice().sort((a,b)=>(a.due||'9999').localeCompare(b.due||'9999')).map(orderCard).join('');
     const headline=zone===5?'全廠焦點':zones[zone];
-    const unassigned=batches.filter(b=>!groups.some(g=>g.includes(b))).length;
+    const unassigned=batches.length-groups.reduce((total,group)=>total+group.length,0);
     const body=zone<3?groups[zone].map(card).join(''):zone<5?orderList(zone===3?pending:shipping):
       `<div class="zoneSummary">${stages.map(k=>`<div class="edge">${k}<b>${orders.filter(o=>o.erpStatus===k).length} 單</b></div>`).join('')}</div>
       ${unassigned?'<p class="warn">產線待核對 '+unassigned+' 批</p>':''}
@@ -754,7 +754,12 @@
       return {o,b,rank,status,tone,n:b?b.quantity:o.quantity,p:b?b.planned:o.planned};
     })).sort((a,b)=>a.rank-b.rank||Number(!!overdue(b.o))-Number(!!overdue(a.o))||(a.o.due||'9999').localeCompare(b.o.due||'9999'));
     const undated=d.orders.filter(o=>!dated(o)).length;
-    const active=rows.filter(v=>v.b&&!v.o.review&&v.o.batches.includes(v.b));
+    const verified=new Map();
+    const active=rows.filter(({o,b})=>{
+      if(!b||o.review)return false;
+      if(!verified.has(o))verified.set(o,new Set(o.batches));
+      return verified.get(o).has(b);
+    });
     const lineKeys=['line1','line2','line3'];
     const late=d.orders.filter(overdue).sort((a,b)=>a.due.localeCompare(b.due)),unknown=active.filter(v=>!lineKeys.includes(v.b.line)).length;
     const card=(i,name,value,desc,filter,tone)=>`<button class="ov-kpi ${tone}" data-focus="${filter}" aria-pressed="${focus===filter}"><span>${icon(i)}${name}</span><strong>${value}</strong><small>${desc}</small>${spark(d,i)}</button>`;
@@ -906,8 +911,12 @@
     $('login').hidden=false;$('retry').hidden=true;$('connection').textContent='尚未連線';
     for(const id of ['pin','rotate','priority','settings','daily'])$(id).disabled=true;
   }
+  function updateText(id,value){
+    const node=$(id);
+    if(node&&node.textContent!==value)node.textContent=value;
+  }
   function update(){
-    $('clock').textContent=clock.format(Date.now());
+    updateText('clock',clock.format(Date.now()));
     if(locked)return;
     const missing=needed().filter(stale);
     const issue=missing.length||partial();
@@ -916,17 +925,18 @@
     if(issue&&detail.open)detail.close();
     if(issue)$('flag').hidden=true;
     $('notice').hidden=!issue||(!production&&!officeData&&busy);
-    $('notice').textContent=missing.length?missing.map(k=>k==='live'?'生產':'辦公室').join('、')+'連線或更新異常，暫停切換。畫面若有資料為上次快照。':'部分資料待更新，暫停異常插播。';
-    $('connection').textContent=issue?(partial()&&!missing.length?'部分資料待更新':'資料待更新'):'已連線';
+    updateText('notice',missing.length?missing.map(k=>k==='live'?'生產':'辦公室').join('、')+'連線或更新異常，暫停切換。畫面若有資料為上次快照。':'部分資料待更新，暫停異常插播。');
+    updateText('connection',issue?(partial()&&!missing.length?'部分資料待更新':'資料待更新'):'已連線');
     document.body.classList.toggle('delayed',!!issue);
-    $('connection').className=issue?'warn':'good';
-    $('sync').textContent=needed().map(k=>{
+    const connectionClass=issue?'warn':'good';
+    if($('connection').className!==connectionClass)$('connection').className=connectionClass;
+    updateText('sync',needed().map(k=>{
       const src=k==='live'?production:officeData;
       return (k==='live'?'生產 ':'辦公室 ')+(src?src.day+' '+clock.format(Date.parse(src.readAt)):'待更新');
-    }).join('　')+'　·　台灣時間'+(officeMode()?'　·　出貨不含 C 端專區':'');
+    }).join('　')+'　·　台灣時間'+(officeMode()?'　·　出貨不含 C 端專區':''));
     const state=suspended?'待更新':breaking?'異常插播':rotate?left+' 秒 → '+titles[queue[(queue.indexOf(mode)+1)%queue.length]]:currentPeriod?'單頁顯示':'固定顯示';
-    $('playback').textContent=['螢幕 '+screen,periodLabel(),state].filter(Boolean).join(' · ');
-    if($('countdown'))$('countdown').textContent=remaining+' 秒後返回'+titles[mode];
+    updateText('playback',['螢幕 '+screen,periodLabel(),state].filter(Boolean).join(' · '));
+    if($('countdown'))updateText('countdown',remaining+' 秒後返回'+titles[mode]);
   }
   function valid(type,d){
     if(!d?.day||!Number.isFinite(Date.parse(d.readAt)))return false;

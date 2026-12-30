@@ -576,6 +576,7 @@
     main.append(nav);
   }
   function renderBoard(main){
+    const compareOrderNumber=new Intl.Collator('zh-Hant',{numeric:true}).compare;
     const search=element('input');
     search.type='search';search.placeholder='搜尋單號、料號或產線';search.setAttribute('aria-label',search.placeholder);search.value=query;
     const pick=element('select');
@@ -694,8 +695,12 @@
         for(const option of pick.options)option.hidden=onQueue&&!['all','待排程','生產中'].includes(option.value);
         pick.options[0].textContent=onQueue?'待排程及生產中':'所有未結案狀態';
       }
-      const matches=source.filter(order=>(boardKind==='all'||boardKind===(order.kind||'assembly'))&&
-        terms.every(term=>[order.number,order.sku,lineList(order.progress?.activeLines)].some(value=>String(value||'').toLowerCase().includes(term))));
+      const matches=source.filter(order=>{
+        if(boardKind!=='all'&&boardKind!==(order.kind||'assembly'))return false;
+        if(!terms.length)return true;
+        const fields=[order.number,order.sku,lineList(order.progress?.activeLines)].map(value=>String(value||'').toLowerCase());
+        return terms.every(term=>fields.some(value=>value.includes(term)));
+      });
       const materialRows=board.filter(order=>order.erpStatus==='待領料'||order.erpStatus==='待排程');
       const waiting=materialRows.filter(order=>order.erpStatus==='待領料').length;
       materialNotice.textContent=materialRows.some(order=>!order.materialCheck)
@@ -715,7 +720,7 @@
           if(diff)return diff;
         }
         const due=(a.due||'9999').localeCompare(b.due||'9999');
-        const byNumber=(a.number||'').localeCompare(b.number||'','zh-Hant',{numeric:true});
+        const byNumber=compareOrderNumber(a.number||'',b.number||'');
         if(queue==='issue')return (planOf(a)?.issueBy||'9999').localeCompare(planOf(b)?.issueBy||'9999')||byNumber;
         if(boardSort==='number')return byNumber;
         if(boardSort==='quantity')return (Number(b.planned)||0)-(Number(a.planned)||0)||due||byNumber;

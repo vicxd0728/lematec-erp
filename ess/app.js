@@ -49,14 +49,15 @@ async function refresh(msg=''){
   $('state').textContent=active?'外出中 · '+active.destination:'目前在公司';
   $('out').querySelector('span').textContent=active?'確認回廠':'外出登記';
   if(active)$('trip').hidden=true;
-  $('recent').hidden=!data.leaves.length;$('rows').replaceChildren();
+  $('recent').hidden=!data.leaves.length;const recent=[];
   for(const row of data.leaves){
     const item=document.createElement('div');item.className='item';
     for(const text of [row.day,row.status]){
       const span=document.createElement('span');span.textContent=text;item.append(span);
     }
-    $('rows').append(item);
+    recent.push(item);
   }
+  $('rows').replaceChildren(...recent);
   notice(msg);
 }
 $('activate').onsubmit=e=>{
@@ -91,7 +92,7 @@ $('leave').onclick=()=>{
   if(!$('day').value)$('day').value=today();
   duration();
 };
-$('request').oninput=duration;
+$('request').oninput=e=>{if(['mode','from','to'].includes(e.target.id))duration();};
 $('request').onsubmit=e=>{
   e.preventDefault();
   if(!duration())return notice('請先核對請假時段。',true);

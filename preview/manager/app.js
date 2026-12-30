@@ -428,8 +428,15 @@ function renderShortages(){
   if(metric)metric.textContent=shortageRows?.length??'待核';
   if(!shortageRows){items.replaceChildren();count.textContent='';get('more-shortages').hidden=true;return;}
   const term=get('shortage-search').value.trim().toLowerCase();
-  const visible=shortageRows.filter(row=>[row.number,...row.lines.map(item=>item.code)].some(value=>String(value||'').toLowerCase().includes(term)));
+  const visible=!term?shortageRows:shortageRows.filter(row=>[row.number,...row.lines.map(item=>item.code)].some(value=>String(value||'').toLowerCase().includes(term)));
   count.textContent='符合 '+visible.length+' 筆'+(visible.length>shortageLimit?' · 目前顯示 '+shortageLimit+' 筆':'');
+  // Index this supply snapshot only. Preserve original job order across multiple SKUs.
+  const jobsBySku=new Map();
+  (supplyRows||[]).forEach((job,position)=>{
+    const code=skuKey(job.material_sku);
+    if(!jobsBySku.has(code))jobsBySku.set(code,[]);
+    jobsBySku.get(code).push({job,position});
+  });
   items.replaceChildren(...visible.slice(0,shortageLimit).map(row=>{
     const line=node('article','','case');
     add(line,'strong',row.number||'原單未編號');
@@ -437,7 +444,7 @@ function renderShortages(){
     if(supplyRows){
       const codes=new Set(row.lines.map(item=>skuKey(item.code)));
       for(const item of row.lines){
-        const linked=supplyRows.filter(job=>!job.archived_at&&job.status!=='已結案'&&skuKey(item.code)===skuKey(job.material_sku)&&jobHasOrder(job,row.id));
+        const linked=(jobsBySku.get(skuKey(item.code))||[]).map(entry=>entry.job).filter(job=>!job.archived_at&&job.status!=='已結案'&&jobHasOrder(job,row.id));
         if(!linked.length){add(line,'p',item.code+' · 尚未查到關聯安排','detail');continue;}
         const incoming=linked.filter(j=>!['stocked','rejected','cancelled'].includes(j.fulfillment?.state));
         const unconfirmed=incoming.some(j=>assigned(j,row.id)==null||j.status==='待送出'||j.fulfillment?.state==='unknown'||(j.unit||'件')!==(incoming[0].unit||'件'));
@@ -445,7 +452,7 @@ function renderShortages(){
         add(line,'p',item.code+' · '+(unconfirmed?'分配或到料待核對':shortage>0?'安排不足，尚差 '+shortage:'已安排，尚未入庫'),'detail');
         for(const job of linked)add(line,'p',job.work_number+' · '+outsideProgress(job,row.id)+ (job.fulfillment?.state!=='stocked'&&row.due&&job.outlook?.stock_at&&outsideTime(job.outlook.stock_at).slice(0,10)>row.due?' · 晚於訂單交期':''),'detail');
       }
-      const matches=supplyRows.filter(job=>['待送出','加工中'].includes(job.status)&&codes.has(skuKey(job.material_sku)));
+      const matches=[...codes].flatMap(code=>jobsBySku.get(code)||[]).filter(({job})=>['待送出','加工中'].includes(job.status)).sort((a,b)=>a.position-b.position).map(entry=>entry.job);
       if(matches.length){
         add(line,'p','同缺料料號有 '+matches.length+' 筆待送出或加工中紀錄，請核對是否供應此單：','detail');
         const key=orderKey(row.id);

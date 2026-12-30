@@ -298,7 +298,8 @@
   if(state.sub==='compare')return header+tabs+renderComparison(grouped)+source;
   const filtered=filterGroups(grouped,state.status,state.q).filter(g=>state.sub!=='details'||!state.sourceSupplier||g.supplier===state.sourceSupplier);
   const supplierScope=state.sub==='details'&&state.sourceSupplier?`<div class="panel pl-toolbar"><b>供應商範圍：${esc(state.sourceSupplier)}（精確名稱）</b><button class="btn btn-ghost" onclick="clearPurchaseSupplier()">清除供應商範圍</button></div>`:'';
-  const listed=state.sub==='details'?rows.filter(row=>filtered.some(g=>g.key===key(row.supplier,row.label))):filtered;
+  const detailKeys=state.sub==='details'?new Set(filtered.map(g=>g.key)):null;
+  const listed=detailKeys?rows.filter(row=>detailKeys.has(key(row.supplier,row.label))):filtered;
   const page=Math.max(1,Math.min(state.page,Math.ceil(listed.length/30)||1));state.page=page;
   const toolbar=`<div class="panel pl-toolbar"><input class="inp" id="pl-search" value="${esc(state.q)}" placeholder="搜尋廠商、原始品名或已確認料號" onkeydown="if(event.key==='Enter'&&!event.isComposing)purchaseLedgerSearch()"><button class="btn btn-blue" onclick="purchaseLedgerSearch()">搜尋</button><select class="inp" aria-label="對照篩選" onchange="purchaseLedgerChange('status',this.value)">${[['all','全部'],['similar','相近待確認'],['unmatched','找不到候選'],['exact','精確相符待確認'],...Object.entries(statusText)].map(([s,l])=>`<option value="${s}" ${state.status===s?'selected':''}>${l} ${counts[s]} 組品名</option>`).join('')}</select><button class="btn btn-ghost" onclick="exportPurchaseReview()" ${filtered.length?'':'disabled'}>下載目前篩選核對清單</button><span>符合 ${listed.length} ${state.sub==='details'?'列':'組'} · 第 ${page} 頁</span></div>`;
   let content;

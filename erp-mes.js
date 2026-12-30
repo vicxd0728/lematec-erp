@@ -42,7 +42,8 @@
     const match=(r,k)=>!k||(k==='部分領料'?r.material==='partial':k==='異常'?!!risk(r):k==='客戶單'?r.kind!=='assembly':k==='組立單'?r.kind==='assembly':r.status===k);
     function draw(){
       if(!data)return;
-      const rows=data.orders,all=rows.filter(r=>[r.number,r.sku,r.workNo].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
+      const rows=data.orders,term=query.trim().toLowerCase();
+      const all=term?rows.filter(r=>[r.number,r.sku,r.workNo].join(' ').toLowerCase().includes(term)):rows;
       const customers=rows.filter(r=>r.kind!=='assembly').length;
       $('#totals').textContent='未結客戶單 '+customers+' 筆　·　組立單 '+(rows.length-customers)+' 筆　·　訂單與關聯組立單的件數不合計';
       filter.innerHTML=['','異常','客戶單','組立單','待領料','部分領料','待排程','生產中','待檢驗','待出貨'].map(k=>

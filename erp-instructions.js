@@ -1006,7 +1006,8 @@
   function catalog(host,materials,links){
     const root=shadow(host);
     const parentIds=new Set(links.filter(b=>b.childId&&b.parentId&&b.parentId!==b.childId&&Number(b.qty)>0).map(b=>b.parentId));
-    const items=materials.filter(m=>m.supabaseId&&m.type==='成品'&&m.code?.trim()&&!/^S-/i.test(m.code.trim())&&parentIds.has(m.id)).sort((a,b)=>String(a.code).localeCompare(String(b.code),'zh-Hant',{numeric:true}));
+    const compareCode=new Intl.Collator('zh-Hant',{numeric:true}).compare;
+    const items=materials.filter(m=>m.supabaseId&&m.type==='成品'&&m.code?.trim()&&!/^S-/i.test(m.code.trim())&&parentIds.has(m.id)).sort((a,b)=>compareCode(String(a.code),String(b.code)));
     const owner=TOKEN,role=ROLE;
     const valid=()=>host.isConnected&&owner===TOKEN&&role===ROLE&&['vic','manager'].includes(role);
     if(!valid())return;

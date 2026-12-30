@@ -120,6 +120,15 @@ const csp=read('_headers').split('/mes/*')[1].split('Content-Security-Policy: ')
    for(const r of ['production','qc','purchase','warehouse','sales','ai'])await f.call('/api/manager/cases',r,null,403);
    await f.call('/api/manager/cases','manager',{},405);
    assert.equal(await p.locator('.row').count(),3);
+   // A detail click must not discard the list, focus targets or summary cards.
+   assert.equal(await p.evaluate(()=>{
+     const list=[...document.querySelectorAll('#rows .row')],firstCard=document.querySelector('#stats button');
+     const original=document.querySelector('#detail').textContent;
+     list[1].click();
+     const changed=list[1].getAttribute('aria-pressed')==='true'&&document.querySelector('#detail').textContent!==original;
+     list[0].click();
+     return changed&&list.every(b=>b.isConnected)&&firstCard.isConnected&&document.querySelector('#detail').textContent===original&&document.querySelectorAll('#rows [aria-pressed=true]').length===1;
+   }),true);
    assert.match(await detail.innerText(),/SFG-QA-001/);
    const href=label=>detail.getByRole('link',{name:label,exact:true}).getAttribute('href');
    const erpPlan=()=>'https://lematec-erp.pages.dev/?progress=plan&sourceOrder='+f.source.id;

@@ -55,6 +55,8 @@ function setup(orders = []) {
   const staffRoles=html.match(/^const MANAGER_TASK_ROLES=.*$/m)?.[0];
   assert.ok(staffRoles);
   vm.runInContext(staffRoles,ctx);
+  ctx.customers=[];
+  vm.runInContext(html.slice(html.indexOf('function filterOrderSearch('),html.indexOf('function orderSearchBlob(')),ctx);
   ctx.orderSearchBlob=order=>[order.no,order.customer,order.cust,order.matCode,order.product].filter(Boolean).join(' ');
   vm.runInContext(moduleCode, ctx);
   vm.runInContext(html.slice(html.indexOf('function pendingOrderMaterialChecks('),html.indexOf('function renderOrderWorkHint(')),ctx);

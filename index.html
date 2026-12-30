@@ -10458,21 +10458,26 @@ function findOrderCustomer(o){
   })||null;
 }
 // Snapshot per search, so an edit or a role change never reuses stale results.
-function filterOrderSearch(rows,query){
+function filterOrderSearch(rows,query,resolve=orderSearchLookup()){
   const terms=normalizeSearchText(query).split(' ').filter(Boolean);
   if(!terms.length)return [];
+  return rows.filter(o=>{
+    const haystack=normalizeSearchText(orderSearchBlob(o,resolve(o)));
+    return terms.every(term=>haystack.includes(term));
+  });
+}
+function orderSearchLookup(){
   const products=new Map(),matched=new Map();
   for(const m of mats)if(!products.has(m.id))products.set(m.id,m);
   const lookup=customers.map(row=>({row,code:normalizeSearchText(row.code),name:normalizeSearchText(row.name)}));
-  return rows.filter(o=>{
+  return o=>{
     const raw=String(o?.customer||o?.cust||'').trim();
     if(!matched.has(raw)){
       const key=normalizeSearchText(raw);
       matched.set(raw,raw?lookup.find(c=>c.code===key||c.name===key||(c.code&&key.includes(c.code)))?.row:null);
     }
-    const haystack=normalizeSearchText(orderSearchBlob(o,{product:products.get(o.productId),customer:matched.get(raw)}));
-    return terms.every(term=>haystack.includes(term));
-  });
+    return {product:products.get(o.productId),customer:matched.get(raw)};
+  };
 }
 function orderSearchBlob(o,index){
   const prod=index?index.product:mats.find(m=>m.id===o.productId);
@@ -13130,7 +13135,8 @@ function localHealthChecks(){
   const badBom=boms.filter(b=>!b.parentId||!b.childId||!b.qty||b.qty<=0);
   const bomParents=new Set(boms.map(b=>b.parentId).filter(Boolean));
   const sWithoutBom=mats.filter(m=>(normalizeSku(m.code||m.name).startsWith('S-')||m.type==='蝦皮用(S-)')&&!bomParents.has(m.id)&&!getShopeeBomRows(m).length);
-  const badOrders=orders.filter(o=>!o.productId||!mats.find(m=>m.id===o.productId));
+  const knownProductIds=new Set(mats.map(m=>m.id));
+  const badOrders=orders.filter(o=>!o.productId||!knownProductIds.has(o.productId));
   const orderMisusedQcStatus=orders.filter(o=>o.status==='待品檢');
   const readyNoShip=orders.filter(o=>o.status==='待出貨'&&!o.shipDate);
   return {dupCodes,negStock,badBom,sWithoutBom,badOrders,orderMisusedQcStatus,readyNoShip};
@@ -15648,10 +15654,12 @@ function renderProgressOrders(){
   const active=orders.filter(o=>(ROLE!=='production'||erpOrderInProductionScope(o))&&
     erpOrderMatchesType(o,progressOrderType)&&o.status!=='已完成'&&o.status!=='取消');
   const soonDay=taipeiDateKey(new Date(Date.now()+7*86400000));
-  const scoped=active.filter(o=>!progressCenterSearch||searchIncludesAll(orderSearchBlob(o),progressCenterSearch));
+  const scoped=progressCenterSearch?filterOrderSearch(active,progressCenterSearch):active;
   const summary=progressOrderOverview(scoped,today,soonDay);
   const shortage=pendingOrderMaterialChecks(scoped);
   const counts=[['未結案訂單',summary.total,'var(--cyan2)','all'],['待領料',summary.stages['待領料'],'var(--amber)','stage:待領料'],['缺料訂單',shortage.ready?shortage.short:'—','var(--red)','shortage'],['待排程',summary.stages['待排程'],'var(--blue)','stage:待排程'],['生產中',summary.stages['生產中'],'var(--cyan2)','stage:生產中'],['已逾交期',summary.due.overdue,'var(--red)','overdue'],['7 天內交期',summary.due.today+summary.due.soon,'var(--amber)','soon'],['品檢異常',summary.stages['品檢異常'],'var(--red)','qcException'],['未填交期',summary.due.missingDue,'var(--text2)','missingDue']];
+  const compareNumber=new Intl.Collator('zh-Hant',{numeric:true}).compare;
+  const dueDays=new Map(scoped.map(o=>[o,progressDueDay(o.deadline)||'9999-99-99']));
   const filtered=scoped.filter(o=>{
     const due=progressDueBucket(o.deadline,today,soonDay);
     if(progressCenterFilter==='overdue'&&due!=='overdue')return false;
@@ -15668,10 +15676,10 @@ function renderProgressOrders(){
     if(progressCenterFilter.startsWith('stage:')&&o.status!==progressCenterFilter.slice(6))return false;
     return true;
   }).sort((a,b)=>{
-    const ad=progressDueDay(a.deadline)||'9999-99-99',bd=progressDueDay(b.deadline)||'9999-99-99';
+    const ad=dueDays.get(a),bd=dueDays.get(b);
     const due=ad.localeCompare(bd);
     const created=(b.created||'').localeCompare(a.created||'');
-    const number=(a.no||'').localeCompare(b.no||'','zh-Hant',{numeric:true});
+    const number=compareNumber(a.no||'',b.no||'');
     if(progressOrderSort==='new')return created||due||number;
     if(progressOrderSort==='number')return number||due;
     if(progressOrderSort==='quantity')return (Number(b.qty)||0)-(Number(a.qty)||0)||due||number;
@@ -20783,8 +20791,8 @@ function setOrderMobileSort(value){
   if(!['created','no','customer','product','deadline','status'].includes(col)||!['asc','desc'].includes(dir))return;
   SORT.orders={col,dir,type:'str'};renderTab('orders');
 }
-function renderOrderProduct(o){
-  const material=mats.find(m=>m.id===o.productId);
+function renderOrderProduct(o,knownProduct){
+  const material=arguments.length>1?knownProduct:mats.find(m=>m.id===o.productId);
   const name=material?.name||o.product||o.matCode||'品項未填';
   const code=material?.code||o.matCode||'';
   return escapeHtml(name)+(code&&code!==name?`<div style="font-size:.7rem;color:var(--text3);font-family:monospace">${escapeHtml(code)}</div>`:'')+
@@ -20808,9 +20816,10 @@ function _renderOrdersList(tabs, soonOrders=[]){
   const _ordType = ROLE==='production'&&filters.type==='shopee'?'all':filters.type||'all';
   const _ordStatus = filters.status||'all';
   // An explicit source link must never fall back to a similar order number.
+  const resolveOrder=orderSearchLookup();
   const sourceId=filters.sourceOrderId;
   if(sourceId)data=data.filter(o=>canonicalPageId(o.id)===canonicalPageId(sourceId));
-  else if(_ordQ) data=filterOrderSearch(data,_ordQ);
+  else if(_ordQ) data=filterOrderSearch(data,_ordQ,resolveOrder);
   if(_ordType!=='all') data=data.filter(o=>erpOrderMatchesType(o,_ordType));
   if(filters.deadline==='overdue'){
     const today=todayStr();
@@ -20895,11 +20904,11 @@ function _renderOrdersList(tabs, soonOrders=[]){
   <div class="order-mobile-sort"><label for="orderMobileSort">排序</label><select class="inp" id="orderMobileSort" onchange="setOrderMobileSort(this.value)">${[['created','建立日'],['no','訂單號'],['customer','客戶'],['product','品項'],['deadline','交期'],['status','狀態']].map(([key,label])=>['desc','asc'].map(dir=>`<option value="${key}:${dir}" ${(SORT.orders?.col||'created')===key&&(SORT.orders?.dir||'desc')===dir?'selected':''}>${label} ${dir==='desc'?'降冪 ↓':'升冪 ↑'}</option>`).join('')).join('')}</select></div>${pager}<div class="table-wrap">
   <table class="order-list-table"><tr>${TH('orders','created','建立日','str')}${TH('orders','no','訂單號')}${TH('orders','customer','客戶','str')}${TH('orders','product','品項')}<th class="hide-m">數量</th><th class="hide-m">單價</th>${TH('orders','deadline','交期','str')}<th class="hide-m">實際出貨</th>${TH('orders','status','狀態')}${canOperate?'<th>操作</th>':''}</tr>
   ${!data.length?`<tr class="order-empty-row"><td colspan="${canOperate?10:9}" role="status" style="padding:24px;white-space:normal">${!window._coreLoaded?'訂單尚未成功載入，請使用上方同步後再查詢。':orders.length?'目前條件沒有符合訂單；可重設搜尋、狀態與日期條件。':'已載入的訂單清單目前沒有資料。'}${orders.length?'<div style="margin-top:10px"><button class="btn btn-ghost btn-sm" onclick="resetOrderListFilters()">清除全部條件並顯示訂單</button></div>':''}</td></tr>`:''}
-  ${page.rows.map(o=>{const reportId=orderReportKey(o);return`<tr data-order-list-row data-row-key="${escapeHtml(o.id)}" data-order-report-id="${escapeHtml(reportId||'')}">
+  ${page.rows.map(o=>{const info=resolveOrder(o),reportId=orderReportKey(o);return`<tr data-order-list-row data-row-key="${escapeHtml(o.id)}" data-order-report-id="${escapeHtml(reportId||'')}">
     <td data-label="建立日" style="font-family:monospace;font-size:0.625rem;color:var(--text3)">${o.created||'—'}</td>
     <td data-label="訂單號" style="font-family:monospace;color:var(--text);font-size:0.6875rem;font-weight:600">${escapeHtml(o.no||'—')}<div><button class="btn btn-ghost btn-xs" onclick="openOrderTimeline('${o.id}')" aria-label="查看訂單完整進度" title="查看完整時間軸與原始紀錄">完整進度</button>${floorWorkOrderLink(o)}${floorProductionHistoryLink(o)}${isSfgProductionOrder(o)?shortageSourceOrderLink(o.note):''}${['vic','manager','production','warehouse','purchase','sales'].includes(ROLE)&&!isShopeeProductionOrder(o)?`<button class="btn btn-ghost btn-xs" onclick="viewAssemblyAllocation('${o.id}')">${isSfgProductionOrder(o)?'關聯訂單':'組立來源'}</button>`:''}</div><div class="order-overdue-links" data-overdue-links></div></td>
-    <td data-label="客戶" style="font-size:0.6875rem;font-family:${(o.orderType==='國外'||o.orderType==='overseas'||!o.orderType)?'var(--f-mono)':'var(--f-ui)'}">${escapeHtml(orderCustomerLabel(o))}</td>
-    <td data-label="品項" style="font-size:0.75rem;font-weight:600">${renderOrderProduct(o)}<div class="m-only order-mobile-detail">數量：${o.qty||0}${o.unitPrice!==null&&o.unitPrice!==undefined?'｜單價：'+formatOptionalMoney(o.unitPrice):''}｜交期：${o.deadline||'—'}${o.shipDate?'｜出貨：'+o.shipDate:''}</div></td>
+    <td data-label="客戶" style="font-size:0.6875rem;font-family:${(o.orderType==='國外'||o.orderType==='overseas'||!o.orderType)?'var(--f-mono)':'var(--f-ui)'}">${escapeHtml(orderCustomerLabel(o,info.customer))}</td>
+    <td data-label="品項" style="font-size:0.75rem;font-weight:600">${renderOrderProduct(o,info.product)}<div class="m-only order-mobile-detail">數量：${o.qty||0}${o.unitPrice!==null&&o.unitPrice!==undefined?'｜單價：'+formatOptionalMoney(o.unitPrice):''}｜交期：${o.deadline||'—'}${o.shipDate?'｜出貨：'+o.shipDate:''}</div></td>
     <td class="hide-m" style="font-family:monospace">${o.qty}</td>
     <td class="hide-m" style="font-family:monospace">${formatOptionalMoney(o.unitPrice)}</td>
     <td data-label="交期" style="font-family:monospace;font-size:0.6875rem">${o.deadline||'—'}</td>
@@ -23421,6 +23430,8 @@ function renderInbound(){
   const cancelSelected=inboundCancelSelection();
   const cancelRows=canAdd?inbounds.filter(i=>cancelSelected.has(i.id)&&canCancelInbound(i)):[];
   const cancelPage=canAdd?pageRows.filter(canCancelInbound):[];
+  const materialIndex=new Map();
+  for(const m of mats)if(!materialIndex.has(m.id))materialIndex.set(m.id,m);
   return _notionBar + '<div id="inboundReadNotice">' + renderOperationalReadNotice('inbounds','入料',readState) + (fallback?'<div class="info-warn" role="status">目前顯示 Notion 唯讀備援；新增及重新提交入料暫停。請使用右上角同步，恢復 Supabase 主資料後再操作。</div>':'') + '</div>' + `<div class="operational-toolbar" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap">
     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
       <input class="inp" id="inboundSearch" aria-label="搜尋入料單" style="width:min(320px,85vw);padding:6px 9px;font-size:.75rem" placeholder="單號、料號、供應商；空白分隔多條件" value="${escapeHtml(filters.q||'')}" oninput="updateInboundSearch(this)" oncompositionstart="this._composing=true" oncompositionend="this._composing=false;updateInboundSearch(this)">
@@ -23436,7 +23447,7 @@ function renderInbound(){
   <div class="panel"><div class="panel-hdr"><span class="panel-title">入料單 <span class="badge">${data.length}</span></span><span style="font-size:.7rem;color:var(--text3)">已載入 ${inbounds.length} 筆 · 符合 ${data.length} 筆 · 第 ${filters.page}/${pageCount} 頁；搜尋範圍為已載入資料</span></div>
   ${!data.length?`<div class="loading-row">${inbounds.length?'此篩選條件沒有入料記錄':'尚無入料記錄'}<div style="margin-top:8px"><button class="btn btn-ghost btn-sm" onclick="resetInboundFilters()">清除篩選並顯示全部</button></div></div>`:`<div class="inbound-mobile-sort"><label for="inboundMobileSort">排序</label><select class="inp" id="inboundMobileSort" onchange="setInboundMobileSort(this.value)"><option value="" ${typeof SORT==='undefined'||!SORT.inbound?'selected':''}>原始順序</option>${[['no','入料單號'],['qty','數量'],['supplier','供應商'],['date','日期'],['qcStatus','品管'],['stStatus','入庫']].map(([key,label])=>['desc','asc'].map(dir=>`<option value="${key}:${dir}" ${typeof SORT!=='undefined'&&SORT.inbound?.col===key&&SORT.inbound?.dir===dir?'selected':''}>${label} ${dir==='desc'?'降冪 ↓':'升冪 ↑'}</option>`).join('')).join('')}</select></div><div class="table-wrap"><table class="inbound-list-table">
   <tr>${canAdd?`<th><input type="checkbox" aria-label="全選本頁可取消入料" ${cancelPage.length&&cancelPage.every(i=>cancelSelected.has(i.id))?'checked':''} ${!cancelPage.length?'disabled':''} onchange="toggleInboundCancelPage(this.checked)"></th>`:''}${TH('inbound','no','入料單號')}<th>料件</th>${TH('inbound','qty','數量','num')}${TH('inbound','supplier','供應商','str','hide-m')}${TH('inbound','date','日期','str','hide-m')}${TH('inbound','qcStatus','品管')}${TH('inbound','stStatus','入庫','str','hide-m')}<th>操作</th></tr>
-  ${pageRows.map(i=>{const mat=mats.find(m=>m.id===i.matId);const canResubmit=canAdd&&i.qcStatus==='品檢不合格'&&/^退回/.test(i.stStatus||'');return`<tr>${canAdd?`<td data-label="選取">${canCancelInbound(i)?`<input type="checkbox" aria-label="選取 ${escapeHtml(i.no)}" data-id="${escapeHtml(i.id)}" ${cancelSelected.has(i.id)?'checked':''} onchange="toggleInboundCancelSelection(this.dataset.id,this.checked)">`:'—'}</td>`:''}<td data-label="入料單號" style="font-family:monospace;color:var(--text);font-size:0.6875rem">${escapeHtml(i.no||'')}</td><td data-label="料件" style="font-size:0.6875rem">${escapeHtml(i.matCode||mat?.code||i.matName||mat?.name||'—')}${(i.matCode||mat?.code)&&(i.matName||mat?.name)&&(i.matName||mat?.name)!==(i.matCode||mat?.code)?`<div style="font-size:.625rem;color:var(--text3)">${escapeHtml(i.matName||mat?.name)}</div>`:''}${renderInboundNote(i.note)}${shortageSourceOrderLink(i.note)}</td><td data-label="數量" style="font-family:monospace">${Number(i.qty)||0}</td><td data-label="供應商" class="hide-m" style="font-size:0.6875rem">${escapeHtml(i.supplier||'—')}</td><td data-label="日期" class="hide-m" style="font-family:monospace;font-size:0.6875rem">${escapeHtml(i.date||'—')}</td><td data-label="品管">${pill(i.qcStatus)}</td><td data-label="入庫" class="hide-m">${pill(i.stStatus)}</td><td data-label="操作"><button type="button" class="btn btn-ghost btn-sm" data-inbound-id="${escapeHtml(i.id)}" onclick="openInboundRecordDetails(this.dataset.inboundId)">查看明細</button>${canResubmit?`<button class="btn btn-yellow btn-sm" onclick="openResubmitInbound('${i.id}')">重新提交</button>`:'' }${canAdd&&canCancelInbound(i)?`<button class="btn btn-red btn-sm" data-id="${escapeHtml(i.id)}" onclick="openCancelInbound(this.dataset.id)">取消入料</button>`:'' }${!canResubmit&&!(canAdd&&canCancelInbound(i))?'—':''}</td></tr>`;}).join('')}
+  ${pageRows.map(i=>{const mat=materialIndex.get(i.matId);const canResubmit=canAdd&&i.qcStatus==='品檢不合格'&&/^退回/.test(i.stStatus||'');return`<tr>${canAdd?`<td data-label="選取">${canCancelInbound(i)?`<input type="checkbox" aria-label="選取 ${escapeHtml(i.no)}" data-id="${escapeHtml(i.id)}" ${cancelSelected.has(i.id)?'checked':''} onchange="toggleInboundCancelSelection(this.dataset.id,this.checked)">`:'—'}</td>`:''}<td data-label="入料單號" style="font-family:monospace;color:var(--text);font-size:0.6875rem">${escapeHtml(i.no||'')}</td><td data-label="料件" style="font-size:0.6875rem">${escapeHtml(i.matCode||mat?.code||i.matName||mat?.name||'—')}${(i.matCode||mat?.code)&&(i.matName||mat?.name)&&(i.matName||mat?.name)!==(i.matCode||mat?.code)?`<div style="font-size:.625rem;color:var(--text3)">${escapeHtml(i.matName||mat?.name)}</div>`:''}${renderInboundNote(i.note)}${shortageSourceOrderLink(i.note)}</td><td data-label="數量" style="font-family:monospace">${Number(i.qty)||0}</td><td data-label="供應商" class="hide-m" style="font-size:0.6875rem">${escapeHtml(i.supplier||'—')}</td><td data-label="日期" class="hide-m" style="font-family:monospace;font-size:0.6875rem">${escapeHtml(i.date||'—')}</td><td data-label="品管">${pill(i.qcStatus)}</td><td data-label="入庫" class="hide-m">${pill(i.stStatus)}</td><td data-label="操作"><button type="button" class="btn btn-ghost btn-sm" data-inbound-id="${escapeHtml(i.id)}" onclick="openInboundRecordDetails(this.dataset.inboundId)">查看明細</button>${canResubmit?`<button class="btn btn-yellow btn-sm" onclick="openResubmitInbound('${i.id}')">重新提交</button>`:'' }${canAdd&&canCancelInbound(i)?`<button class="btn btn-red btn-sm" data-id="${escapeHtml(i.id)}" onclick="openCancelInbound(this.dataset.id)">取消入料</button>`:'' }${!canResubmit&&!(canAdd&&canCancelInbound(i))?'—':''}</td></tr>`;}).join('')}
   </table></div>`}
   ${pageCount>1?`<div style="display:flex;justify-content:flex-end;align-items:center;gap:8px;padding:10px 14px"><button class="btn btn-ghost btn-xs" ${filters.page===1?'disabled':''} onclick="changeInboundPage(-1)">上一頁</button><span style="font-size:.75rem">${filters.page} / ${pageCount}</span><button class="btn btn-ghost btn-xs" ${filters.page===pageCount?'disabled':''} onclick="changeInboundPage(1)">下一頁</button></div>`:''}
   </div></div>`;
@@ -28047,6 +28058,8 @@ function renderQCTab(){
   if(QC_SUB==='pending'){
     if(!inboundState.ready)return qcBrief+_notionBar+tabs+renderQCBatchResult()+renderOperationalReadPlaceholder('inbounds','入料待品檢',inboundState);
     const notice=renderQCBatchResult()+renderOperationalReadNotice('inbounds','入料',inboundState)+(inboundFallback?'<div class="info-warn" role="status">目前為 Notion 唯讀備援，通過／退回／批量操作暫停；請先恢復正式入料資料。</div>':'');
+    const materialIndex=new Map();
+    for(const m of mats)if(!materialIndex.has(m.id))materialIndex.set(m.id,m);
     const rows=qcPendingRows('inbound',applySort('qcp',pendingInbound)),toolbar=renderQCPendingToolbar('inbound',rows.length,pendingInbound.length);
     if(!pendingInbound.length) return qcBrief+_notionBar+tabs+notice+toolbar+`<div class="panel operational-results qc-pending-results"><div style="padding:28px;text-align:center;color:var(--text3)">${inboundState.loading||inboundState.error||inboundFallback?'目前快照沒有待檢項目，最新正式狀態仍須確認。':'✅ 目前已載入資料沒有入料待品檢項目'}</div></div>`;
     if(!rows.length)return qcBrief+_notionBar+tabs+notice+toolbar+qcPendingEmpty('inbound');
@@ -28066,7 +28079,7 @@ function renderQCTab(){
       <div class="table-wrap"><table class="qc-work-table">
         <tr>${canInboundQC?`<th style="width:42px"><label style="display:inline-flex;align-items:center;min-height:44px;min-width:32px"><input aria-label="選取目前搜尋全部待檢入料" type="checkbox" onchange="toggleQCBatchInboundAll(this)"></label></th>`:''}${TH('qcp','no','入料單號')}<th>料件</th>${TH('qcp','qty','數量','num')}${TH('qcp','date','日期','str')}<th>操作</th></tr>
         ${rows.map(i=>{
-          const mat=mats.find(m=>m.id===i.matId)||{},code=i.matCode||mat.code||i.matName||mat.name||'—';
+          const mat=materialIndex.get(i.matId)||{},code=i.matCode||mat.code||i.matName||mat.name||'—';
           return `<tr>
             ${canInboundQC?`<td data-label="選取"><label style="display:inline-flex;align-items:center;gap:8px;min-height:44px;min-width:32px"><input aria-label="選取 ${escapeHtml(i.no||'入料單')}" type="checkbox" class="qc-inbound-batch" value="${i.id}" onchange="updateQCBatchButton()"><span class="m-only">勾選此筆</span></label></td>`:''}
             <td data-label="入料單號" style="font-family:monospace">${escapeHtml(i.no||'—')}</td>
