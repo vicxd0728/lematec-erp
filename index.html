@@ -2635,6 +2635,7 @@ function resolveOrderPickPlan(o){
 }
 function canMoveOrderStatus(oldStatus,newStatus,o){
   if(oldStatus===newStatus) return {ok:true,msg:''};
+  if(o?.shipments?.length&&!(oldStatus==='待出貨'&&newStatus==='已完成'))return {ok:false,msg:'已有出貨批次，請從原單核對出貨紀錄'};
   if(o&&!isShopeeProductionOrder(o)){
     if(['待領料','待排程'].includes(newStatus))return {ok:false,msg:'請依原領料單完成領料或核對回料狀態'};
     if(newStatus==='生產中'&&oldStatus==='待排程'){
@@ -2701,6 +2702,9 @@ async function doUpdateStatus(id, s, opts={}){
     catch(e){showToast('組立狀態檢查失敗：'+e.message,'err');return;}
   }
   const oldStatus = o?.status||'';
+  if(oldStatus==='待出貨'&&s==='已完成'&&!isSfgProductionOrder(o)&&!isShopeeProductionOrder(o)){
+    openShipOrderModal(id);return;
+  }
   const rule=canMoveOrderStatus(oldStatus,s,o);
   if(!rule.ok){
     showToast(rule.msg,'warn');
@@ -2741,56 +2745,135 @@ async function doUpdateStatus(id, s, opts={}){
   }catch(e){ showToast('❌ '+e.message,'err'); }
 }
 
+function shipmentProgress(o){
+  const rows=o.shipments||[];
+  const shipped=rows.reduce((n,r)=>n+r.qty,0);
+  return {rows,shipped,left:Number(o.qty)-shipped};
+}
+function readShipmentRows(props){
+  const raw=(props['出貨批次']?.rich_text||[]).map(t=>t.plain_text??t.text?.content).join('');
+  if(!raw)return [];
+  try{
+    const rows=JSON.parse(raw);
+    if(Array.isArray(rows)&&rows.every(r=>r&&Number.isSafeInteger(r.qty)&&r.qty>0&&typeof r.day==='string'))return rows;
+  }catch{}
+  return null;
+}
+function shipmentHistory(o,compact=false){
+  if(o.shipments===null)return '<span class="work-caption">出貨紀錄待核對</span>';
+  if(!o.shipments?.length)return '';
+  const {rows,shipped,left}=shipmentProgress(o);
+  return `<details style="white-space:normal;overflow-wrap:anywhere;margin:6px 0">
+    <summary style="cursor:pointer;color:var(--cyan2)">${compact?'查看出貨紀錄':`已出 ${shipped} · 剩 ${left}`}（${rows.length} 批）</summary>
+    ${rows.map((r,i)=>`<div style="padding:6px 0">第 ${i+1} 批 · ${escapeHtml(r.day)} · ${r.qty} 件<br>${escapeHtml(({sales:'業務',warehouse:'倉管',purchase:'採購',manager:'廠長',vic:'Vic'})[r.role]||'經辦')} ${escapeHtml(r.note||'')}</div>`).join('')}</details>`;
+}
 function openShipOrderModal(id){
-  if(denyViewOnlyAction()) return;
+  if(denyViewOnlyAction())return;
   const o=orders.find(x=>x.id===id);
-  if(!o){showToast('找不到訂單','err');return;}
-  if(o.status!=='待出貨'||isSfgProductionOrder(o)||isShopeeProductionOrder(o)){
-    showToast('這張訂單目前不能填寫出貨日，請先確認狀態與訂單類型','warn');return;
+  if(!o||o.status!=='待出貨'||isSfgProductionOrder(o)||isShopeeProductionOrder(o)||!canCompleteShipmentRole()){
+    showToast('請確認原單為待出貨，並使用有出貨權限的角色。','warn');return;
   }
-  const canShip=canCompleteShipmentRole();
-  if(!canShip){showToast('此角色無法填寫出貨日','warn');return;}
-  document.getElementById('modalInner').innerHTML=`<h3>🚚 填寫實際出貨日</h3>
-    <div style="background:var(--bg3);border:1px solid var(--border);border-radius:10px;padding:12px;margin-bottom:14px">
-      <div style="font-family:var(--f-mono);color:var(--cyan2);font-weight:700">${escapeHtml(o.no||'—')}</div>
-      <div style="font-weight:700;margin-top:5px">${escapeHtml(orderProductName(o))} × ${Number(o.qty)||0}</div>
-      <div style="font-size:.78rem;color:var(--text3);margin-top:4px">客戶：${escapeHtml(orderCustomerLabel(o))} / 交期：${escapeHtml(o.deadline||'—')}</div>
-    </div>
-    <div style="margin-bottom:10px">
-      <label class="field-label">實際出貨日</label>
-      <input class="inp" type="date" id="shipActualDate" value="${escapeHtml(o.shipDate||todayStr())}">
-    </div>
-    <div style="margin-bottom:14px">
-      <label class="field-label">備註（選填）</label>
-      <input class="inp" id="shipNote" placeholder="例如：業務確認、船務已安排">
-    </div>
-    <div class="form-actions">
-      <button class="btn btn-ghost" onclick="closeModal()">取消</button>
-      <button class="btn btn-green" onclick="submitShipOrder('${id}')">✅ 出貨完成</button>
-    </div>`;
+  const {left,rows,shipped}=shipmentProgress(o);
+  if(o.shipments===null||!Number.isSafeInteger(left)||left<=0||!o.productId){
+    showToast('原單品項或批次數量不完整，請同步後再查。','err');return;
+  }
+  const host=document.getElementById('modalInner');
+  host.innerHTML=`<h3>登記出貨</h3>
+    <div style="overflow-wrap:anywhere"><b>${escapeHtml(o.no)} · ${escapeHtml(orderProductName(o))}</b><br>${escapeHtml(orderCustomerLabel(o))}</div>
+    <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:14px 0">
+      <span>總量 <b>${o.qty}</b></span><span>已出 <b>${shipped}</b></span><span>待出 <b style="color:var(--cyan2)">${left}</b></span></div>
+    ${shipmentHistory(o,true)}
+    <form id="shipBatch" style="display:grid;gap:12px" autocomplete="off">
+      <label>實際出貨日<input class="inp" type="date" id="shipActualDate" required min="${escapeHtml(rows.at(-1)?.day||'')}" max="${todayStr()}" value="${todayStr()}"></label>
+      <label>本次出貨數量<input class="inp" type="number" inputmode="numeric" id="shipQty" required min="1" max="${left}" step="1" placeholder="輸入本次件數"></label>
+      <button type="button" class="btn btn-ghost" id="shipAll">填入全部剩餘 ${left} 件</button>
+      <label>本批備註（選填）<input class="inp" id="shipNote" maxlength="160" placeholder="例如物流單號"></label>
+      <div class="info-box info-warn" id="shipFeedback" role="status" aria-live="polite">可分批登記，最後一批才結案。不會再次扣料。</div>
+      <div class="form-actions"><button type="button" class="btn btn-ghost" onclick="closeModal()">關閉</button>
+      <button type="submit" class="btn btn-blue" disabled>登記本批</button></div>
+    </form>`;
+  const form=host.querySelector('#shipBatch'),qty=form.querySelector('#shipQty'),send=form.querySelector('[type=submit]');
+  form.expected=shipped;
+  form.dataset.orderId=id;
+  form.snapshot=JSON.stringify([o.no,o.productId,o.qty]);
+  qty.oninput=()=>{
+    const n=qty.valueAsNumber,valid=Number.isSafeInteger(n)&&n>0&&n<=left;
+    send.disabled=!valid;
+    send.textContent=n===left?'出完並結案':'登記本批';
+    form.querySelector('#shipFeedback').textContent=!valid?`請輸入 1 至 ${left} 的整數。`:
+      n===left?`本次出 ${n} 件，整筆出完後將改為已完成。`:`本次出 ${n} 件，尚餘 ${left-n} 件，原單維持待出貨。`;
+  };
+  form.querySelector('#shipAll').onclick=()=>{qty.value=left;qty.oninput();};
+  // Restore the same operation after a lost response or a tab reload. Never auto-submit.
+  form.receiptKey='erp-shipment:'+ROLE+':'+id;
+  try{
+    const saved=JSON.parse(sessionStorage.getItem(form.receiptKey)||'null');
+    if(saved&&saved.orderId===id&&saved.productId===o.productId&&saved.orderNo===o.no&&saved.total===Number(o.qty)){
+      if(rows.some(r=>r.id===saved.requestId))sessionStorage.removeItem(form.receiptKey);
+      else if(saved.expected===shipped){
+        form.request=saved;
+        qty.value=saved.qty;
+        form.querySelector('#shipActualDate').value=saved.day;
+        form.querySelector('#shipNote').value=saved.note;
+        form.querySelectorAll('input,#shipAll').forEach(el=>el.disabled=true);
+        form.querySelector('#shipFeedback').textContent=`上次 ${saved.qty} 件尚未收到結果。請核對同一批，若尚未登記會續送原申請。`;
+        send.disabled=false;send.textContent='核對同一批';
+      }
+    }
+  }catch{}
+  form.onsubmit=e=>{e.preventDefault();submitShipOrder(id);};
   openModal();
 }
 async function submitShipOrder(id){
-  if(denyViewOnlyAction()) return;
+  if(denyViewOnlyAction())return;
   const o=orders.find(x=>x.id===id);
   if(!o||o.status!=='待出貨'||isSfgProductionOrder(o)||isShopeeProductionOrder(o)||!canCompleteShipmentRole()){
-    showToast('訂單狀態或角色已變更，請重新整理後再操作','warn');return;
+    showToast('訂單或角色已變更，請重新整理。','warn');return;
   }
-  const d=document.getElementById('shipActualDate')?.value||'';
-  const note=(document.getElementById('shipNote')?.value||'').trim();
-  if(!d){showToast('請選擇實際出貨日','warn');return;}
-  showToast('更新出貨資料中...','warn');
+  const form=document.getElementById('shipBatch');
+  if(!form||form.dataset?.orderId!==id||form.busy)return;
+  const msg=form.querySelector('#shipFeedback'),btn=form.querySelector('[type=submit]');
+  const {left,shipped}=shipmentProgress(o);
+  if(form.expected!==shipped||form.snapshot!==JSON.stringify([o.no,o.productId,o.qty])){
+    msg.textContent='原單已更新，請關閉後重新核對。';return;
+  }
+  const qty=form.querySelector('#shipQty').valueAsNumber,day=form.querySelector('#shipActualDate').value;
+  if(!Number.isSafeInteger(qty)||qty<1||qty>left||!day||day>todayStr()){msg.textContent='請核對日期與剩餘件數。';return;}
+  if(!confirm(`${o.no} · ${orderProductName(o)}\n${form.request?'核對並續送同一批。\n':''}${day} 出貨 ${qty} 件，${left===qty?'全部出完，確認結案？':`剩 ${left-qty} 件，確認登記？`}`))return;
+  const role=ROLE,owner=TOKEN;
+  form.request??={orderId:id,requestId:crypto.randomUUID(),productId:o.productId,orderNo:o.no,total:Number(o.qty),
+    qty,expected:shipped,day,note:form.querySelector('#shipNote').value.trim()};
+  const b=form.request;
+  try{sessionStorage.setItem(form.receiptKey,JSON.stringify(b));}catch{}
+  form.busy=true;
+  form.querySelectorAll('input,#shipAll,[type=submit]').forEach(el=>el.disabled=true);
+  msg.textContent='正在核對原單與本批出貨…';
   try{
-    const props={'實際出貨日':{date:{start:d}},'狀態':{select:{name:'已完成'}}};
-    if(note||o?.note)props['業務備註']={rich_text:[{text:{content:[o?.note||'',note?('出貨備註：'+note):''].filter(Boolean).join(' / ')}}]};
-    await updatePage(id,props);
-    closeModal();
-    if(o){o.shipDate=d;o.status='已完成';if(note)o.note=[o.note,note].filter(Boolean).join(' / ');}
-    logUserAction('訂單出貨完成',o?.no||id,'實際出貨日 '+d+(note?' / '+note:''),ROLE);
+    const res=await fetch(PROXY+'/api/orders/ship-batch',{method:'POST',headers:erpWorkerHeaders({'Content-Type':'application/json'}),body:JSON.stringify(b),signal:AbortSignal.timeout(30000)});
+    const data=await res.json();
+    if(role!==ROLE||owner!==TOKEN)return;
+    if(!res.ok&&(data?.code==='order_rejected_before_write'||[400,401,403].includes(res.status))){
+      try{sessionStorage.removeItem(form.receiptKey);}catch{}
+      msg.textContent=data.error+' 請關閉後同步原單。';return;
+    }
+    if(!res.ok||!data.ok||data.orderId!==id||data.requestId!==b.requestId||!Array.isArray(data.rows)||
+       !data.rows.some(r=>r.id===b.requestId&&r.qty===qty&&r.day===day)||data.rows.reduce((a,r)=>a+r.qty,0)!==data.shipped||
+       data.remaining!==b.total-data.shipped||data.remaining<0||data.status!==(data.remaining?'待出貨':'已完成'))throw Error();
+    try{sessionStorage.removeItem(form.receiptKey);}catch{}
+    form.confirmed=true;
+    if(!data.remaining&&!data.replayed)logUserAction('訂單出貨完成',o.no||id,`實際出貨日 ${day} / 共 ${data.rows.length} 批 / 原單 ${id}`+(b.note?' / '+b.note:''),ROLE);
+    const target=orders.find(x=>x.id===id);
+    if(target&&shipmentProgress(target).shipped<=data.shipped)Object.assign(target,{shipments:data.rows,status:data.status,shipDate:data.shipDate});
+    if(form.isConnected)closeModal();
+    const result=`已登記 ${qty} 件，累計 ${data.shipped} 件，${data.remaining?`剩 ${data.remaining} 件待出貨`:'已全部出完'}`;
+    showToast(result,'ok',7000);
     renderTab(CURRENT_TAB);
-    showToast('✅ 已完成出貨，日期：'+d,'ok');
     setTimeout(()=>refreshAffectedData({core:true,label:'出貨資料已更新'}).catch(()=>{}),300);
-  }catch(e){showToast('❌ '+e.message,'err');}
+  }catch{
+    if(form.confirmed){showToast('出貨已登記，畫面更新失敗。請同步原單，勿重送。','warn',8000);return;}
+    msg.textContent='本批結果未確認。請核對同一批，若尚未登記會續送原申請。不要另外開單。';
+    form.busy=false;btn.disabled=false;btn.textContent='核對同一批';
+  }
 }
 
 
@@ -7323,7 +7406,7 @@ function notionRetryDelay(attempt){
 async function notionProxyRequest(payload,actionLabel='Notion API'){
   let lastData=null,lastText='';
   let orderOperationStorageKey='';
-  const guardedFields=['狀態','訂購數量','成品','訂單類型'];
+  const guardedFields=['狀態','訂購數量','成品','訂單類型','出貨批次','實際出貨日','訂單號','客戶名稱'];
   const mayBeOrderWrite=String(payload?.method||'').toUpperCase()==='PATCH'&&/^(?:pages|blocks)\/(?:[0-9a-f]{32}|[0-9a-f-]{36})$/i.test(String(payload?.endpoint||'').split('?')[0])&&
     (payload?.body?.archived===true||payload?.body?.in_trash===true||guardedFields.some(field=>Object.hasOwn(payload?.body?.properties||{},field)));
   if(mayBeOrderWrite&&!payload.erp_operation_id){
@@ -9196,6 +9279,7 @@ async function loadCoreEssentials({force=false,initialInventory=false}={}){
       unitPrice:p.properties?.['產品單價']?.number??null,
       deadline:p.properties?.['交期']?.date?.start||'',
       shipDate:p.properties?.['實際出貨日']?.date?.start||p.properties?.['出貨日']?.date?.start||'',
+      shipments:p.properties?.['出貨批次']?readShipmentRows(p.properties):[],
       status:p.properties?.['狀態']?.select?.name||'',
       note:getRichText(p.properties,'業務備註'),
       orderType:p.properties?.['訂單類型']?.select?.name||'',
@@ -13215,7 +13299,7 @@ function renderHealthCheck(){
     ${renderHealthList('S-料號無 BOM',h.sWithoutBom,'S-料號都有可用 BOM 或備註規則',m=>`<div style="padding:10px 12px;border-bottom:1px solid var(--border)"><b>${m.code||m.name}</b><div style="font-size:.76rem;color:var(--text3)">${m.name}</div></div>`)}
     ${renderHealthList('訂單成品關聯異常',h.badOrders,'訂單都有關聯成品',o=>compactOrderCard(o))}
     ${renderHealthList('訂單誤用待品檢',h.orderMisusedQcStatus,'沒有訂單誤用入料狀態',o=>`<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 12px;border-bottom:1px solid var(--border)"><div><b>${escapeHtml(o.no||'—')}</b><div style="font-size:.76rem;color:var(--text3)">${escapeHtml(orderProductName(o)||'—')} / 目前狀態：待品檢，應改為待檢驗</div></div><button class="btn btn-green btn-xs" onclick="repairOrderMisusedQcStatus()">一鍵修正</button></div>`)}
-    ${renderHealthList('待出貨未填日期',h.readyNoShip,'待出貨訂單皆可填實際出貨日',o=>compactOrderCard(o,`<button class="btn btn-green btn-xs" onclick="openShipOrderModal('${o.id}')">填日期</button>`))}
+    ${renderHealthList('待出貨未填日期',h.readyNoShip,'待出貨訂單皆可填實際出貨日',o=>compactOrderCard(o,`<button class="btn btn-green btn-xs" onclick="openShipOrderModal('${o.id}')">登記出貨</button>`))}
   </div>
   <div class="panel" style="margin-top:14px">
     <div class="panel-hdr"><span class="panel-title">重複料號修復<span class="badge">${h.dupCodes.length}</span></span></div>
@@ -20402,13 +20486,13 @@ function _renderOrdersList(tabs, soonOrders=[]){
     <td class="hide-m" style="font-family:monospace">${formatOptionalMoney(o.unitPrice)}</td>
     <td data-label="交期" style="font-family:monospace;font-size:0.6875rem">${o.deadline||'—'}</td>
     <td class="hide-m" style="font-family:monospace;font-size:0.6875rem;color:${o.shipDate?'var(--green2)':'var(--text3)'}">${o.shipDate||'—'}</td>
-    <td data-label="狀態與作業摘要">${pill(o.status)}${isSfgProductionOrder(o)&&stagedPick(o)?'<div class="work-caption">部分已領 · 待補領</div>':renderPendingOrderShortage(shortage.checks.get(o.id))}${o.status==='待領料'&&shortage.checks.has(o.id)?'':renderOrderWorkHint(o)}</td>
+    <td data-label="狀態與作業摘要">${pill(o.status)}${o.shipments?.length||o.shipments===null?shipmentHistory(o):''}${isSfgProductionOrder(o)&&stagedPick(o)?'<div class="work-caption">部分已領 · 待補領</div>':renderPendingOrderShortage(shortage.checks.get(o.id))}${o.status==='待領料'&&shortage.checks.has(o.id)?'':renderOrderWorkHint(o)}</td>
     ${canOperate?`<td data-label="操作"><div class="order-row-actions">
       ${o.status==='待排程'&&isDirectSSale(o)&&!orderNeedsPicking(o)&&(ROLE==='warehouse'||ROLE==='purchase'||isAdminRole())?`<button class="btn btn-green btn-sm" onclick="openPickPreview('${o.id}',true)">核對原領料轉待出貨</button>`:''}
       ${isSfgProductionOrder(o)&&['待領料','待排程','生產中'].includes(o.status)&&(ROLE==='warehouse'||ROLE==='purchase'||isAdminRole())&&
         (stagedPick(o)||!orderActivePickingRecords(o.id).length||sessionStorage.getItem('assembly-issue:'+o.id))?`<button class="btn btn-blue btn-sm" onclick="openComponentIssue('${o.id}')">${stagedPick(o)?'補領':'部分領料'}</button>`:''}
       ${stagedPick(o)&&o.status==='待領料'?`<button class="btn btn-ghost btn-sm" onclick="openPickPreview('${o.id}')">同步領料狀態</button>`:''}
-      ${!stagedPick(o)&&orderNeedsPicking(o)&&(isShopeeProductionOrder(o)?canTransferShopeeStockRole():(ROLE==='warehouse'||ROLE==='purchase'||isAdminRole()))?`<button class="btn btn-green btn-sm" onclick="openPickPreview('${o.id}')">${isShopeeProductionOrder(o)?'轉入蝦皮庫存':isDirectSSale(o)?'領料待出貨':'🗂 領料'}</button>`:''}${o.status==='待出貨'&&canCompleteShipmentRole()?`<button class="btn btn-green btn-sm" onclick="openShipOrderModal('${o.id}')">🚚 出貨</button>`:''}<button class="btn btn-ghost btn-sm" data-status="${escapeHtml(o.status||'')}" onclick="openStatusModal('${o.id}',this.dataset.status)">狀態</button>${isShopeeProductionOrder(o)&&o.status==='生產中'&&canCompleteShopeeProductionRole()?`<button class="btn btn-green btn-sm" onclick="completeShopeeOrder('${o.id}','${o.no}','${o.matCode||o.product||''}',${o.qty||1})" title="完成並入庫">✅ 完成</button>`:''}
+      ${!stagedPick(o)&&orderNeedsPicking(o)&&(isShopeeProductionOrder(o)?canTransferShopeeStockRole():(ROLE==='warehouse'||ROLE==='purchase'||isAdminRole()))?`<button class="btn btn-green btn-sm" onclick="openPickPreview('${o.id}')">${isShopeeProductionOrder(o)?'轉入蝦皮庫存':isDirectSSale(o)?'領料待出貨':'🗂 領料'}</button>`:''}${o.status==='待出貨'&&canCompleteShipmentRole()?`<button class="btn btn-green btn-sm" onclick="openShipOrderModal('${o.id}')">🚚 ${o.shipments?.length?'繼續出貨':'出貨'}</button>`:''}<button class="btn btn-ghost btn-sm" data-status="${escapeHtml(o.status||'')}" onclick="openStatusModal('${o.id}',this.dataset.status)">狀態</button>${isShopeeProductionOrder(o)&&o.status==='生產中'&&canCompleteShopeeProductionRole()?`<button class="btn btn-green btn-sm" onclick="completeShopeeOrder('${o.id}','${o.no}','${o.matCode||o.product||''}',${o.qty||1})" title="完成並入庫">✅ 完成</button>`:''}
       <details class="order-secondary-actions"><summary>編輯／刪除</summary><div><button class="btn btn-ghost btn-sm" onclick="openEditOrder('${o.id}')">編輯訂單</button><button class="btn btn-red btn-sm" data-order-no="${escapeHtml(o.no||'')}" onclick="deleteOrder('${o.id}',this.dataset.orderNo)">刪除訂單</button></div></details>
     </div></td>`:''}
   </tr>`;}).join('')}
@@ -27888,6 +27972,24 @@ async function executeOrderIdentityAction(orderId,action,signature){
   return data;
 }
 function orderIdentityFailure(oid,no,error,action='archive'){
+  // A missing original deduction cannot be recovered by replaying the same request.
+  if(String(error?.message||error).includes('領料顯示已扣料但缺正式憑證')){
+    const host=document.getElementById('modalInner');
+    const rows=completedOrderPickingRows(orderActivePickingRecords(oid));
+    const linked=rows.map(p=>[p.no,p.product,p.qty!=null?`${p.qty} 件`:'',p.status].filter(Boolean).join(' · '));
+    host.innerHTML=`<h3>${action==='reverse_picking'?'回料已暫停':'原單操作已暫停'}</h3>
+      <div role="alert" class="info-box info-warn">查得到領料紀錄，但找不到這張原單的扣庫交易，無法安全計算要補回多少。請勿重複送出或手動加庫存。</div>
+      <p style="overflow-wrap:anywhere"><b>${escapeHtml(no||oid)}</b>${linked.map(line=>`<br>${escapeHtml(line)}`).join('')}</p>
+      <div style="line-height:1.65">
+        <p><b>只想分批出貨？</b> 從待出貨原單按「出貨」填本次件數，不用回料或重開訂單。若已誤送回料，請通知管理者核對並撤回申請。</p>
+        <p><b>實物確實退回？</b> 請倉管核對實收數量，將原單和領料單號交給管理者查核扣庫紀錄。</p>
+      </div>
+      <div class="form-actions"><button class="btn btn-ghost" onclick="closeModal()">關閉</button>
+        <button class="btn btn-blue" data-return-details>查看領料明細</button></div>`;
+    host.querySelector('[data-return-details]').onclick=()=>goToOrderPickingRows(oid);
+    openModal();
+    return;
+  }
   const retry=action.startsWith('reverse_')?`performOrderIdentityReversal(${JSON.stringify(oid)},${JSON.stringify(no)},${JSON.stringify(action)},'續接原作業')`:`deleteOrder(${JSON.stringify(oid)},${JSON.stringify(no)})`;
   document.getElementById('modalInner').innerHTML=`<h3>原單操作未完成</h3><div role="alert" class="info-box info-warn">${escapeHtml(error.message||String(error))}</div><p>訂單：${escapeHtml(no||oid)}。請重新核對原單，勿刪單重建或手動補庫存；重試沿用原交易憑證。</p><div class="form-actions"><button class="btn btn-ghost" onclick="closeModal()">關閉</button><button class="btn btn-blue" onclick="${escapeHtml(retry)}">${action.startsWith('reverse_')?'核對並續接原回料':'重新核對原單'}</button></div>`;
   openModal();
@@ -27901,6 +28003,7 @@ async function performOrderIdentityReversal(oid,no,action,nextActionText){
   const key=canonicalPageId(oid);
   if(_orderIdentityLocks.has(key)){showToast('此原單正在核對，請勿重複點擊','warn');return false;}
   _orderIdentityLocks.add(key);
+  showToast('正在核對原單與扣庫交易…','warn');
   try{
     const audit=await orderIdentityRead(oid);
     const rows=action==='reverse_picking'?buildOrderPickingShortfallRows(audit.rows):buildOrderStockInReversalRows(audit.rows);
@@ -28116,6 +28219,9 @@ function orderReturnRequestNote(pick,orderNo,actionLabel){
 }
 async function submitOrderReturnRequest(oid,no,actionLabel='處理訂單'){
   if(denyViewOnlyAction()) return;
+  if(typeof orders!=='undefined'&&orders.find(o=>o.id===oid)?.shipments?.length){
+    showToast('原單已有出貨紀錄，請勿回料。分批出貨請按原單「出貨」。','warn',8000);return;
+  }
   const rows=completedOrderPickingRows(orderActivePickingRecords(oid));
   if(!rows.length){showToast('找不到已領料的領料單，請同步後重試','err',8000);return;}
   if(rows.some(p=>!p.supabaseId)){showToast('目前領料資料是備援讀取，請先恢復 Supabase 連線後再送出回料申請','err',8000);return;}
@@ -28125,6 +28231,7 @@ async function submitOrderReturnRequest(oid,no,actionLabel='處理訂單'){
     `訂單：${no||oid}`,
     `原因：${actionLabel}`,
     '',
+    '只分批出貨、總量不變時，請按取消。保留原單，不用回料或重新開單。',
     '送出後不會修改庫存；倉管確認實物回來後，系統才會補庫存並完成原本動作。'
   ].join('\n');
   if(!confirm(message)) return;
@@ -28191,6 +28298,7 @@ async function confirmOrderReturnRequestAndContinue(oid,no,actionLabel='處理�
   const cancelAfter=/取消/.test(requestAction);
   const message=[
     `確認實體物料已回到倉庫？`,
+    '若只分批出貨、沒有實物退回，請按取消並通知管理者核對誤送的申請。',
     '',
     `訂單：${no||oid}`,
     `原申請：${requestAction}`,
@@ -28221,7 +28329,8 @@ function openOrderPickingBlockedModal(oid,no,rows,actionLabel='修改訂單'){
     ? (canConfirmReturn?'你可以在確認實物回來後，按下確認已回料並完成原動作。':'申請已送出，業務不用再調庫存；請等倉管確認。')
     : '這一步只送申請，不會修改庫存。';
   document.getElementById('modalInner').innerHTML=`
-    <h3>${hasReturnRequest?'等待倉管確認回料':isDelete?'刪除前需要先回料':'修改前需要先回料'}</h3>
+    <h3>${hasReturnRequest?'回料申請待核對':isDelete?'刪除前需要先回料':'原單已領料，請確認修改原因'}</h3>
+    ${!isDelete&&completed?`<div class="help-box"><b>只想分批出貨？</b> 總量不變請從待出貨原單按「出貨」填本次件數，不要修改訂購數量或申請回料。${hasReturnRequest?'若已誤送，請通知管理者核對申請，倉管先不要確認。':'關閉此視窗即可。'}</div>`:''}
     <div class="info-box info-warn" style="margin-bottom:12px">
       訂單 <b>${escapeHtml(no||oid)}</b> 已經有領料紀錄，不能直接${isDelete?'刪除':'修改'}。${hasReturnRequest?'回料申請已送出，請由倉管確認實體物料回來後，系統才會補庫存並完成原動作。':completed?'業務只需送出回料申請；倉管確認實物回來後，系統才會補庫存並放行下一步。':'請先處理未完成領料單，再修改品項、數量或刪除訂單。'}
     </div>
@@ -28540,7 +28649,8 @@ function openEditOrder(orderId){
       <input class="inp" id="eo_product_search" value="${escapeHtml(productLabel)}" data-selected-value="${escapeHtml(productLabel)}" placeholder="搜尋料號或名稱後點選" oninput="filterEditOrderProductList(this.value)" onfocus="filterEditOrderProductList(this.value)" autocomplete="off">
       <input type="hidden" id="eo_product" value="${escapeHtml(o.productId||'')}">
       <div id="editOrderProductResults" style="display:none;margin-top:6px;max-height:220px;overflow-y:auto;border:1px solid var(--border2);border-radius:10px;background:var(--bg3);box-shadow:0 12px 30px rgba(0,0,0,.35)"></div>
-      <div id="editOrderProductMsg" style="font-size:0.6875rem;color:var(--text3);margin-top:4px;min-height:16px">若已建立領料單，系統會要求先取消或回料後才允許改品項/數量。</div>
+      <div id="editOrderProductMsg" style="font-size:0.75rem;color:var(--text2);margin-top:4px;min-height:16px">已有領料單時，修改品項或總量前須先核對領料。</div>
+      ${o.status==='待出貨'&&!isSfgProductionOrder(o)&&!isShopeeProductionOrder(o)?'<div class="help-box">分批出貨請關閉編輯，從原單按「出貨」或「繼續出貨」填本次件數。保留訂購總量，不需回料。</div>':''}
     </div>
     <div class="form-row" style="margin-bottom:10px">
       <div><label style="font-size:0.625rem;color:var(--text2);display:block;margin-bottom:4px">訂購數量</label><input class="inp" type="number" id="eo_qty" value="${o.qty}" min="1"></div>
@@ -28604,6 +28714,7 @@ async function doEditOrder(orderId){
     const productChanged=canonicalPageId(oldOrder?.productId)!==canonicalPageId(productId);
     const qtyChanged=Number(oldOrder?.qty||0)!==Number(qty);
     if(productChanged||qtyChanged){
+      if(oldOrder?.shipments?.length){showToast('已有出貨批次，不可改品項或總數。請回原單按「繼續出貨」。','warn',8000);return;}
       if(isShopeeProductionOrder(oldOrder)&&oldOrder.status==='已完成')throw new Error('已完成轉庫的蝦皮單不可修改品項或數量，請另開補庫單');
       showToast('檢查此訂單是否已有領料紀錄...','warn');
       const activePicks=await loadOrderPickingGuardRows(orderId);
