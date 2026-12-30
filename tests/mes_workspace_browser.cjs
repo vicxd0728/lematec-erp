@@ -4,6 +4,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_CORE_PATH||'playwright-core');
 const scenario=require('./mes_projection.cjs');
 const out=process.env.QA_SHOTS||fs.mkdtempSync(path.join(require('node:os').tmpdir(),'mes-ui-'));
 fs.mkdirSync(out,{recursive:true});
+const packed=fs.existsSync('manager/index.html')&&fs.existsSync('workstation/index.html');
 const read=name=>fs.readFileSync(name,'utf8');
 const csp=read('_headers').split('/mes/*')[1].split('Content-Security-Policy: ')[1].split(/\r?\n/)[0];
 (async()=>{
@@ -74,12 +75,12 @@ const csp=read('_headers').split('/mes/*')[1].split('Content-Security-Policy: ')
     if(station===s&&u.hostname.endsWith('.lematec-erp.pages.dev'))return route.fulfill({status:302,headers:{location:'https://lematec-erp.pages.dev'+s+u.search}});
     if(u.host==='lematec-erp.pages.dev'){
      if(s==='/mes/'||s==='/manager/'){
-      const h=read(s==='/mes/'?'mes/index.html':'preview/manager/index.html').replace('data-manager-runtime="local"','data-manager-runtime="erp"');
+      const h=read(s==='/mes/'?'mes/index.html':packed?'manager/index.html':'preview/manager/index.html').replace('data-manager-runtime="local"','data-manager-runtime="erp"');
       return route.fulfill({body:h,contentType:'text/html',headers:s==='/mes/'?{'Content-Security-Policy':csp}:{}});
      }
-     if(/^\/(manager|mes)\/(app.js|style.css)$/.test(s))return route.fulfill({path:path.resolve((s.startsWith('/mes/')?'':'preview/')+s.slice(1))});
+     if(/^\/(manager|mes)\/(app.js|style.css)$/.test(s))return route.fulfill({path:path.resolve((packed||s.startsWith('/mes/')?'':'preview/')+s.slice(1))});
      if(s==='/')return route.fulfill({contentType:'text/html',body:read('index.html').replace(/<\/body>\s*<\/html>\s*$/i,()=>boot()+'</body></html>')});
-     if(s==='/workstation/')return route.fulfill({path:path.resolve('erp-workstation-floor.html')});
+     if(s==='/workstation/')return route.fulfill({path:path.resolve(packed?'workstation/index.html':'erp-workstation-floor.html')});
      if(/^\/erp-[a-z-]+\.(js|css)$/.test(s))return route.fulfill({path:path.resolve(s.slice(1))});
     }
     if(req.method()==='OPTIONS')return route.fulfill({headers:{'access-control-allow-origin':'*','access-control-allow-headers':'*'}});
@@ -124,9 +125,10 @@ const csp=read('_headers').split('/mes/*')[1].split('Content-Security-Policy: ')
    assert.equal(await p.evaluate(()=>{
      const list=[...document.querySelectorAll('#rows .row')],firstCard=document.querySelector('#stats button');
      const original=document.querySelector('#detail').textContent;
-     list[1].click();
-     const changed=list[1].getAttribute('aria-pressed')==='true'&&document.querySelector('#detail').textContent!==original;
-     list[0].click();
+     const current=list.find(b=>b.getAttribute('aria-pressed')==='true'),other=list.find(b=>b!==current);
+     other.click();
+     const changed=other.getAttribute('aria-pressed')==='true'&&document.querySelector('#detail').textContent!==original;
+     current.click();
      return changed&&list.every(b=>b.isConnected)&&firstCard.isConnected&&document.querySelector('#detail').textContent===original&&document.querySelectorAll('#rows [aria-pressed=true]').length===1;
    }),true);
    assert.match(await detail.innerText(),/SFG-QA-001/);
