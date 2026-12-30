@@ -7592,33 +7592,57 @@ function limitedDataHint(scope,label){
   if(DATA_LOAD_MODE[scope]==='all') return '';
   const count=DATA_LOAD_COUNT[scope]||0;
   return `<div class="info-box" style="margin:10px 0;display:flex;align-items:center;gap:10px;flex-wrap:wrap;flex:1 1 100%">
+    <span id="history-search-${scope}" role="status">${escapeHtml(window['_'+scope+'SearchHint']||'')}</span>
     <span>⚡ 已先載入近 ${DATA_LOAD_DAYS[scope]||FIRST_LOAD_DAYS} 天與待處理資料，讓第一次開頁更快。目前 ${label} 已載入 <b>${count}</b> 筆。</span>
     <button class="btn btn-ghost btn-sm" onclick="loadFullData('${scope}')">載入全部歷史</button>
   </div>`;
 }
+function historySearchStatus(scope,text){
+  window['_'+scope+'SearchHint']=text;
+  const node=document.getElementById('history-search-'+scope);
+  if(node)node.textContent=text;
+}
 function requestFullDataForSearch(scope,value){
-  const q=String(value||'').trim();
-  if(q.length<2||DATA_LOAD_MODE[scope]==='all'||window[`_${scope}FullLoading`]) return;
-  clearTimeout(window[`_${scope}SearchTimer`]);
-  window[`_${scope}SearchTimer`]=setTimeout(()=>loadFullData(scope,true),450);
+  const q=String(value||'').trim(),key='_'+scope+'SearchTimer';
+  clearTimeout(window[key]);
+  if(DATA_LOAD_MODE[scope]==='all'||window['_'+scope+'FullLoading'])return;
+  if(q.length<2){historySearchStatus(scope,q?'只搜尋已載入的資料，輸入至少 2 個字可查全部歷史。':'');return;}
+  historySearchStatus(scope,'搜尋中… 目前先顯示已載入的結果。');
+  const owner=TOKEN,role=ROLE;
+  window[key]=setTimeout(()=>{
+    if(owner===TOKEN&&role===ROLE&&CURRENT_TAB===scope)loadFullData(scope,true);
+    else historySearchStatus(scope,'');
+  },150);
 }
 async function loadFullData(scope,quiet=false){
-  if(DATA_LOAD_MODE[scope]==='all'||window[`_${scope}FullLoading`]) return;
-  window[`_${scope}FullLoading`]=true;
-  if(!quiet)showToast('載入全部歷史資料中...','warn');
+  if(DATA_LOAD_MODE[scope]==='all'||window['_'+scope+'FullLoading'])return;
+  const owner=TOKEN,role=ROLE;
+  const current=()=>owner===TOKEN&&role===ROLE;
+  clearTimeout(window['_'+scope+'SearchTimer']);
+  window['_'+scope+'FullLoading']=true;
+  historySearchStatus(scope,'搜尋中… 正在讀取歷史資料，結果可能還不完整。');
   try{
-    if(scope==='corders')await loadCorders({mode:'all'});
+    if(scope==='corders')await loadCorders({mode:'all',strict:true,preserveOnError:true,skipAutoComplete:true,stillCurrent:current});
     if(scope==='stocklog'){
-      await loadStockLog({mode:'all'});
+      await loadStockLog({mode:'all',stillCurrent:current,readOnly:true});
+      if(!current())return;
       if(stockLogLoadError)throw new Error(stockLogLoadError);
     }
     if(scope==='notes')await loadNotes({mode:'all'});
-    if(CURRENT_TAB===scope||scope==='stocklog'&&CURRENT_TAB==='stocklog')renderTab(CURRENT_TAB);
-    if(!quiet)showToast(scope==='stocklog'&&stockLogHasMore?'⚠️ 異動紀錄已達 20,000 筆上限，統計仍屬部分資料':'✅ 已載入全部歷史資料',scope==='stocklog'&&stockLogHasMore?'warn':'ok');
+    if(!current())return;
+    historySearchStatus(scope,'');
+    if(CURRENT_TAB===scope){
+      renderTab(CURRENT_TAB);
+      if(scope==='stocklog'&&stockLogHasMore)showToast('異動紀錄已達 20,000 筆上限，以下只顯示部分結果','warn');
+      else showToast(quiet?'歷史資料已載入，搜尋結果已更新':'已載入全部歷史資料','ok');
+    }
   }catch(e){
-    showToast('❌ 載入歷史失敗：'+e.message,'err');
+    if(current()){
+      historySearchStatus(scope,'歷史資料讀取失敗，結果可能不完整，請按「載入全部歷史」重試。');
+      if(CURRENT_TAB===scope)showToast('歷史搜尋未完成，請重新載入全部歷史。','err');
+    }
   }finally{
-    window[`_${scope}FullLoading`]=false;
+    window['_'+scope+'FullLoading']=false;
   }
 }
 async function createPage(dbId,props){
@@ -10264,6 +10288,8 @@ function getOrderSearchDraft(){
 }
 function setOrderSearchDraft(value){
   window._ORDER_SEARCH_DRAFT=String(value||'');
+  const hint=typeof document!=='undefined'&&document.getElementById?.('orderQueryHint');
+  if(hint)hint.textContent=window._ORDER_SEARCH_DRAFT.trim()!==getOrderFilters().q?'按 Enter 或「搜尋」更新結果':'';
 }
 function applyOrderSearch(value){
   globalThis.erpUsage?.click('orderSearch');
@@ -10297,6 +10323,7 @@ function applyCorderSearch(value){
   renderTab('corders');
 }
 function clearCorderSearch(){
+  requestFullDataForSearch('corders','');
   setCorderSearchDraft('');
   window._CO_Q='';
   renderTab('corders');
@@ -10366,6 +10393,7 @@ function applyStockLogSearch(value){
   renderTab('stocklog');
 }
 function clearStockLogSearch(){
+  requestFullDataForSearch('stocklog','');
   const f=getStockLogFilters();
   f.q='';
   f.draft='';
@@ -10393,8 +10421,10 @@ function updateOrderFilter(key,value,focusId=''){
     }
   };
   if(focusId){
+    const hint=document.getElementById('orderQueryHint');
+    if(hint)hint.textContent='搜尋中…';
     clearTimeout(window._orderFilterTimer);
-    window._orderFilterTimer=setTimeout(render,0);
+    window._orderFilterTimer=setTimeout(render,24);
   }else{
     render();
   }
@@ -10421,11 +10451,28 @@ function findOrderCustomer(o){
     return code===key||name===key||(code&&key.includes(code));
   })||null;
 }
-function orderSearchBlob(o){
-  const prod=mats.find(m=>m.id===o.productId);
-  const customer=findOrderCustomer(o);
+// Snapshot per search, so an edit or a role change never reuses stale results.
+function filterOrderSearch(rows,query){
+  const terms=normalizeSearchText(query).split(' ').filter(Boolean);
+  if(!terms.length)return [];
+  const products=new Map(),matched=new Map();
+  for(const m of mats)if(!products.has(m.id))products.set(m.id,m);
+  const lookup=customers.map(row=>({row,code:normalizeSearchText(row.code),name:normalizeSearchText(row.name)}));
+  return rows.filter(o=>{
+    const raw=String(o?.customer||o?.cust||'').trim();
+    if(!matched.has(raw)){
+      const key=normalizeSearchText(raw);
+      matched.set(raw,raw?lookup.find(c=>c.code===key||c.name===key||(c.code&&key.includes(c.code)))?.row:null);
+    }
+    const haystack=normalizeSearchText(orderSearchBlob(o,{product:products.get(o.productId),customer:matched.get(raw)}));
+    return terms.every(term=>haystack.includes(term));
+  });
+}
+function orderSearchBlob(o,index){
+  const prod=index?index.product:mats.find(m=>m.id===o.productId);
+  const customer=index?index.customer:findOrderCustomer(o);
   return [
-    o.no,o.cust,o.customer,orderCustomerLabel(o),
+    o.no,o.cust,o.customer,orderCustomerLabel(o,customer),
     customer?.name,customer?.code,customer?.region,customer?.area,
     o.product,o.matCode,prod?.name,prod?.code,
     o.orderType,o.status,o.deadline,o.shipDate,o.note
@@ -13493,7 +13540,7 @@ function mapSupabaseStockRows(rows){
     source: r.source||'Supabase'
   }));
 }
-async function loadWorkerStockLog(mode='recent',days=FIRST_LOAD_DAYS){
+async function loadWorkerStockLog(mode='recent',days=FIRST_LOAD_DAYS,stillCurrent){
   const pageLimit=500;
   const maxRows=20000;
   const rows=[];
@@ -13512,6 +13559,7 @@ async function loadWorkerStockLog(mode='recent',days=FIRST_LOAD_DAYS){
     try{data=text?JSON.parse(text):null;}catch{data={error:text};}
     if(!res.ok||data?.error) throw new Error(data?.error||text||`HTTP ${res.status}`);
     if(!Array.isArray(data?.rows))throw new Error('庫存異動資料格式異常，請重新讀取');
+    if(stillCurrent&&!stillCurrent())return [];
     rows.push(...data.rows);
     hasMore=data?.has_more===true;
     if(hasMore){
@@ -13527,11 +13575,14 @@ async function loadStockLog(options={}){
   const mode=options.mode||DATA_LOAD_MODE.stocklog||'recent';
   const days=Number(options.days)||DATA_LOAD_DAYS.stocklog||FIRST_LOAD_DAYS;
   try{
-    stockLogs=await loadWorkerStockLog(mode,days);
+    const result=await loadWorkerStockLog(mode,days,options.stillCurrent);
+    if(options.stillCurrent&&!options.stillCurrent())return;
+    stockLogs=result;
     stockLogLoadError='';
     markDataLoadMode('stocklog',mode,stockLogs.length,days);
-    void flushPendingStockLogs({quiet:true});
+    if(!options.readOnly)void flushPendingStockLogs({quiet:true});
   }catch(e){
+    if(options.stillCurrent&&!options.stillCurrent())return;
     console.warn('loadStockLog error:',e);
     stockLogLoadError=e?.message||String(e);
     if(!stockLogs.length) stockLogs=[];
@@ -20556,12 +20607,12 @@ function renderOrders(){
   return _renderOrderCalendar(tabs);
 }
 
-function orderCustomerLabel(o){
+function orderCustomerLabel(o,knownCustomer){
   const raw=String(o?.customer||o?.cust||'').trim();
   if(!raw) return '—';
   const isDomestic=o?.orderType==='國內'||o?.orderType==='domestic';
   if(isDomestic) return raw;
-  const c=findOrderCustomer(o);
+  const c=arguments.length>1?knownCustomer:findOrderCustomer(o);
   return c?.code||raw;
 }
 function shortageSourceOrderFromNote(note){
@@ -20753,7 +20804,7 @@ function _renderOrdersList(tabs, soonOrders=[]){
   // An explicit source link must never fall back to a similar order number.
   const sourceId=filters.sourceOrderId;
   if(sourceId)data=data.filter(o=>canonicalPageId(o.id)===canonicalPageId(sourceId));
-  else if(_ordQ) data=data.filter(o=>searchIncludesAll(orderSearchBlob(o),_ordQ));
+  else if(_ordQ) data=filterOrderSearch(data,_ordQ);
   if(_ordType!=='all') data=data.filter(o=>erpOrderMatchesType(o,_ordType));
   if(filters.deadline==='overdue'){
     const today=todayStr();
@@ -20798,6 +20849,7 @@ function _renderOrdersList(tabs, soonOrders=[]){
         onkeydown="if(event.key==='Enter'&&!this._composing&&this.dataset.composing!=='1'&&!(event&&event.isComposing)){event.preventDefault();applyOrderSearch(this.value)}"
         style="min-width:180px">
       <button class="btn btn-blue btn-sm" onclick="applyOrderSearch()">搜尋</button>
+      <small role="status" id="orderQueryHint">${_ordDraft.trim()!==_ordQ?'按 Enter 或「搜尋」更新結果':_ordQ?'符合篩選 '+data.length+' 筆':''}</small>
       ${_ordQ?`<button class="btn btn-ghost btn-sm" onclick="clearOrderSearch()">清除</button>`:''}
       </div>
       <select class="inp" id="ordTypeFilter" onchange="updateOrderFilter('type',this.value)">
@@ -22542,6 +22594,7 @@ function _invFilter(key, val, field){
   _invRender(['q','stockMin','stockMax'].includes(key));
 }
 function inventoryPending(busy){
+  if(typeof searchFeedback==='function')searchFeedback(document.getElementById('inv_q'),busy);
   for(const id of ['invResults','invResultSummary','invQuickFilters']){
     const region=document.getElementById(id);
     if(!region)continue;
@@ -22920,7 +22973,25 @@ function refreshOperationalListRegions(ids,render){
   targets.forEach((node,index)=>node.replaceChildren(...replacements[index].childNodes));
   return true;
 }
+function searchFeedback(input,busy){
+  if(!input?.isConnected||!input.parentElement||!input.insertAdjacentElement)return;
+  let status=document.getElementById(input.id+'Pending');
+  if(!busy){status?.remove();return;}
+  if(!status){
+    status=document.createElement('small');
+    status.id=input.id+'Pending';
+    status.setAttribute('role','status');
+    const parent=input.parentElement;
+    if(getComputedStyle(parent).position==='static')parent.style.position='relative';
+    status.style.cssText='position:absolute;z-index:5;background:#13374b;color:#fff;border-radius:6px;padding:3px 9px;font-size:14px;white-space:nowrap;pointer-events:none';
+    status.style.left=input.offsetLeft+'px';
+    status.style.top=(input.offsetTop+input.offsetHeight+2)+'px';
+    input.insertAdjacentElement('afterend',status);
+  }
+  status.textContent=input._composing?'輸入中…':'搜尋中…';
+}
 function operationalListBusy(input,busy){
+  if(typeof searchFeedback==='function')searchFeedback(input,busy);
   const regions=input.id==='pickingSearch'?['pickingOverview','pickingStatusFilters','pickingResults']:
     input.id==='inboundSearch'?['inboundStatusCounts','inboundResults']:['fullBomAuditResults'];
   for(const id of regions){
@@ -22938,10 +23009,11 @@ function queueOperationalSearch(input){
 function flushOperationalSearch(input){
   clearTimeout(input._listTimer);
   if(!input.isConnected||input._composing||document.getElementById(input.id)!==input)return;
-  if(input.id==='pickingSearch')updatePickingSearch(input,true);
-  else if(input.id==='inboundSearch')updateInboundSearch(input,true);
-  else setFullBomAuditFilter('q',input.value);
-  operationalListBusy(input,false);
+  try{
+    if(input.id==='pickingSearch')updatePickingSearch(input,true);
+    else if(input.id==='inboundSearch')updateInboundSearch(input,true);
+    else setFullBomAuditFilter('q',input.value);
+  }finally{operationalListBusy(input,false);}
 }
 function pickingSearchRows(rows,query,index){
   const q=String(query||'').normalize('NFKC').trim().toLocaleLowerCase();
@@ -32433,6 +32505,7 @@ async function loadCorders(options={}){
     const mode=options.mode||DATA_LOAD_MODE.corders||'recent';
     const days=Number(options.days)||DATA_LOAD_DAYS.corders||FIRST_LOAD_DAYS;
     const r=await dbQueryAll(DB.corders,mode==='all'?{}:{filter:corderRecentFilter(days)});
+    if(options.stillCurrent&&!options.stillCurrent())return;
     window.corders=r.map(mapCorderPage);
     window._cordersLoaded=true;
     window._cordersLoadedAt=Date.now();
@@ -32440,7 +32513,8 @@ async function loadCorders(options={}){
     try{await loadCorderReversalPending();window._corderReversalLoadError='';}catch(e){window._corderReversalLoadError=e.message;}
     if(!options.skipAutoComplete&&!isViewOnly()&&!window._corderReversalLoadError)await autoCompleteCordersAfter7Days();
   }catch(e){
-    window._cordersLoaded=false;window.corders=[];console.warn('loadCorders 失敗:',e);
+    if(!options.preserveOnError){window._cordersLoaded=false;window.corders=[];}
+    console.warn('loadCorders 失敗:',e);
     if(options.strict)throw e;
   }
 }
