@@ -1298,6 +1298,7 @@
       main.append(element('h3',source.number+' · '+(source.sku||'料件待核對')),
         element('p',orderKinds[source.kind]+' · ERP '+source.erpStatus),
         element('p','訂購 '+(source.planned??'—')+' 件 · 交期 '+(source.due||'未填')));
+      appendArrivals(main,source);
       instructions();
       if(floor){
         renderProductionDays(main,source,detail.linkedQuantity??batches.reduce((total,batch)=>total+batch.quantity,0));
@@ -1318,6 +1319,7 @@
       }
       identity.append(title);
     }else identity.append(element('h3',source.number+' · '+(source.sku||'料件待核對')));
+    appendArrivals(identity,source);
     const orderMeta=floor?element('div','','ws-identity-meta'):identity;
     const quantitySummary=' · 累計 '+finished+'／'+(source.planned??'—')+' 件'+
       (Number.isFinite(source.planned)?' · 剩 '+Math.max(0,source.planned-finished)+' 件':'');

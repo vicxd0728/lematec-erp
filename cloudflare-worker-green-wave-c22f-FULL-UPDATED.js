@@ -808,6 +808,11 @@ const BOARD_DB = {
   schedule: 'c66f324d-59c6-4276-bdc5-b0ec915c9c20',
 };
 
+function workstationArrivals(outlook,id){
+  return outlook?supplyForOrder(outlook,id).map(x=>({
+    sku:x.sku,label:x.fulfillment.label,late:x.fulfillment.risks.length>0,eta:x.stock_at,stocked:x.fulfillment.state==='stocked'
+  })):null;
+}
 const workstationFloorStatus=status=>['待排程','待生產','生產中'].includes(status);
 const workstationOpenStatuses=['待領料','待排程','生產中','待檢驗','待出貨'];
 
@@ -1643,9 +1648,7 @@ async function erpWorkstation(request,env,cors,url,orderGuarded=false,reconcileO
         ...(todayIds?{todayWork:todayIds.has(order.id),...(data.assignments?.[order.id]?{assignment:data.assignments[order.id]}:{}),linkedWork:!!data.links?.[order.id]}:{}),
         progress:erpPlanning||independent||order.kind==='assembly'?data.totals[order.id]||
           (!data.links?.[order.id]&&data.orderWork?.[order.id]?.progress?{quantity:data.orderWork[order.id].progress.quantity}:null):null,reporting:data.reporting?.[order.id]||null,
-        ...(showReadiness?{materialCheck:readinessById.get(order.id)||null,arrivals:outlook?supplyForOrder(outlook,order.id).map(x=>({
-          sku:x.sku,label:x.fulfillment.label,late:x.fulfillment.risks.length>0,eta:x.stock_at,stocked:x.fulfillment.state==='stocked'
-        })):null}:{}),
+        ...(showReadiness?{materialCheck:readinessById.get(order.id)||null,arrivals:workstationArrivals(outlook,order.id)}:{}),
         ...(erpPlanning?{daily:data.daily?.[order.id],linkedAssembly:data.links?.[order.id],
           floorPlan:data.orderWork?.[order.id]?.plan??null,
           hasStandaloneProgress:!!data.orderWork?.[order.id]?.progress&&!data.totals[order.id]}:{}),
@@ -1800,6 +1803,10 @@ async function erpWorkstation(request,env,cors,url,orderGuarded=false,reconcileO
     // Workstation storage rolls back the submitted event on a 409. A normal
     // validation conflict must not strand this order in the unknown fence.
     if(status===409&&(transfer||command?.type==='start')&&data?.code==='workstation_rejected_before_write')return reply({...data,code:'order_rejected_before_write'},status);
+    if(read&&status===200&&!operatorCode&&(erpPlanning||independent)){
+      const outlook=await supplyOutlookIndex(env,organization.id).catch(()=>null);
+      return reply({...data,source:{...source,arrivals:workstationArrivals(outlook,order.id)}},status);
+    }
     return reply(status===200?{...data,source}:data,status);
   }catch{
     if(list)return reply({error:'暫時無法讀取生產訂單。請按「重新讀取」。'},503);

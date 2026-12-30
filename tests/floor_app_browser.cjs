@@ -11,6 +11,10 @@ require('node:child_process').execFileSync(process.execPath,['scripts/build_floo
   const base=global.fetch;
   global.fetch=async(url,opts)=>{
     const u=new URL(url);
+    if(u.pathname==='/rest/v1/erp_supply_jobs'&&(opts?.method||'GET')==='GET'&&u.searchParams.get('organization_id')==='eq.'+f.env.SUPABASE_ORGANIZATION_ID){
+      return Response.json([{id:f.parent.id,material_sku:'QA-07',work_number:'QA-SC',related_order:f.source.id,
+        current_step:0,status:'加工中',steps:[{type:'沖壓'}],events:[]}]);
+    }
     if(u.searchParams.get('select')==='id,parent_material_id')return Response.json([{...f.state.headers[0],parent_material_id:f.parent.id}]);
     if(u.searchParams.get('select')==='id,bom_header_id,component_material_id,quantity')return Response.json([{...f.line,bom_header_id:f.state.headers[0].id}]);
     if(u.hostname==='api.notion.com'&&u.pathname.endsWith('/query'))return Response.json({results:[await (await base('https://api.notion.com/v1/pages/'+f.source.id)).json()],has_more:false});
@@ -67,6 +71,7 @@ require('node:child_process').execFileSync(process.execPath,['scripts/build_floo
    await fr.locator('#loginBtn').click();
    await logout.waitFor();
    await fr.locator('#erp-workstation').getByText(f.source.number,{exact:false}).first().waitFor();
+   await fr.locator('#erp-workstation').getByText('QA-07 · 加工中',{exact:false}).first().waitFor();
    assert.equal(p.url(),url);assert.equal(orders.at(-1),f.source.id);
    assert.equal(await p.evaluate(()=>localStorage.getItem('lt')),null);
    assert.equal(await other.evaluate(()=>localStorage.getItem('lr')),'production');

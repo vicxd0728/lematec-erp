@@ -785,7 +785,7 @@ test('approved SKU frequency caps the random draw separately from the overall sh
 test('worker denies anonymous and disallowed role requests and keeps exact order and picking validation read-only',async()=>{
   const {workstationId,workstationRoles,orderProgressRoles,floorActions,orderWorkActions}=await import('../erp-workstation-core.mjs');
   const source=readFileSync(path.join(__dirname,'..','cloudflare-worker-green-wave-c22f-FULL-UPDATED.js'),'utf8');
-  const code=source.slice(source.indexOf('const workstationFloorStatus='),source.indexOf('async function erpBoardSummary('));
+  const code=source.slice(source.indexOf('function workstationArrivals('),source.indexOf('async function erpBoardSummary('));
   const orderId=randomUUID(),db=randomUUID(),productId=randomUUID(),pickId=randomUUID(),org=randomUUID();
   const page={object:'page',id:orderId,parent:{database_id:db},properties:{
     '訂單號':{title:[{plain_text:'SFG-ISOLATED'}]},'訂單類型':{select:{name:'半成品'}},

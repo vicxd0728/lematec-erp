@@ -478,7 +478,8 @@
       if(r.status==='品檢異常')add('quality:'+fingerprint([r.number,r.due,'quality']),'checks','訂單品檢異常',r.number||'待核對原訂單','品管確認複檢結果，生管追蹤處置。',['general','office','checks'].some(k=>scopeNow.includes(k)));
     }
     if(officeData?.supply){
-      const risks=arrivals(officeData).risk;
+      const risks=arrivals(officeData).risk.filter(r=>riskOrder(r)||r.back&&Date.parse(r.back)<Date.parse(officeData.readAt)||
+        r.fulfillment?.risks?.includes('入庫逾期')||r.fulfillment?.state==='rejected');
       if(risks.length){
         const first=risks[0],target=riskOrder(first);
         add('supply:'+fingerprint(risks.map(r=>[r.number,r.sku,r.back,r.stock,riskOrder(r)?.due].join('|')).sort()),
