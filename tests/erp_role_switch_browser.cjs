@@ -52,6 +52,12 @@ const origin='https://lematec-erp.pages.dev',token='ntn_qa_switch';
     await exit('#switchRoleBtn');
     assert.equal(await p.evaluate(()=>localStorage.getItem('lt')),token);
     assert.equal(await p.locator('#tokenInput').getAttribute('data-saved'),'1');
+    assert.equal(await p.locator('#tokenInput').isVisible(),false);
+    await click('#changeKey');
+    await p.fill('#tokenInput','ntn_discarded');
+    await click('#changeKey');
+    assert.equal(await p.locator('#tokenInput').inputValue(),'');
+    assert.equal(await p.evaluate(()=>localStorage.getItem('lt')),token);
     assert.equal(await p.locator('#roleSelect').inputValue(),'');
     await setup();
    }

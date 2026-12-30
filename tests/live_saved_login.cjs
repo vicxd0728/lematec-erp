@@ -75,7 +75,11 @@ async function connected(page){
       await p.goto(shell+suffix);
       const frame=p.frameLocator('iframe');
       await frame.locator('#login').click();
-      await frame.locator('#tokenInput[data-saved="1"]').waitFor();
+      await frame.locator('#keyStatus').waitFor();
+      assert.equal(await frame.locator('#tokenInput').getAttribute('data-saved'),'1');
+      assert.equal(await frame.locator('#tokenInput').isVisible(),false);
+      assert.equal(await frame.locator('#tokenInput').isDisabled(),true);
+      assert.match(await frame.locator('#keyState').innerText(),/已記住/);
       assert.equal(await frame.locator('#tokenInput').inputValue(),'');
       assert.match(await frame.locator('#tokenInput').getAttribute('placeholder'),/已記住/);
       assert.ok(!(await frame.locator('body').innerHTML()).includes(fixture));

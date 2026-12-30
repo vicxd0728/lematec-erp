@@ -470,6 +470,10 @@ html[data-theme="board"] td{font-size:18px;padding:19px 20px;}
 
 /* Token input + 清除按鈕 */
 .token-wrap{position:relative;width:100%;overflow:hidden;}
+#loginScreen [hidden]{display:none!important}
+#keyStatus{display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+#keyStatus strong{color:var(--text);font-size:1rem}
+#keyStatus button{min-height:44px}
 .token-wrap .inp{padding-right:54px;box-sizing:border-box;width:100%;}
 .show-btn{
   position:absolute;right:8px;top:50%;transform:translateY(-50%);
@@ -2426,10 +2430,16 @@ html[data-theme="warm"] #themePanel{
   <div class="brand">LEMATEC · ERP</div>
   <h1>製造管理系統</h1>
   <div class="card">
-    <div class="field"><label>Notion Integration Token</label>
+    <div class="field">
+      <div id="keyStatus" hidden>
+        <strong id="keyState">已記住金鑰</strong>
+        <button type="button" class="btn btn-ghost" id="changeKey" onclick="toggleLoginKey()">更換金鑰</button>
+      </div>
+      <div id="keyEditor" hidden>
+      <label for="tokenInput">API Key（Notion Integration Token）</label>
       <div class="token-wrap"><input class="inp" type="password" id="tokenInput" placeholder="ntn_xxxxxxxxxxxxxxxx" autocomplete="off" spellcheck="false" autocapitalize="none" aria-label="Notion Integration Token"><button class="show-btn" onclick="useSavedLogin(false);document.getElementById('tokenInput').focus()">清除</button></div>
-      <div class="hint" id="rememberHint">登入成功後這台裝置會記住金鑰。共用裝置使用完請登出。</div>
-      <div class="hint">前往 <a href="https://notion.so/profile/integrations" target="_blank">notion.so/profile/integrations</a> 取得</div>
+      </div>
+      <div class="hint" id="rememberHint" role="status">正在檢查已儲存的登入資料…</div>
     </div>
     <div class="field"><label>角色</label>
       <select class="inp" id="roleSelect" onchange="this.dataset.chosen='1'">
@@ -8324,13 +8334,27 @@ else if(managerTaskLoginRequested()){
 }
 function useSavedLogin(saved){
   const input=document.getElementById('tokenInput');
-  document.getElementById('forgetLoginBtn').style.display=saved||savedLogin()[0]?'':'none';
+  const available=!!savedLogin()[0];
+  saved=!!saved&&available;
+  document.getElementById('forgetLoginBtn').style.display=available?'':'none';
+  document.getElementById('keyStatus').hidden=!available;
+  document.getElementById('keyEditor').hidden=saved;
+  document.getElementById('keyState').textContent=saved?'✓ 已記住金鑰':'更換金鑰';
+  document.getElementById('changeKey').textContent=saved?'更換金鑰':'使用原金鑰';
+  input.disabled=saved;
   input.value='';
   input.dataset.saved=saved?'1':'';
   input.placeholder=saved?'已記住金鑰，無須再輸入':'ntn_xxxxxxxxxxxxxxxx';
   document.getElementById('rememberHint').textContent=saved?
-    '金鑰已保留，直接選擇角色即可。共用裝置使用完請登出。':
-    '登入成功後這台裝置會記住金鑰。共用裝置使用完請登出。';
+    '直接選擇角色進入。Vic 和廠長仍須確認密碼。共用裝置用完請登出。':
+    available?'新金鑰登入成功後才會取代原金鑰。':
+    '這個入口找不到已儲存的金鑰。主畫面 App 和瀏覽器可能各自保存，請在這裡登入一次。';
+}
+function toggleLoginKey(){
+  const input=document.getElementById('tokenInput');
+  useSavedLogin(input.dataset.saved!=='1');
+  document.getElementById('loginAlert').classList.remove('show');
+  if(!input.disabled)input.focus();
 }
 function savedLogin(){
   try{return [localStorage.getItem('lt'),localStorage.getItem('lr')];}
@@ -8347,11 +8371,11 @@ function suggestStationRole(station,taskEntry,managerEntry,r){
 }
 async function login(){
   const input=document.getElementById('tokenInput');
-  const t=input.value.trim().replace(/\s+/g,'')||(input.dataset.saved==='1'?savedLogin()[0]:'');
+  const t=input.dataset.saved==='1'?savedLogin()[0]:input.value.trim().replace(/\s+/g,'');
   const r=document.getElementById('roleSelect').value;
   document.getElementById('loginAlert').classList.remove('show');
   if(!Object.hasOwn(ROLES,r)){showLoginErr('請選擇角色');return;}
-  if(!t){showLoginErr('請填入 Token');return;}
+  if(!t){if(input.disabled)useSavedLogin(false);showLoginErr('請填入 API Key，或請管理人員協助登入。');return;}
   if(!t.startsWith('ntn_')){showLoginErr('Token 需 <b>ntn_</b> 開頭');return;}
   const managerEntry=managerWorkstationLoginRequested();
   const taskEntry=!managerEntry&&managerTaskLoginRequested();
@@ -8388,7 +8412,7 @@ async function login(){
       useSavedLogin(true);
       if(target){location.replace(target);return;}
       startApp();
-    }else if(data.status===401||data.code==='unauthorized'){showLoginErr('Token 無效 (401)');}
+    }else if(data.status===401||data.code==='unauthorized'){showLoginErr(input.disabled?'原金鑰已失效，請選「更換金鑰」或聯絡管理人員。':'金鑰無效，請核對後再試。');}
     else{showLoginErr(`連接失敗: ${data.message||data.code||'未知'}`);}
   }catch(e){showLoginErr(`網路錯誤: ${e.message}`);}
   btn.disabled=false;btn.textContent='⚡ 進入系統';
@@ -32305,9 +32329,11 @@ async function completeShopeeOrder(orderId, orderNo, skuCode, qty){
   }
 }
 
+// Resolve the key before slow images and the rest of the page finish loading.
+useSavedLogin(true);
 window.onload=async ()=>{
   const [t,r]=savedLogin();
-  if(t&&!document.getElementById('tokenInput').value)useSavedLogin(true);
+  if(document.getElementById('tokenInput').dataset.saved!=='1'&&t)return;
   const managerEntry=managerWorkstationLoginRequested(),taskEntry=!managerEntry&&managerTaskLoginRequested();
   const station=stationLoginRequest();
   const resume=canResumeLive(station,t,r);
