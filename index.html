@@ -2,6 +2,7 @@
 <html lang="zh-TW">
 <head>
 <meta charset="UTF-8">
+<link rel="preconnect" href="https://green-wave-c22f.vic-e93.workers.dev" crossorigin>
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes">
 <meta http-equiv="Content-Security-Policy" content="upgrade-insecure-requests">
 <meta name="theme-color" content="#070b10">
@@ -3510,6 +3511,7 @@ function loadOptionalScript(key,url,test){
     const existing=document.querySelector(`script[data-erp-lib="${key}"]`);
     const script=existing||document.createElement('script');
     const cleanupError=()=>{
+      script.remove();
       delete _optionalScriptLoads[key];
       reject(new Error(`${key} 解析元件載入失敗，請檢查網路後重試`));
     };
@@ -7528,19 +7530,24 @@ async function updateNotePage(id,props,noteKey=''){
   return result;
 }
 async function dbQueryAll(dbId,options={}){
-  let all=[],c=null,tries=0;
+  const all=[],owner=TOKEN,role=ROLE;
+  let c=null;
   const query=options&&typeof options==='object'?options:{};
   do{
     const b={page_size:query.page_size||query.pageSize||100};
     if(query.filter)b.filter=query.filter;
     if(query.sorts)b.sorts=query.sorts;
     if(c)b.start_cursor=c;
+    // notionProxyRequest owns bounded 429 retries. Never accept an incomplete first page.
+    if(TOKEN!==owner||ROLE!==role)throw new Error('登入身分已變更，請重新讀取。');
     const r=await notionAPI('POST',`databases/${dbId}/query`,b);
-    if(r.object==='error'){
-      if(r.status===429&&tries<2){await new Promise(res=>setTimeout(res,1200*(tries+1)));tries++;continue;}
+    if(TOKEN!==owner||ROLE!==role)throw new Error('登入身分已變更，請重新讀取。');
+    if(r.object==='error'||r.status===429){
       throw new Error('DB查詢失敗: '+r.message);
     }
-    all=all.concat(r.results||[]);c=r.has_more?r.next_cursor:null;tries=0;
+    if(!Array.isArray(r.results)||(r.has_more&&(!r.next_cursor||r.next_cursor===c)))throw new Error('資料分頁不完整，請重新讀取。');
+    for(const row of r.results)all.push(row);
+    c=r.has_more?r.next_cursor:null;
   }while(c);
   return all;
 }
@@ -9376,7 +9383,12 @@ async function loadCoreEssentials({force=false,initialInventory=false}={}){
   });
 }
 async function loadCustomersOnly(){
-  const masterR=await dbQueryAll(DB.custMaster);
+  // Independent sources share the existing Notion rate limiter. Merge in master order.
+  const [master,domestic,trade]=await Promise.allSettled([
+    dbQueryAll(DB.custMaster),dbQueryAll(DB.custDomestic),dbQueryAll(DB.domesticTrade)
+  ]);
+  if(master.status==='rejected')throw master.reason;
+  const masterR=master.value;
   const overseasCustomers=masterR.map(p=>({
     id:p.id,
     name:getTitle(p.properties,'Name'),
@@ -9388,7 +9400,8 @@ async function loadCustomersOnly(){
   let domesticCustomers=[];
   const seenDom=new Map();
   try{
-    const domR=await dbQueryAll(DB.custDomestic);
+    if(domestic.status==='rejected')throw domestic.reason;
+    const domR=domestic.value;
     domR.map(p=>({
       id:p.id,
       name:getTitle(p.properties,'客戶名稱'),
@@ -9402,7 +9415,8 @@ async function loadCustomersOnly(){
     })).filter(c=>c.name).forEach(c=>{if(!seenDom.has(c.name))seenDom.set(c.name,c);});
   }catch(e){console.warn('國內客戶主檔載入失敗:',e);}
   try{
-    const tradeR=await dbQueryAll(DB.domesticTrade);
+    if(trade.status==='rejected')throw trade.reason;
+    const tradeR=trade.value;
     tradeR.forEach(p=>{
       const name=p.properties?.['客戶']?.select?.name||'';
       if(!name||seenDom.has(name))return;
@@ -9473,17 +9487,27 @@ async function loadRoleComplements(){
   await Promise.allSettled(jobs.map(fn=>fn()));
   return jobs.length;
 }
-async function loadTabData(tab,{force=false,entering=false}={}){
+// Share only within a single refresh. A new manual refresh always starts fresh.
+async function loadTabData(tab,{force=false,entering=false,cycle}={}){
+  const needed=key=>!isFresh(key)||(force&&!cycle?.has(key));
+  const readList=async(key,read)=>{
+    const result=await read();
+    if(isFresh(key))cycle?.add(key);
+    return result;
+  };
   if(tab==='customers'&&(force||!isFresh('customers')))return loadCustomersOnly();
   if(tab==='leave'&&ROLE!=='production'&&(force||!isFresh('leaves')))return loadLeavesOnly();
   if(tab==='announce'&&(force||!isFresh('announces')))return loadAnnouncesOnly();
   if(tab==='notes'&&(force||!isFresh('notes')))return loadNotes();
   if(tab==='corders'&&(force||!isFresh('corders')))return loadCorders();
-  if(tab==='picking'&&(force||!isFresh('picks')))return loadPicks(entering);
+  if(tab==='picking'&&needed('picks'))return readList('picks',()=>loadPicks(entering));
   if(tab==='orders'||tab==='schedule'&&progressCenterView==='orders'){
-    return Promise.all([loadOrderReadiness(),force||!isFresh('picks')?loadPicks():null]);
+    const readiness=cycle?.has('readiness')?null:loadOrderReadiness();
+    const result=await Promise.all([readiness,needed('picks')?readList('picks',()=>loadPicks()):null]);
+    if(readiness&&orderReadinessSnapshot)cycle?.add('readiness');
+    return result;
   }
-  if((tab==='inbound'||tab==='qc'||tab==='ops')&&(force||!isFresh('inbounds')))return loadInbounds(entering);
+  if((tab==='inbound'||tab==='qc'||tab==='ops')&&needed('inbounds'))return readList('inbounds',()=>loadInbounds(entering));
   if(force&&tab==='schedule'&&CURRENT_TAB===tab&&progressCenterView==='productionQueue')return loadProductionQueue();
   if(force&&tab==='schedule'&&CURRENT_TAB===tab&&progressCenterView==='legacy')return loadSchedule();
   if(force&&tab==='schedule'&&CURRENT_TAB===tab&&progressCenterView==='workstation')return window.erpWorkstation?.refreshEmbedded?.();
@@ -9492,6 +9516,7 @@ async function loadTabData(tab,{force=false,entering=false}={}){
 }
 function invalidateBackgroundDataRefresh(){
   window._dataRefreshGeneration=(window._dataRefreshGeneration||0)+1;
+  if(window._bgVisibleResume){document.removeEventListener('visibilitychange',window._bgVisibleResume);window._bgVisibleResume=null;}
   if(window._bgDataRefreshTimer){
     clearTimeout(window._bgDataRefreshTimer);
     window._bgDataRefreshTimer=null;
@@ -9506,8 +9531,9 @@ async function refreshAffectedData({core=false,tabs=[],background=true,label='�
   setSyncState('更新相關資料中...','syncing',true);
   try{
     if(core)await loadCoreEssentials({force:true});
-    await Promise.all(affectedTabs.map(tab=>loadTabData(tab,{force:true})));
-    if(core&&(CURRENT_TAB==='orders'||CURRENT_TAB==='schedule'&&progressCenterView==='orders'))await loadOrderReadiness();
+    const cycle=new Set();
+    await Promise.all(affectedTabs.map(tab=>loadTabData(tab,{force:true,cycle})));
+    if(core&&!cycle.has('readiness')&&(CURRENT_TAB==='orders'||CURRENT_TAB==='schedule'&&progressCenterView==='orders'))await loadOrderReadiness();
     saveAppCache();
     renderLoadedTab(CURRENT_TAB);
     const elapsed=((performance.now()-started)/1000).toFixed(1);
@@ -9524,25 +9550,42 @@ async function refreshAffectedData({core=false,tabs=[],background=true,label='�
 async function queueBackgroundDataRefresh(doneTabs=[]){
   if(window._bgDataRefreshTimer)clearTimeout(window._bgDataRefreshTimer);
   const generation=window._dataRefreshGeneration||0;
+  if(window._bgVisibleResume){document.removeEventListener('visibilitychange',window._bgVisibleResume);window._bgVisibleResume=null;}
+  const current=()=>!!TOKEN&&generation===(window._dataRefreshGeneration||0);
+  const pauseIfHidden=()=>{
+    if(!document.hidden)return false;
+    const resume=()=>{
+      if(document.hidden)return;
+      document.removeEventListener('visibilitychange',resume);
+      if(window._bgVisibleResume!==resume)return;
+      window._bgVisibleResume=null;
+      if(current())queueBackgroundDataRefresh(doneTabs);
+    };
+    window._bgVisibleResume=resume;
+    document.addEventListener('visibilitychange',resume);
+    return true;
+  };
   window._bgDataRefreshTimer=setTimeout(async()=>{
     window._bgDataRefreshTimer=null;
-    if(!TOKEN||generation!==(window._dataRefreshGeneration||0)||window._backgroundRefreshing||shouldDelayAutoSync())return;
+    if(!current()||window._backgroundRefreshing||pauseIfHidden()||shouldDelayAutoSync())return;
     window._backgroundRefreshing=true;
     try{
       setSyncState('背景補資料中...','syncing',true);
       let changed=(await loadRoleComplements())>0;
       const pending=rolePriorityTabs().filter(t=>!doneTabs.includes(t));
       for(const tab of pending){
-        if(generation!==(window._dataRefreshGeneration||0))return;
+        if(!current())return;
+        if(pauseIfHidden()||shouldDelayAutoSync())break;
         if(await loadTabData(tab)==='skipped')continue;
         changed=true;
-        await waitMs(250);
       }
       if(generation!==(window._dataRefreshGeneration||0))return;
       if(changed){saveAppCache();renderLoadedTab(CURRENT_TAB);}
+      if(document.hidden||shouldDelayAutoSync())return;
       const now=new Date().toLocaleTimeString('zh-TW',{hour:'2-digit',minute:'2-digit'});
       setSyncState(`背景已同步 ${now}`,'ok');
     }catch(e){
+      if(!current())return;
       console.warn('background data refresh failed:',e);
       setSyncState('背景同步稍後重試','warn');
     }finally{
@@ -9563,7 +9606,7 @@ async function refreshAll(manual=false,{initialInventory=false}={}){
   if(syncEl)syncEl.textContent='⟳ 同步核心資料...';
   setSyncState(manual?'手動同步中...':'同步核心資料中...','syncing',true);
   const refreshStarted=performance.now();
-  const loadedTabs=[];
+  const loadedTabs=[],cycle=new Set();
   const arrival=window._erpCoreEntry;
   let arrived=false;
   try{
@@ -9579,20 +9622,19 @@ async function refreshAll(manual=false,{initialInventory=false}={}){
     const deferred=['notes','corders','stocklog','schedule'].includes(primary);
     // The tracked read publishes loading before the first paint and redraws on settlement.
     const tracked=['picking','inbound','qc'].includes(primary);
-    const request=tracked?loadTabData(primary,{force:manual,entering:true}):null;
+    const request=tracked?loadTabData(primary,{force:manual,entering:true,cycle}):null;
     if(!deferred)renderLoadedTab(primary);
     setSyncState('核心資料已載入，優先補目前分頁...','syncing',true);
-    const primaryRead=(await (request||loadTabData(primary,{force:manual})))!=='skipped';
+    const primaryRead=(await (request||loadTabData(primary,{force:manual,cycle})))!=='skipped';
     loadedTabs.push(primary);
     if(!tracked&&(deferred||primaryRead))renderLoadedTab(primary);
     const priorityTabs=rolePriorityTabs().filter(tab=>tab!==primary).slice(0,4);
     let changed=false;
     for(const tab of priorityTabs){
-      const result=await loadTabData(tab,{force:manual});
+      const result=await loadTabData(tab,{force:manual,cycle});
       loadedTabs.push(tab);
       if(result==='skipped')continue;
       changed=true;
-      await waitMs(180);
     }
     const supplemented=(await loadRoleComplements())>0;
     if(primaryRead||changed||supplemented)saveAppCache();
@@ -31616,6 +31658,7 @@ async function importShopeeExcel(input){
   showToast('⏳ 上傳解析中...','ok');
 
   try{
+    await ensureXlsxLoaded();
     // 蝦皮匯出的 Excel 可能加密，先交給 Worker 處理；未加密檔也會回傳可讀資料。
     const formData = new FormData();
     formData.append('file', file);
@@ -32520,7 +32563,6 @@ function mapCorderPage(p){return {
 };}
 async function loadCorders(options={}){
   try{
-    await ensureXlsxLoaded();
     const mode=options.mode||DATA_LOAD_MODE.corders||'recent';
     const days=Number(options.days)||DATA_LOAD_DAYS.corders||FIRST_LOAD_DAYS;
     const r=await dbQueryAll(DB.corders,mode==='all'?{}:{filter:corderRecentFilter(days)});

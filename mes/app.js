@@ -111,9 +111,10 @@ function outsideDetail(r){
 function validRows(a){
   return Array.isArray(a)&&a.every(r=>uuid.test(r.id))&&new Set(a.map(r=>key(r.id))).size===a.length;
 }
-async function load(){
+async function load(passive=false){
   if(!check())return;
-  if(loading){again=true;return;}
+  // A wake-up or polling tick can share an active read. A mutation still queues a fresh read.
+  if(loading){if(passive!==true)again=true;return;}
   loading=true;$('refresh').disabled=true;$('stamp').textContent='更新中…';
   try{
     const [m,t,p]=await Promise.allSettled([qc?null:read('workstation/mes'),read('manager/'+(lead?'cases':'tasks')),planner?read('workstation/orders?planning=1'):null]);
@@ -676,8 +677,8 @@ $('workspace').addEventListener('click',event=>{
 $('query').oninput=()=>{selected='';$('rows').scrollTop=0;draw();};
 $('refresh').onclick=load;
 window.addEventListener('storage',e=>{if(check()&&['erp-work-changed','erp-case-changed'].includes(e.key))load();});
-window.addEventListener('pageshow',e=>{if(e.persisted)load();});
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)load();});
-setInterval(()=>{if(!document.hidden)load();},60000);
+window.addEventListener('pageshow',e=>{if(e.persisted)load(true);});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)load(true);});
+setInterval(()=>{if(!document.hidden)load(true);},60000);
 load();
 })();
