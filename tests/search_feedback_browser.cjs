@@ -26,6 +26,14 @@ const fs=require('node:fs'),path=require('node:path'),assert=require('node:asser
   document.getElementById('mainContent').innerHTML=renderOrders();
  });
  const input=p.locator('#ordSearchQ'),hint=p.locator('#orderQueryHint');
+ await input.evaluate(el=>{
+  el.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}));
+  el.value='品項';
+  el.dispatchEvent(new Event('input',{bubbles:true}));
+  el.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,isComposing:true}));
+  if(getOrderFilters().q||document.querySelector('#orderQueryHint').textContent.includes('搜尋中'))throw Error('IME submitted early');
+  el.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true}));
+ });
  await input.fill('qa-one');
  assert.match(await hint.textContent(),/Enter/);
  await input.evaluate(el=>{el.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));if(!document.querySelector('#orderQueryHint').textContent.includes('搜尋中'))throw Error('missing busy')});

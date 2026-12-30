@@ -10305,6 +10305,7 @@ function resetOrderListFilters(){
   Object.assign(getOrderFilters({resetSource:true}),{q:'',type:'all',status:'all',date:'0',hide:false,deadline:''});
   clearOrderOverdueFilter();
   setOrderSearchDraft('');
+  if(window._orderFilterFrame)cancelAnimationFrame(window._orderFilterFrame);
   clearTimeout(window._orderFilterTimer);
   renderTab('orders');
 }
@@ -10423,8 +10424,13 @@ function updateOrderFilter(key,value,focusId=''){
   if(focusId){
     const hint=document.getElementById('orderQueryHint');
     if(hint)hint.textContent='搜尋中…';
+    if(window._orderFilterFrame)cancelAnimationFrame(window._orderFilterFrame);
     clearTimeout(window._orderFilterTimer);
-    window._orderFilterTimer=setTimeout(render,24);
+    // Paint the pending label first. A later query or reset cancels this render.
+    const schedule=()=>{window._orderFilterTimer=setTimeout(render,0);};
+    if(typeof requestAnimationFrame==='function'){
+      window._orderFilterFrame=requestAnimationFrame(schedule);
+    }else schedule();
   }else{
     render();
   }
