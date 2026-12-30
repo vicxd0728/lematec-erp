@@ -30,11 +30,11 @@ async function scenario(){
   const r=await handle(new Request(api+(admin?'/admin':''),{method:'POST',headers:{Origin:admin?erp:site,'Content-Type':'application/json',Authorization:'Bearer '+device,'X-WI-Session':proof,'X-ERP-Role':'vic'},body:JSON.stringify(body)}));
   return {status:r.status,...await r.json()};
  };
- return {roster,docs,options,handle,call,close:()=>{global.fetch=prev;db.close();}};
+ return {roster,docs,options,handle,call,env,close:()=>{global.fetch=prev;db.close();}};
 }
 module.exports=scenario;
 if(require.main===module)test('ESS isolates employees, verifies admin, single use activation, time ranges, retry and revocation',async t=>{
- const {roster,docs,options,call,close}=await scenario();t.after(close);
+ const {roster,docs,options,call,env,close}=await scenario();t.after(close);
  const devices=[];
  assert.equal((await call({action:'roster'},'',true,'bad')).status,403);
  assert.equal((await call({action:'issue',staff:roster[0].id})).status,403);
@@ -45,6 +45,11 @@ if(require.main===module)test('ESS isolates employees, verifies admin, single us
    devices.push(responses.find(r=>r.device).device);
  }
  const [a,b]=devices,id=crypto.randomUUID();
+ const {employeeUsageAuthorized}=await import('../erp-employee-service.mjs');
+ const authorized=(token,origin=site)=>employeeUsageAuthorized(new Request(api,{headers:{Origin:origin,Authorization:'Bearer '+token}}),env,'qa-roster');
+ assert.equal(await authorized(a),true);
+ assert.equal(await authorized(a,erp),false);
+ assert.equal(await authorized('not-a-device'),false);
  assert.equal((await call({action:'start',id,destination:'工廠',employee:'乙'},a)).record.employee,'甲');
  assert.equal((await call({action:'return',id},b)).status,404);
  assert.equal((await call({action:'home'},b)).active,null);
@@ -64,4 +69,5 @@ if(require.main===module)test('ESS isolates employees, verifies admin, single us
  assert.equal(docs.length,2);assert.equal(docs[1].properties.請假時數.number,8);
  await call({action:'revoke',staff:roster[0].id},'',true);
  assert.equal((await call({action:'home'},a)).status,401);
+ assert.equal(await authorized(a),false);
 });

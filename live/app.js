@@ -9,6 +9,7 @@
   let storageBlocked=false;
   function session(){try{return [localStorage.getItem('lt')||'',localStorage.getItem('lr')||''];}catch{storageBlocked=true;return ['',''];}}
   const [token,role]=session();
+  globalThis.erpUsage?.start(()=>session()[0]===token&&session()[1]===role?{token,role,feature:'live'}:null);
   const floor=['vic','manager','purchase','warehouse','production','sales','viewer','ai'].includes(role);
   const desk=['vic','manager','purchase','warehouse','sales','viewer','qc'].includes(role);
   const titles={general:'通用',overview:'生產總覽',all:'全廠',map:'工廠地圖',line1:'產線一',line2:'產線二',line3:'產線三',shipping:'出貨',supply:'供應鏈',checks:'品管',office:'辦公室'};

@@ -28,6 +28,7 @@ function session(){
   }catch{return null;}
 }
 const user=session(),role=user?.role,lead=['vic','manager'].includes(role),planner=lead||role==='production',qc=role==='qc';
+globalThis.erpUsage?.start(()=>!locked&&user&&session()?.token===user.token&&session()?.role===role?{...user,feature:'mesApp'}:null);
 const views=qc?{tasks:'我的待辦'}:{overview:'全廠總覽',...(planner?{plan:'排程派工'}:{}),actual:'產線實績',tasks:lead?'異常追蹤':'我的待辦'};
 const query=new URLSearchParams(location.search);
 let view=Object.hasOwn(views,query.get('view'))?query.get('view'):qc?'tasks':'overview';
@@ -364,6 +365,7 @@ function renderPlanner(data,r){
   panel.innerHTML=html;
 }
 async function sendPlan(command,resume=false){
+  let measurePlan;
   if(!check()||!planner||saving||!dialog.open||command.orderId!==planningId||
     !Object.hasOwn(planTypes,command.type)||command.type==='dispatch'&&!lead)return;
   const seq=generation;
@@ -381,10 +383,13 @@ async function sendPlan(command,resume=false){
       sessionStorage.setItem(pendingKey,JSON.stringify(command));stored=true;
     }
     feedback('等待儲存回執…');
+    measurePlan=globalThis.erpUsage?.begin('mesWrite');
     const res=await fetch('https://green-wave-c22f.vic-e93.workers.dev/api/workstation/events?'+targetFor(command.type),{
       method:'POST',headers:{Authorization:'Bearer '+user.token,'X-ERP-Role':role,'Content-Type':'application/json'},
       body:JSON.stringify(command),signal:AbortSignal.timeout(18000),cache:'no-store'});
     const answer=await res.json();
+    measurePlan?.(res.ok&&answer.event?.requestId===command.requestId?answer.duplicate?'retries':'successes':
+      [400,401,403,404,409,413,415].includes(res.status)?'rejected':'unknown');
     if(seq!==generation||!check())return;
     if(!res.ok&&[400,401,403,404,409,413,415].includes(res.status)){
       if(!resume)sessionStorage.removeItem(pendingKey);
@@ -406,7 +411,7 @@ async function sendPlan(command,resume=false){
       if(stored)showPending(command);
       else retryRead('目前無法核對原單或保存操作編號，請檢查連線及瀏覽器儲存設定。');
     }
-  }finally{if(seq===generation){saving=false;$('plan-close').disabled=false;}}
+  }finally{measurePlan?.('unknown');if(seq===generation){saving=false;$('plan-close').disabled=false;}}
 }
 panel.addEventListener('click',async e=>{
   if(!check()||saving)return;

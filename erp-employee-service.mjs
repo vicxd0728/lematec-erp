@@ -7,6 +7,14 @@ const bad=message=>respond({error:message},400);
 const fingerprint=async value=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value))),v=>v.toString(16).padStart(2,'0')).join('');
 const idOK=id=>typeof id==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id);
 
+export async function employeeUsageAuthorized(request,env,rosterId){
+  const bearer=request.headers.get('Authorization')||'';
+  if(request.headers.get('Origin')!==site||!/^Bearer [0-9a-f]{64}$/.test(bearer))return false;
+  const binding=env.PRODUCTION_SCHEDULE_GUARD;
+  const r=await binding.get(binding.idFromName('erp-staff-outings:v1:'+rosterId)).fetch('https://erp-internal/ess',{
+    method:'POST',body:JSON.stringify({body:{action:'usage-check'},key:await fingerprint(bearer.slice(7))})});
+  return r.ok&&(await r.json()).valid===true;
+}
 export async function employeeRoute(request,env,rosterId,authorize){
   const admin=new URL(request.url).pathname==='/api/ess/admin';
   const origin=request.headers.get('Origin');
@@ -77,6 +85,7 @@ export async function employeeStorage(request,storage,db,token,query){
   }
   const session=()=>key&&one('SELECT staff,name FROM ess_device WHERE device=?',key);
   const user=session();
+  if(action==='usage-check')return respond({valid:!!user});
   if(!admin&&!user)return deny();
   if(admin&&action==='revoke'){
     if(!idOK(body.staff))return bad('請選擇員工。');

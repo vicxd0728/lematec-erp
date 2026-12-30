@@ -3,6 +3,7 @@ const $=id=>document.getElementById(id);
 const today=()=>new Date(Date.now()+28800000).toISOString().slice(0,10);
 const key='ess-device-v1';
 let ready=false,active=null,busy=false;
+globalThis.erpUsage?.start(()=>ready?{token:localStorage.getItem(key),role:'ess',feature:'ess'}:null);
 function notice(text,error=false){
   $('notice').textContent=text;
   $('notice').classList.toggle('error',error);
@@ -10,17 +11,22 @@ function notice(text,error=false){
 async function api(action,fields={}){
   const headers={'Content-Type':'application/json'};
   if(action!=='activate')headers.Authorization='Bearer '+localStorage.getItem(key);
-  const r=await fetch('https://green-wave-c22f.vic-e93.workers.dev/api/ess',{
-    method:'POST',headers,body:JSON.stringify({action,...fields}),redirect:'error',cache:'no-store',signal:AbortSignal.timeout(20000)});
-  const data=await r.json();
-  if(!r.ok){
-    if(r.status===401||r.status===403){
-      ready=false;$('home').hidden=true;$('activate').hidden=false;
-      if(r.status===401)localStorage.removeItem(key);
+  const measure=['start','return','leave'].includes(action)?globalThis.erpUsage?.begin('essWrite'):null;
+  try{
+    const r=await fetch('https://green-wave-c22f.vic-e93.workers.dev/api/ess',{
+      method:'POST',headers,body:JSON.stringify({action,...fields}),redirect:'error',cache:'no-store',signal:AbortSignal.timeout(20000)});
+    const data=await r.json();
+    measure?.(r.ok&&data&&!data.error&&!data.pending&&data.ok!==false?data.duplicate||data.replayed||data.reused?'retries':'successes':
+      [400,401,403,404,409,422].includes(r.status)?'rejected':'unknown');
+    if(!r.ok){
+      if(r.status===401||r.status===403){
+        ready=false;$('home').hidden=true;$('activate').hidden=false;
+        if(r.status===401)localStorage.removeItem(key);
+      }
+      throw new Error(data.error||'讀取失敗，請稍後再試。');
     }
-    throw new Error(data.error||'讀取失敗，請稍後再試。');
-  }
-  return data;
+    return data;
+  }finally{measure?.('unknown');}
 }
 async function run(fn){
   if(busy)return;

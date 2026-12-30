@@ -4,13 +4,18 @@ import {createManagerPilot,managerPilotStaffRoles} from './erp-manager-pilot.mjs
 import {stagedCapacity, buildOrderReadiness, fillMissingOrderSkus} from './erp-order-readiness.mjs';
 import {OrderGate} from './erp-order-gate.mjs';
 import {instructionRequest,instructionDriveStorage,instructionStorage,instructionFeedbackStorage,repairInstructionDrive,verifyAdminTicket} from './erp-instructions.mjs';
-import {employeeRoute,employeeStorage} from './erp-employee-service.mjs';
+import {usageRoute} from './erp-usage.mjs';
+import {employeeUsageAuthorized,employeeRoute,employeeStorage} from './erp-employee-service.mjs';
 
 // Module-local dependencies for the private notification entrypoint only.
 export {getSupabaseInventoryContext, supabaseAll, erpNoteHistoryPolicy, historyNoteGroup};
 
 export default {
   async scheduled(_controller,env,ctx){
+    if(_controller?.cron==='52 * * * *'&&ctx?.waitUntil&&new Date(_controller.scheduledTime).getUTCHours()===16){
+      ctx.waitUntil(supabaseFetch(env,'/rest/v1/rpc/erp_usage_expire',{method:'POST',body:'{}'})
+        .catch(()=>console.warn('ERP usage retention cleanup unavailable')));
+    }
     if(_controller?.cron==='*/5 * * * *'&&ctx?.waitUntil)ctx.waitUntil(supplySweep(env,_controller.scheduledTime));
     if(_controller?.cron==='7,37 * * * *'){
       if(!env.ERP_WI_GOOGLE)return;
@@ -45,6 +50,15 @@ export default {
 
     const roleDenied = await enforceErpRouteRole(request, env, cors, url.pathname, request.method);
     if (roleDenied) return roleDenied;
+    if(['/api/usage/batch','/api/usage/report','/api/usage/employee'].includes(url.pathname)){
+      return usageRoute(request,cors,{
+        authorized:employee=>employee?employeeUsageAuthorized(request,env,BOARD_DB.leaveStats):erpClientAuthorized(request),
+        organization:async()=>(await getSupabaseInventoryContext(env)).organization.id,
+        vic:org=>verifyAdminTicket(request,env,org,'vic'),
+        all:path=>supabaseAll(env,path),
+        record:params=>supabaseFetch(env,'/rest/v1/rpc/erp_usage_record',{method:'POST',body:JSON.stringify(params)})
+      });
+    }
     if(url.pathname==='/api/instructions'||url.pathname==='/api/instruction-tasks'){
       if(!(await erpClientAuthorized(request)))return unauthorizedErpClient(cors);
       const role=cleanText(request.headers.get('X-ERP-Role')).toLowerCase();

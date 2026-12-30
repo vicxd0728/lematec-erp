@@ -47,6 +47,7 @@
   const key=floor?'erp-floor-pending-v1':'erp-workstation-pending-v1';
   const token=()=>floor?floor.token():TOKEN;
   const activeRole=()=>floor?floor.role():ROLE;
+  if(floor)globalThis.erpUsage?.start(()=>({token:token(),role:activeRole(),feature:'floor'}));
   const operatorView=()=>!!floor||activeRole()==='production';
   const loginId=()=>floor?floor.id():'';
   let simple=false,restoreRun=null;
@@ -2005,8 +2006,11 @@
       liveBar.closest('.ws-actions').inert=true;
       liveBar.querySelector('small').textContent='記錄中…';
     }else{render();message('等待儲存回執…');}
+    const measureWork=globalThis.erpUsage?.begin('floorWrite');
     try{
       const result=await api('events',command);
+      measureWork?.(result.ok&&result.data.event?.requestId===command.requestId?
+        result.data.duplicate?'retries':'successes':[400,401,403,404,409,413,415].includes(result.status)?'rejected':'unknown');
       if(sequence!==loadSequence||!sameSession())return;
       if(result.ok&&result.data.event?.requestId===command.requestId){
         sessionStorage.removeItem(key);pending=null;
@@ -2062,6 +2066,7 @@
         message('結果待確認，請按「續接原回執」。',true);
       }
     }finally{
+      measureWork?.('unknown');
       if(sequence===loadSequence&&sameSession()){
         busy=false;host()?.querySelectorAll('[data-workstation-busy]').forEach(node=>{node.disabled=false;});
       }

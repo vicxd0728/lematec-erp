@@ -2506,6 +2506,7 @@ html[data-theme="warm"] #themePanel{
 </div>
 <button id="syncFloat" class="sync-float" type="button" onclick="refreshAll(true)" title="點一下立即同步">同步狀態</button>
 
+<script defer src="./erp-usage.js?build=V.LOCAL"></script>
 <script src="./erp-action-receipts.js"></script>
 <script src="./erp-purchase-ledger.js"></script>
 <script src="./erp-instructions.js"></script>
@@ -2848,6 +2849,7 @@ function openShipOrderModal(id){
   }catch{}
   form.onsubmit=e=>{e.preventDefault();submitShipOrder(id);};
   openModal();
+  globalThis.erpUsage?.open('orderShip');
 }
 async function submitShipOrder(id){
   if(denyViewOnlyAction())return;
@@ -2873,18 +2875,20 @@ async function submitShipOrder(id){
   form.busy=true;
   form.querySelectorAll('input,#shipAll,[type=submit]').forEach(el=>el.disabled=true);
   msg.textContent='正在核對原單與本批出貨…';
+  const shipMeasure=globalThis.erpUsage?.begin('orderShip');
   try{
     const res=await fetch(PROXY+'/api/orders/ship-batch',{method:'POST',headers:erpWorkerHeaders({'Content-Type':'application/json'}),body:JSON.stringify(b),signal:AbortSignal.timeout(30000)});
     const data=await res.json();
-    if(role!==ROLE||owner!==TOKEN)return;
+    if(role!==ROLE||owner!==TOKEN){shipMeasure?.('unknown');return;}
     if(!res.ok&&(data?.code==='order_rejected_before_write'||[400,401,403].includes(res.status))){
       try{sessionStorage.removeItem(form.receiptKey);}catch{}
-      msg.textContent=data.error+' 請關閉後同步原單。';return;
+      shipMeasure?.('rejected');msg.textContent=data.error+' 請關閉後同步原單。';return;
     }
     if(!res.ok||!data.ok||data.orderId!==id||data.requestId!==b.requestId||!Array.isArray(data.rows)||
        !data.rows.some(r=>r.id===b.requestId&&r.qty===qty&&r.day===day)||data.rows.reduce((a,r)=>a+r.qty,0)!==data.shipped||
        data.remaining!==b.total-data.shipped||data.remaining<0||data.status!==(data.remaining?'待出貨':'已完成'))throw Error();
     try{sessionStorage.removeItem(form.receiptKey);}catch{}
+    shipMeasure?.(data.replayed?'retries':'successes');
     form.confirmed=true;
     if(!data.remaining&&!data.replayed)logUserAction('訂單出貨完成',o.no||id,`實際出貨日 ${day} / 共 ${data.rows.length} 批 / 原單 ${id}`+(b.note?' / '+b.note:''),ROLE);
     const target=orders.find(x=>x.id===id);
@@ -2895,6 +2899,7 @@ async function submitShipOrder(id){
     renderTab(CURRENT_TAB);
     setTimeout(()=>refreshAffectedData({core:true,label:'出貨資料已更新'}).catch(()=>{}),300);
   }catch{
+    shipMeasure?.('unknown');
     if(form.confirmed){showToast('出貨已登記，畫面更新失敗。請同步原單，勿重送。','warn',8000);return;}
     msg.textContent='本批結果未確認。請核對同一批，若尚未登記會續送原申請。不要另外開單。';
     form.busy=false;btn.disabled=false;btn.textContent='核對同一批';
@@ -6842,6 +6847,7 @@ function openSharedModal(){
   }
 }
 function closeModal(){
+  globalThis.erpUsage?.close();
   document.getElementById('modalBg')?.classList.remove('open');
   document.body.classList.remove('modal-open');
   scheduleDeferredTabRefresh();
@@ -6938,6 +6944,7 @@ function openModal(type,data){
     denyViewOnlyAction();
     return;
   }
+  if(type==='newOrder')globalThis.erpUsage?.open('orderCreate');
   const mi=document.getElementById('modalInner');
 
   if(type==='newNote'||type==='editNote'){
@@ -8445,6 +8452,11 @@ async function endErpRole(keepKey){
     showToast('請先完成或關閉目前的表單，再切換角色。','warn');return;
   }
   endingRole=true;
+  globalThis.erpUsage?.leave?.();
+  if(window._analyticsView==='usage'){
+    window._analyticsView='overview';
+    document.querySelector('erp-usage-report')?.remove();
+  }
   window._listPositions=null;
   window._orderPage=null;
   window._qcListPages=null;
@@ -9118,7 +9130,10 @@ async function mirrorBomPlanToNotion(plan){
   return {created,updated,skipped};
 }
 async function commitBomPlanSupabaseFirst(plan){
-  const result=await postBomRowsToSupabase(plan);
+  const measureBom=globalThis.erpUsage?.begin('bomWrite');
+  let result;
+  try{result=await postBomRowsToSupabase(plan);measureBom?.(result?.ok===false?'unknown':'successes');}
+  catch(e){measureBom?.('unknown');throw e;}
   queueBomNotionMirror(plan);
   _bomDataSource='supabase';
   _bomDataReady=true;
@@ -9587,12 +9602,22 @@ async function pickingWorkerRequest(path,{method='GET',body=null}={}){
     options.headers['Content-Type']='application/json';
     options.body=JSON.stringify(body);
   }
-  const res=await fetch(`${PROXY}${path}`,options);
-  const text=await res.text();
-  let data=null;
-  try{data=text?JSON.parse(text):null;}catch{data={error:text};}
-  if(!res.ok||data?.ok===false||data?.error) throw new Error(data?.error||`領料服務 HTTP ${res.status}`);
-  return data;
+  const task=method==='POST'&&({'/api/picking/create':'pickCreate','/api/picking/status':'pickState',
+    '/api/inbound/action':'inboundAction','/api/inbound/create':'inboundCreate','/api/supply/write':'supplyWrite',
+    '/api/orders/stock-action':'orderStock'})[path];
+  const measure=task&&globalThis.erpUsage?.begin(task);
+  try{
+    const res=await fetch(`${PROXY}${path}`,options);
+    const text=await res.text();
+    let data=null;
+    try{data=text?JSON.parse(text):null;}catch{data={error:text};}
+    if(!res.ok||data?.ok===false||data?.error){
+      if(measure)measure([400,401,403,409,422].includes(res.status)?'rejected':'unknown');
+      throw new Error(data?.error||`領料服務 HTTP ${res.status}`);
+    }
+    if(measure)measure(!data||data.pending||data?.ok===false?'unknown':data.duplicate||data.replayed?'retries':'successes');
+    return data;
+  }catch(e){if(measure)measure('unknown');throw e;}
 }
 function mapSupabasePick(row){
   return {
@@ -10241,6 +10266,7 @@ function setOrderSearchDraft(value){
   window._ORDER_SEARCH_DRAFT=String(value||'');
 }
 function applyOrderSearch(value){
+  globalThis.erpUsage?.click('orderSearch');
   const v=value!==undefined?value:(document.getElementById('ordSearchQ')?.value||'');
   setOrderSearchDraft(v);
   updateOrderFilter('q',String(v||'').trim(),'ordSearchQ');
@@ -14558,7 +14584,7 @@ function analyticsView(){
   return ANALYTICS_VIEWS.includes(window._analyticsView)?window._analyticsView:'overview';
 }
 function setAnalyticsView(view){
-  if(!ANALYTICS_VIEWS.includes(view))return;
+  if(view==='usage'?typeof ROLE==='undefined'||ROLE!=='vic':!ANALYTICS_VIEWS.includes(view))return;
   window._analyticsView=view;
   if(CURRENT_TAB==='analytics'){
     document.getElementById('mainContent').innerHTML=renderAnalytics();
@@ -14567,11 +14593,16 @@ function setAnalyticsView(view){
   }
 }
 function renderAnalytics(){
+  const canSeeUsage=typeof ROLE!=='undefined'&&ROLE==='vic';
+  const usageTab=canSeeUsage?`<button type="button" role="tab" aria-selected="false" id="analytics-tab-usage" onclick="setAnalyticsView('usage')">系統使用分析</button>`:'';
+  if(canSeeUsage&&window._analyticsView==='usage'){
+    return '<section class="analytics-panel" id="analytics-view-tabs"><erp-usage-report>分析模組尚未載入，請重新整理。<button class="btn" onclick="setAnalyticsView(\'overview\')">返回營運分析</button></erp-usage-report></section>';
+  }
   if(!analyticsDataReady()||window._analyticsErrors?.core||window._analyticsErrors?.corders){
     const missing=[];
     if(!window._coreLoaded||window._analyticsErrors?.core)missing.push('訂單／庫存／BOM');
     if(!window._cordersLoaded||window._analyticsErrors?.corders)missing.push('C端訂單');
-    return `<section class="analytics-panel" role="status"><h3>營運分析資料尚未完成</h3><p>${escapeHtml(missing.join('、')||'來源資料')}讀取未成功，目前無法確認統計；請重新嘗試。</p><button class="btn btn-blue" onclick="setAnalyticsRange(analyticsRange(),{force:true})">重新嘗試</button></section>`;
+    return `<nav class="analytics-view-tabs">${usageTab}</nav><section class="analytics-panel" role="status"><h3>營運分析資料尚未完成</h3><p>${escapeHtml(missing.join('、')||'來源資料')}讀取未成功，目前無法確認統計；請重新嘗試。</p><button class="btn btn-blue" onclick="setAnalyticsRange(analyticsRange(),{force:true})">重新嘗試</button></section>`;
   }
   const a=buildOperationsAnalytics();
   const formalModel=window._analyticsErrors?.formal?null:analyticsMaterialModel(window._analyticsFormal,mats,a.orderAction.materialDemand,a.range);
@@ -14679,7 +14710,7 @@ function renderAnalytics(){
       <button class="btn btn-ghost btn-sm" onclick="setAnalyticsRange(analyticsRange(),{force:true})">重新整理</button>
     </div>
   </section>
-  <nav class="analytics-view-tabs" id="analytics-view-tabs" role="tablist" aria-label="營運分析視角">${viewTabs}</nav>
+  <nav class="analytics-view-tabs" id="analytics-view-tabs" role="tablist" aria-label="營運分析視角">${viewTabs}${usageTab}</nav>
   <div class="analytics-source-strip" role="status"><span><b>${escapeHtml(analyticsRangeLabel(a.range))}</b> · 正式訂單 ${a.orderRows.length} 筆 · C端 ${a.corderRows.length} 筆 · 正式耗用／退回 ${formalModel?formalModel.usedTransactions:'待確認'} 筆</span><span>${movementUnverified?'異動稽核待確認':`異動稽核 ${a.audit.issues.length} 項待處理`}</span></div>
   <section id="analytics-view-content" role="tabpanel" aria-labelledby="analytics-tab-${view}">${viewContent[view]()}</section>
   <details class="analytics-source-details" ${view==='quality'?'open':''}><summary>資料來源、涵蓋期間與統計口徑</summary>
@@ -21176,6 +21207,7 @@ function validatedProductionReport(id,report){
 }
 async function openOrderTimeline(id,reportFocus=null){
   if(!TOKEN||!orders.some(o=>o.id===id))return;
+  globalThis.erpUsage?.click('orderDetail');
   const host=document.getElementById('modalInner');
   const ticket=crypto.randomUUID();
   host.innerHTML='<h3>訂單進度</h3><div class="loading-row">正在讀取相關紀錄…</div><button class="btn btn-ghost" onclick="closeModal()">關閉</button>';
@@ -32128,7 +32160,12 @@ async function submitNormalOrder(isDomestic){
         if(piNo) props['PI單號']={rich_text:[{text:{content:piNo}}]};
         actionReceiptId=window.erpActionReceipts?.start('order_create',orderNo,mat.id,ROLE)||'';
         writeAttempted=true;
-        const created=await notionAPI('POST','pages',{parent:{database_id:DB.orders},properties:props});
+        const measureOrder=globalThis.erpUsage?.begin('orderCreate');
+        let created;
+        try{
+          created=await notionAPI('POST','pages',{parent:{database_id:DB.orders},properties:props});
+          measureOrder?.(created?.id&&created.object!=='error'?'successes':'unknown');
+        }catch(e){measureOrder?.('unknown');throw e;}
         if(created?.object==='error'||!created?.id)throw new Error(created?.message||'訂單資料庫未確認建立成功');
         if(actionReceiptId)window.erpActionReceipts.mark(actionReceiptId,'accepted');
         ok++;
@@ -32347,7 +32384,12 @@ async function submitSFGOrder(){
       '業務備註':  {rich_text:[{text:{content:note}}]},
     };
     if(sfgId) props['成品']={relation:[{id:sfgId}]};
-    const created=await notionAPI('POST','pages',{parent:{database_id:DB.orders},properties:props});
+    const measureOrder=globalThis.erpUsage?.begin('orderCreate');
+    let created;
+    try{
+      created=await notionAPI('POST','pages',{parent:{database_id:DB.orders},properties:props});
+      measureOrder?.(created?.id&&created.object!=='error'?'successes':'unknown');
+    }catch(e){measureOrder?.('unknown');throw e;}
     if(created?.object==='error'||!created?.id)throw new Error(created?.message||'訂單資料庫未確認建立成功');
     if(allocations.length)try{await saveAssemblyAllocation(created.id,sfgId,qty,0,allocations);}
     catch(e){allocationError=e.message;}
@@ -32770,6 +32812,15 @@ if ('serviceWorker' in navigator) {
     }
   });
 }
+addEventListener('DOMContentLoaded',()=>globalThis.erpUsage?.start(()=>{
+  if(document.getElementById('app')?.style.display==='none')return null;
+  let feature=CURRENT_TAB;
+  if(feature==='schedule')feature=progressCenterView==='orders'?'schedule':progressCenterView;
+  if(feature==='qc')feature=({order_qc:'orderQc',inspect:'qcHistory',production_sample:'sample',report:'qcReport'})[QC_SUB]||'qc';
+  if(feature==='analytics'&&ROLE==='vic'&&window._analyticsView==='usage')feature='usage';
+  if(document.getElementById('modalBg')?.classList.contains('open')&&document.getElementById('fullBomAuditResults'))feature='bom';
+  return {role:ROLE,token:TOKEN,feature};
+}));
 </script>
 </body>
 </html>

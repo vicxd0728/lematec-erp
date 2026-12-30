@@ -54,11 +54,13 @@ jobs:
           mkdir -p _publish
           cp index.html _publish/index.html
           cp erp-action-receipts.js _publish/erp-action-receipts.js
+          cp erp-usage.js _publish/erp-usage.js
           cp erp-purchase-ledger.js _publish/erp-purchase-ledger.js
           cp erp-instructions.js _publish/erp-instructions.js
           cp erp-instruction-pdf.js _publish/erp-instruction-pdf.js
           cp erp-ess.js erp-ess-qr.svg _publish/
           mkdir -p _app_ess
+          cp erp-usage.js _app_ess/erp-usage.js
           cp ess/{index.html,style.css,app.js,manifest.webmanifest,sw.js,_headers} _app_ess/
           cp icons/{icon-192.png,icon-512.png} _app_ess/
           cp erp-workstation.js _publish/erp-workstation.js
@@ -118,6 +120,8 @@ jobs:
           manager = manager.replace('試行 · 合成資料', '正式 ERP').replace('正在讀取試行資料…', '正在讀取正式 ERP 資料…')
           manager = manager.replace('./app.js"', f'./app.js?build={version}"').replace('./style.css"', f'./style.css?build={version}"')
           manager_path.write_text(manager, encoding='utf-8', newline='\n')
+          for entry in [path, manager_path, floor_path, Path('_app_ess/index.html')]:
+              entry.write_text(entry.read_text(encoding='utf-8').replace('erp-usage.js?build=V.LOCAL',f'erp-usage.js?build={version}'), encoding='utf-8', newline='\n')
           print(f'Standalone floor version: {floor_versions[0]}')
           print(f'ERP Pages version: {version}')
           PY

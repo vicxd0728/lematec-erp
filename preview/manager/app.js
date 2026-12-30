@@ -82,6 +82,7 @@ if(hosted){
     }
   }
 }else role=taskMode?(Object.hasOwn(taskRoles,requestedRole)?requestedRole:'warehouse'):requestedRole==='vic'?'vic':'manager';
+if(hosted)globalThis.erpUsage?.start(()=>token&&localStorage.getItem('lt')===token&&localStorage.getItem('lr')===role?{token,role,feature:'manager'}:null);
 const formalReadinessAllowed=hosted&&['manager','vic','purchase'].includes(role);
 get('formal-readiness').hidden=!formalReadinessAllowed;
 if(taskMode){
@@ -207,13 +208,18 @@ async function request(path,body){
     options.headers['Content-Type']='application/json';
     options.body=JSON.stringify(body);
   }
-  const response=await fetch(hosted&&path==='daily-plan'?worker+'/api/workstation/events?planning=1':endpoint+path,options);
-  const data=await response.json();
-  if(hosted&&(response.status===401||response.status===403)){
-    signIn(response.status===401?'ERP 登入已失效，請用原帳號重新登入。':'此帳號無法存取這項工作，請聯絡管理人員確認權限。');
-  }
-  if(!response.ok)throw Object.assign(new Error(data.error||'讀取未確認。'),{status:response.status});
-  return data;
+  const measure=body?globalThis.erpUsage?.begin('managerWrite'):null;
+  try{
+    const response=await fetch(hosted&&path==='daily-plan'?worker+'/api/workstation/events?planning=1':endpoint+path,options);
+    const data=await response.json();
+    measure?.(response.ok&&data&&!data.error&&!data.pending&&data.ok!==false?data.duplicate||data.replayed?'retries':'successes':
+      [400,401,403,404,409,422].includes(response.status)?'rejected':'unknown');
+    if(hosted&&(response.status===401||response.status===403)){
+      signIn(response.status===401?'ERP 登入已失效，請用原帳號重新登入。':'此帳號無法存取這項工作，請聯絡管理人員確認權限。');
+    }
+    if(!response.ok)throw Object.assign(new Error(data.error||'讀取未確認。'),{status:response.status});
+    return data;
+  }finally{measure?.('unknown');}
 }
 function editingAllowed(){return ['manager','vic'].includes(role)&&current?.day===current?.dates[0]&&!pending;}
 const openCases=()=>current.cases.filter(item=>item.status!=='已結案');
