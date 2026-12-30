@@ -14,6 +14,7 @@ for(const w of [390,820,1440]){
   const url=new URL(r.request().url());
   if(r.request().method()!=='GET')writes.push(url.pathname);
   if(url.origin==='https://qa.invalid'&&/^\/(index\.html|erp-[\w-]+\.(css|js))$/.test(url.pathname)&&fs.existsSync('.'+url.pathname))return r.fulfill({path:'.'+url.pathname});
+  if(url.pathname==='/api/supply/order-options'&&r.request().method()==='GET')return r.fulfill({json:{ok:true,rows:[{id:data.orders[0].id,number:'QA-101',erpStatus:'待領料',group:'shortage',basis:'BOM 子件',review:false,missing:25,needed:100}]}});
   return r.abort();
  });
  await p.goto('https://qa.invalid/index.html');
@@ -29,7 +30,7 @@ for(const w of [390,820,1440]){
  await p.locator('[data-focus=overdue]').click();assert.equal(await p.locator('.sc-job').count(),1);
  await p.locator('.sc-actions .btn-blue').click();await p.fill('#scReply','測試');await check();await p.locator('#modalInner .form-actions .btn-ghost').click();
  await p.locator('.sc-head .btn-blue').click();await check();await p.locator('#supplyTitle').fill('qa-202');
- await p.locator('#supplyRelatedOrder').scrollIntoViewIfNeeded();await check();await p.locator('#modalInner .form-actions .btn-ghost').click();
+ await p.locator('#scOptions input').first().check();assert.equal(await p.evaluate(()=>scPicked().length),1);await check();await p.locator('#modalInner .form-actions .btn-ghost').click();
  assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);console.log('isolated full index',w,'PASS');await p.close();
 }
 }finally{await b.close()}

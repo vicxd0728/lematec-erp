@@ -110,7 +110,7 @@ function harness({stage='待領料',notionTypes=[],notionSuppliers=[],notionFail
     return {status:response.status,data:await response.json()};
   };
   const receiptStatus=async(id,role='manager')=>{const response=await ctx.erpSupplyReceiptStatus(new Request('https://erp.test/api/supply/receipt-status?job_id='+id,{headers:{'X-ERP-Role':role}}),{},{});return {status:response.status,data:await response.json()};};
-  return {call,catalog,list,receiptStatus,jobs,suppliers,templates,workTypes,materials,receipts,inboundItems,materialRows,transactions,inventoryWrites,assess:ctx.supplyReceiptAssessment,links:ctx.supplyLinkedOrders};
+  return {ctx,call,catalog,list,receiptStatus,jobs,suppliers,templates,workTypes,materials,receipts,inboundItems,materialRows,transactions,inventoryWrites,assess:ctx.supplyReceiptAssessment,links:ctx.supplyLinkedOrders};
 }
 
 test('supply reply goes through the ERP client and real Worker edit, replay keeps one event and no inventory changes',async()=>{
@@ -548,4 +548,40 @@ test('closed work allows a documented metadata correction but locks finished ste
 test('worker role matrix restricts supply writes to operations roles',()=>{
   assert.match(source,/\'\/api\/supply\/write\': \['vic', 'manager', 'purchase', 'warehouse'\]/);
   assert.doesNotMatch(source,/\'\/api\/supply\/write\': \[[^\]]*'ai'/);
+});
+
+test('purchase uses a single verified order set, preserves partial outstanding, and replays atomically',async()=>{
+  const h=harness(), ids=[op(1201),op(1202),op(1203)];
+  const orders=ids.map((id,i)=>({id,number:'QA-'+i,productId:op(i===2?1270:1271),kind:i?'assembly':'domestic',erpStatus:['待領料','生產中','待排程'][i]}));
+  h.ctx.workstationOrderPages=async()=>[...orders,orders[0],{...orders[0],id:op(1290),kind:'other'}];
+  h.ctx.readMaterialInputs=async()=>[[{id:'part',sku:'QA-PART',notion_page_id:op(1270)},{id:'parent',sku:'QA-P',notion_page_id:op(1271)}],[],[{id:'h',parent_material_id:'parent'}],[{bom_header_id:'h',component_material_id:'part',quantity:2}]];
+  h.ctx.readOrderReadiness=async()=>ids.map((id,i)=>({id,state:['shortage','partial','scheduled'][i],lines:i===2?[]:[{code:'QA-PART',needed:40,missing:i?10:25}]}));
+  const rows=JSON.parse(JSON.stringify(await h.ctx.supplyOptions({}, {}, {},'qa-part')));
+  assert.deepEqual(rows.map(r=>r.group),['shortage','partial','other']);
+  assert.equal(rows[1].needed,40);assert.equal(rows[1].missing,10);
+  const job=op(1400),cmd={action:'create',operation_id:job,material_sku:'qa-part',title:'QA-PART',related_order:ids[0],order_links:rows.slice(0,2),steps:[{type:'電鍍',supplier:'測試'}]};
+  assert.equal((await h.call(cmd,{},'warehouse')).status,403);
+  assert.equal((await h.call({...cmd,order_links:[rows[0],rows[0]]})).status,400);
+  assert.equal((await h.call({...cmd,order_links:[rows[0],{...rows[1],needed:30}]})).status,400);
+  assert.equal(h.jobs.size,0);
+  const created=await h.call(cmd);assert.equal(created.status,200,JSON.stringify(created.data));
+  assert.equal((await h.call(cmd)).status,200);
+  assert.equal(h.jobs.size,1);assert.equal(h.links(h.jobs.get(job)).length,2);
+  const more={action:'link_orders',operation_id:op(1401),job_id:job,expected_version:1,order_links:[rows[2]]};
+  assert.equal((await h.call(more)).status,200);
+  assert.equal((await h.call(more)).status,200);
+  assert.equal(h.links(h.jobs.get(job)).length,3);
+  assert.equal(h.jobs.get(job).version,2);
+  assert.equal((await h.call({...more,operation_id:op(1402)})).status,409);
+  assert.equal(h.inventoryWrites.length,0);
+});
+test('template editor saves duration, rejects stale changes, and never opens a job',async()=>{
+  const h=harness();h.materials.add('Y-A');
+  const cmd={action:'save_template',operation_id:op(1501),expected_version:0,name:'QA',material_sku:'y-a',steps:[{type:'沖壓',supplier:'A',days:5},{type:'電鍍',supplier:'B',days:0}]};
+  const r=await h.call(cmd);assert.equal(r.status,200,JSON.stringify(r.data));assert.deepEqual(r.data.row.steps,cmd.steps);
+  const edit={...cmd,template_id:r.data.row.id,expected_version:1,operation_id:op(1502),steps:[{type:'清洗',supplier:'B',days:4}]};
+  assert.equal((await h.call(edit)).status,200);assert.equal((await h.call(edit)).status,200);
+  assert.equal((await h.call({...edit,operation_id:op(1503)})).status,409);
+  assert.equal((await h.call({...edit,expected_version:2,operation_id:op(1504),steps:[{type:'清洗',days:-1}]})).status,400);
+  assert.equal(h.templates.size,1);assert.equal(h.jobs.size,0);
 });

@@ -151,6 +151,7 @@ export default {
     if (request.method === 'POST' && url.pathname === '/api/inbound/link-notion') {
       return erpInboundLinkNotion(request, env, cors);
     }
+    if (request.method === 'GET' && url.pathname === '/api/supply/order-options') return erpSupplyOptions(request,env,cors);
     if (request.method === 'GET' && url.pathname === '/api/supply/jobs') {
       return erpSupplyJobs(request, env, cors);
     }
@@ -1132,9 +1133,9 @@ function readMaterialInputs(env,context) {
   ]);
 }
 
-async function readOrderReadiness(env, context, orders, inputs=null, preview=false) {
+async function readOrderReadiness(env, context, orders, inputs=null, preview=false, supply=false) {
   const scope='&organization_id=eq.'+encodeURIComponent(context.organization.id);
-  const eligible=orders.filter(order=>['待領料','待排程'].includes(order.erpStatus)||order.kind==='assembly'&&workstationFloorStatus(order.erpStatus));
+  const eligible=orders.filter(order=>['待領料','待排程'].includes(order.erpStatus)||(supply&&order.erpStatus==='生產中')||order.kind==='assembly'&&workstationFloorStatus(order.erpStatus));
   if(!eligible.length)return [];
   const [[materials,balances,headers,components],picks]=await Promise.all([
     inputs||readMaterialInputs(env,context),
@@ -6182,7 +6183,7 @@ async function erpInboundList(request, env, cors) {
 
 // Supply-chain work is a tracking ledger. None of these routes mutates inventory.
 // The existing inbound/QC route remains the only path from finished work to stock.
-const ERP_SUPPLY_TYPES = new Set(['電鍍', '噴砂', '攻牙', '清洗', '塑膠射出', '金屬射出', '沖壓', '電子廠', '外包組裝']);
+const ERP_SUPPLY_TYPES = new Set(['電鍍', '噴砂', '攻牙', '清洗', '塑膠射出', '金屬射出', '沖壓', '電子廠', '外包組裝', '採購原料', 'CNC 加工', '陽極處理', '回廠品檢']);
 const ERP_SUPPLY_NOTION_TYPES_DB = '2d8b97a9-6a34-4eb0-b14c-107a140a0c87';
 const ERP_SUPPLY_NOTION_SUPPLIERS_DB = 'ea2b3fe6-7a2c-49da-88d9-4835d405eeda';
 const ERP_SUPPLY_JOB_SELECT = 'id,organization_id,work_number,title,material_sku,quantity,unit,due_date,due_at,related_order,notes,status,current_step,steps,events,version,inbound_number,inbound_receipt_id,archived_at,archived_reason,created_role,created_at,updated_at';
@@ -6205,7 +6206,8 @@ function supplyStep(input, requireSupplier = false, allowedTypes = ERP_SUPPLY_TY
   const supplier = supplyText(input?.supplier, 120);
   if (!allowedTypes.has(type)) throw new Error('請選擇已建立的加工工項');
   if (requireSupplier && !supplier) throw new Error('請指定接手供應商');
-  return {type,supplier,...(Object.prototype.hasOwnProperty.call(input||{},'due_at')?{due_at:supplyDueAt(input.due_at)}:{})};
+  if(input?.days!=null&&(!Number.isSafeInteger(input.days)||input.days<0||input.days>3650))throw Error('工序天數須為 0 到 3650 的整數');
+  return {type,supplier,...(input?.days!=null?{days:input.days}:{}),...(Object.prototype.hasOwnProperty.call(input||{},'due_at')?{due_at:supplyDueAt(input.due_at)}:{})};
 }
 function supplyCanonical(value) {
   if(Array.isArray(value))return value.map(supplyCanonical);
@@ -6441,6 +6443,65 @@ async function erpSupplyCatalog(request, env, cors) {
     return respOK(cors,{ok:true,suppliers:merge(suppliers,notion.suppliers,notion.disabled_suppliers),templates,work_types:merge(workTypes,notion.work_types,notion.disabled_work_types),disabled_work_types:notion.disabled_work_types,notion_links:notion.links,notion_error:notion.error});
   } catch (error) { return resp500(cors,error.message); }
 }
+// A BOM relationship alone is not proof of a shortage. Read remaining quantities
+// only from the same readiness calculation used by the warehouse.
+async function supplyOptions(request,env,context,sku){
+  const [inputs,orders]=await Promise.all([readMaterialInputs(env,context),
+    workstationOrderPages(erpBearerToken(request),['待領料','待排程','生產中'])]);
+  const [materials,,headers,parts]=inputs;
+  const matches=materials.filter(m=>cleanText(m.sku).toUpperCase()===cleanText(sku).toUpperCase());
+  if(!cleanSku(sku)||matches.length!==1)throw Error('找不到唯一料號，請核對主檔');
+  const mat=matches[0], parentByHeader=new Map(headers.map(h=>[h.id,h.parent_material_id]));
+  const parents=new Set(parts.filter(p=>p.component_material_id===mat.id&&Number(p.quantity)>0)
+    .map(p=>parentByHeader.get(p.bom_header_id)).filter(Boolean));
+  const products=new Map(materials.filter(m=>m.notion_page_id&&(m.id===mat.id||parents.has(m.id)))
+    .map(m=>[canonicalNotionId(m.notion_page_id),m.id]));
+  const unique=new Map();
+  for(const order of orders){
+    if(!['domestic','overseas','assembly'].includes(order.kind))continue;
+    const product=order.productId?products.get(canonicalNotionId(order.productId)):cleanSku(order.sku)===cleanSku(sku)?mat.id:null;
+    if(product)unique.set(canonicalNotionId(order.id),{...order,direct:product===mat.id});
+  }
+  const selected=[...unique.values()];
+  const readiness=await readOrderReadiness(env,context,selected,inputs,false,true);
+  const byId=new Map(readiness.map(r=>[r.id,r]));
+  return selected.map(order=>{
+    const r=byId.get(order.id),line=r?.lines?.find(l=>cleanSku(l.code)===cleanSku(sku));
+    const group=r?.state==='partial'&&line?.needed>0?'partial':
+      r?.state==='shortage'&&line?.missing>0?'shortage':'other';
+    return {id:order.id,number:order.number,due:order.due,erpStatus:order.erpStatus,
+      basis:order.direct?'同料號':'BOM 子件',group,needed:line?.needed??null,missing:line?.missing??null,
+      review:!r||r.state==='review'};
+  });
+}
+async function erpSupplyOptions(request,env,cors){
+  if(!await erpClientAuthorized(request))return unauthorizedErpClient(cors);
+  if(!['vic','manager','purchase'].includes(cleanText(request.headers.get('X-ERP-Role')).toLowerCase()))
+    return Response.json({error:'無權查詢採購關聯'},{status:403,headers:cors});
+  try{
+    const rows=await supplyOptions(request,env,await getSupabaseInventoryContext(env),new URL(request.url).searchParams.get('sku'));
+    return Response.json({ok:true,rows},{headers:{...cors,'Cache-Control':'no-store'}});
+  }catch{return Response.json({error:'無法核對料號與相關訂單，請重新整理'},{status:503,headers:cors});}
+}
+async function supplyBatchLinks(request,env,context,sku,body,role,operationId,requestHash,current){
+  const requested=body.order_links;
+  if(!Array.isArray(requested)||!requested.length||!sku)throw Error('訂單關聯資料不完整');
+  const available=await supplyOptions(request,env,context,sku);
+  const rows=new Map(available.map(r=>[canonicalNotionId(r.id),r]));
+  for(const link of current?supplyLinkedOrders(current):[])rows.delete(canonicalNotionId(link.order_id));
+  const events=[];
+  for(const item of requested){
+    const id=canonicalNotionId(item?.id),row=rows.get(id);
+    if(!row||!ERP_SUPPLY_ID.test(row.id)||['group','needed','missing','erpStatus','review','basis'].some(k=>row[k]!==item[k]))
+      throw Error('訂單關聯已變更或重複，請重新核對');
+    rows.delete(id);
+    const eventId=await deterministicUuid('supply-link:'+operationId+':'+id);
+    events.push(supplyEvent(eventId,'link_shortage_order',role,{order_id:row.id,material_sku:sku,
+      readiness:row.group,needed:row.needed,missing:row.missing,basis:row.basis},requestHash));
+  }
+  return events;
+}
+
 async function erpSupplyWrite(request, env, cors) {
   try {
     if (!(await erpClientAuthorized(request))) return unauthorizedErpClient(cors);
@@ -6452,7 +6513,12 @@ async function erpSupplyWrite(request, env, cors) {
     const normalizedSku=action==='create'&&typeof body.material_sku==='string'?body.material_sku.trim().toUpperCase():'';
     const requestHash=await supplyRequestHash(normalizedSku?{...body,material_sku:normalizedSku}:body);
     const role=supplyText(request.headers.get('X-ERP-Role')||'system',20).toLowerCase();
-    const {organization}=await getSupabaseInventoryContext(env);
+    const inventoryContext=await getSupabaseInventoryContext(env);
+    const {organization}=inventoryContext;
+    if((action==='link_orders'||body.order_links!==undefined)&&!['vic','manager','purchase'].includes(role))
+      return Response.json({error:'此角色不可批次關聯訂單'},{status:403,headers:cors});
+    if(action==='save_template'&&!['vic','manager','purchase','warehouse'].includes(role))
+      return Response.json({error:'此角色不可編輯固定流程'},{status:403,headers:cors});
     const organizationId=organization.id;
     const orgFilter=`organization_id=eq.${encodeURIComponent(organizationId)}`;
 
@@ -6501,15 +6567,32 @@ async function erpSupplyWrite(request, env, cors) {
         materialSku=material.sku;
       }
       const allowedTypes=await supplyAllowedTypes(env,organizationId);
-      const cleanSteps=steps.map(step=>{const {type,supplier}=supplyStep(step,false,allowedTypes);return {type,supplier};});
+      const cleanSteps=steps.map(step=>{
+        const {type,supplier}=supplyStep(step,false,allowedTypes);
+        if(step.days==null)return {type,supplier};
+        return {type,supplier,days:step.days};
+      });
       const select='id,name,steps,material_sku,version,last_operation_id,updated_at,created_at';
+      const target=body.template_id;
+      if(target&&!ERP_SUPPLY_ID.test(target))return resp400(cors,'固定流程編號錯誤');
       let existing=materialSku?await uniqueSkuRow(env,materialSku,select,orgFilter,'material_sku'):null;
+      if(target){
+        if(existing&&existing.id!==target)return supplyConflict(cors,'此料號已綁定另一個固定流程');
+        existing=await supabaseSingle(env,`/rest/v1/erp_supply_templates?${orgFilter}&id=eq.${target}&archived_at=is.null&select=${select}&limit=1`,true);
+        if(!existing)return supplyConflict(cors,'找不到原固定流程');
+      }
       if (!existing) {
         const sameName=await supabaseSingle(env,`/rest/v1/erp_supply_templates?${orgFilter}&name=eq.${encodeURIComponent(name)}&archived_at=is.null&select=${select}&limit=1`,true);
         if (sameName?.material_sku&&sameName.material_sku.toUpperCase()!==materialSku.toUpperCase()) return resp400(cors,'這個範本名稱已綁定其他料號，請換一個名稱');
         existing=sameName;
       }
-      if (existing?.last_operation_id===operationId) return respOK(cors,{ok:true,existing:true,row:existing});
+      if(existing?.last_operation_id===operationId){
+        if(existing.name!==name||(existing.material_sku||'')!==materialSku||JSON.stringify(supplyCanonical(existing.steps))!==JSON.stringify(supplyCanonical(cleanSteps)))
+          return supplyConflict(cors,'固定流程操作編號已用於其他內容');
+        return respOK(cors,{ok:true,existing:true,row:existing});
+      }
+      if(existing&&((!target&&body.expected_version===0)||(target&&body.expected_version!==existing.version)))
+        return supplyConflict(cors,'此流程已有新版本，請更新清單後再編輯');
       if (existing) {
         const rows=await supabaseFetch(env,`/rest/v1/erp_supply_templates?${orgFilter}&id=eq.${existing.id}&version=eq.${existing.version}&select=${select}`,{
           method:'PATCH',headers:{Prefer:'return=representation'},
@@ -6525,6 +6608,9 @@ async function erpSupplyWrite(request, env, cors) {
         body:JSON.stringify({id,organization_id:organizationId,name,steps:cleanSteps,material_sku:materialSku||null,created_role:role,last_operation_id:operationId}),
       });
       const row=await supabaseSingle(env,`/rest/v1/erp_supply_templates?${orgFilter}&id=eq.${id}&select=${select}&limit=1`);
+      if(row.last_operation_id!==operationId||row.name!==name||(row.material_sku||'')!==materialSku||
+         JSON.stringify(supplyCanonical(row.steps))!==JSON.stringify(supplyCanonical(cleanSteps)))
+        return supplyConflict(cors,'固定流程回執不符，請重新整理');
       return respOK(cors,{ok:true,row});
     }
     if (action==='create') {
@@ -6548,6 +6634,8 @@ async function erpSupplyWrite(request, env, cors) {
       if (!body?.due_at&&!/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) return resp400(cors,'整段流程預計完成時間為必填');
       const dueAt=supplyDueAt(body?.due_at||`${dueDate}T23:59:00+08:00`,'整段流程');
       const wholeDueDate=new Date(new Date(dueAt).getTime()+8*3600000).toISOString().slice(0,10);
+      const links=body.order_links===undefined?[]:await supplyBatchLinks(request,env,inventoryContext,normalizedSku,body,role,operationId,requestHash);
+      if(links.length&&body.related_order!==links[0].detail.order_id)return resp400(cors,'關聯主單不符');
       const created=supplyEvent(operationId,'WORK_CREATED',role,{title,to:cleanSteps[0].supplier,type:cleanSteps[0].type},requestHash);
       if(body.delivery)created.detail.delivery=supplyDelivery(body.delivery,dueAt);
       if(cleanSteps.some(s=>s.due_at&&Date.parse(s.due_at)>Date.parse(dueAt)))return resp400(cors,'工序晚於全程日期，請核對');
@@ -6556,7 +6644,7 @@ async function erpSupplyWrite(request, env, cors) {
       const row={id:operationId,organization_id:organizationId,work_number:workNumber,title,
         material_sku:supplyText(body?.material_sku,120)||null,quantity,unit:supplyText(body?.unit,20)||null,
         due_date:wholeDueDate,due_at:dueAt,related_order:supplyText(body?.related_order,120)||null,notes:supplyText(body?.notes,2000)||null,
-        status:'加工中',current_step:0,steps:cleanSteps,events:[created],created_role:role};
+        status:'加工中',current_step:0,steps:cleanSteps,events:[created,...links],created_role:role};
       await supabaseFetch(env,'/rest/v1/erp_supply_jobs?on_conflict=id',{
         method:'POST',headers:{Prefer:'resolution=ignore-duplicates,return=minimal'},body:JSON.stringify(row),
       });
@@ -6592,6 +6680,13 @@ async function erpSupplyWrite(request, env, cors) {
       }
       const base=current.due_at||(current.due_date?current.due_date+'T23:59:00+08:00':null);
       detail={allocations,delivery:supplyDelivery(body.delivery,base)};
+    } else if(action==='link_orders'){
+      if(!['加工中','待送出'].includes(current.status)||current.related_order&&!ERP_SUPPLY_ID.test(current.related_order))
+        return supplyConflict(cors,'請先核對工作單狀態與原關聯');
+      const links=await supplyBatchLinks(request,env,inventoryContext,current.material_sku,body,role,operationId,requestHash,current);
+      changes.events=[...(current.events||[]),...links];
+      if(!current.related_order)changes.related_order=links[0].detail.order_id;
+      detail={count:links.length};
     } else if (action==='link_shortage_order') {
       if (!['vic','manager','purchase'].includes(role)) return new Response(JSON.stringify({error:'只有廠長、採購或 Vic 可確認缺料關聯'}),{status:403,headers:jh(cors)});
       if (!['待送出','加工中'].includes(current.status)) return resp400(cors,'工作單已離開加工階段，請重新核對');
@@ -6713,7 +6808,7 @@ async function erpSupplyWrite(request, env, cors) {
       supplyPushDates({...current,steps:reference},changes,at,detail);
     }
     if(changes.due_at&&(changes.steps||steps).slice(index).some(s=>Date.parse(s.due_at)>Date.parse(changes.due_at)))return resp400(cors,'全程時間早於後續工序，請重新核對');
-    changes.events=[...(current.events||[]),supplyEvent(operationId,action,role,detail,requestHash)];
+    changes.events=[...(changes.events||current.events||[]),supplyEvent(operationId,action,role,detail,requestHash)];
     const planned={...current,...changes};
     const total=supplyPlan(planned).allocated;
     if(total>0&&(!planned.quantity||total>Number(planned.quantity)))return resp400(cors,'已分配合計超過工作單數量，請先核對本批數量');
@@ -6734,7 +6829,7 @@ async function erpSupplyWrite(request, env, cors) {
   } catch (error) {
     if(/SUPPLY_OPERATION_ID_CONFLICT/.test(error.message)) return supplyConflict(cors,'操作編號已用於其他工作或不同內容，請重新核對；本次未寫入');
     if(/SUPPLY_HISTORY_IMMUTABLE|SUPPLY_OPERATION_ID_INVALID|SUPPLY_JOB_ID_IMMUTABLE/.test(error.message)) return supplyConflict(cors,'工作紀錄無法安全核對，請重新讀取並聯絡管理人員');
-    return /預計完成時間無效|請依序填寫|分配量請填/.test(error.message)?resp400(cors,error.message):resp500(cors,error.message);
+    return /訂單關聯|找不到唯一料號|工序天數|預計完成時間無效|請依序填寫|分配量請填/.test(error.message)?resp400(cors,error.message):resp500(cors,error.message);
   }
 }
 

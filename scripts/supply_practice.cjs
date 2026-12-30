@@ -22,7 +22,7 @@ const progressIsCustomerOrder=o=>o.orderType==='國內',isSfgProductionOrder=o=>
 const escapeHtml=v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
 const pill=v=>escapeHtml(v);
 const mats=['QA-201','QA-202','QA-203','QA-204','QA-205','QA-206'].map((code,i)=>({id:'mat'+i,code,name:['氣動接頭','調壓閥座','槍身外殼','固定座','噴嘴','連接管'][i]}));
-const orders=[1,2,3].map(n=>({id:'00000000-0000-4000-8000-00000000000'+n,no:'QA-10'+n,customer:'測試客戶 '+n,deadline:day(n===1?1:n+2),status:'待領料',orderType:n===1?'組立':'國內',productId:n===3?'mat1':'mat0'}));
+const orders=[1,2,3].map(n=>({id:'00000000-0000-4000-8000-00000000000'+n,no:'QA-10'+n,customer:'測試客戶 '+n,deadline:day(n===1?1:n+2),status:n===1?'待領料':n===2?'待排程':'生產中',orderType:n<3?'組立':'國內',productId:n===3?'mat1':'mat0'}));
 const boms=[{parentId:'mat0',childId:'mat1',qty:2}];
 const catalog={suppliers:['榮光電鍍（演練）','立新加工（演練）','永安清洗（演練）'].map((name,i)=>({name,work_type_names:[['電鍍','噴砂'],['沖壓','攻牙'],['清洗']][i]}))};
 const step=(i,day)=>({supplier:catalog.suppliers[i].name,type:catalog.suppliers[i].work_type_names[0],due_at:when(day)});
@@ -46,11 +46,19 @@ supplyContinueInbound=()=>supplyModal('<h3>入料交接演練</h3><p>正式版�
 let counter=seed.length;
 const receipts=new Map();
 async function pickingWorkerRequest(url,{body:b}={}){
+ if(url.startsWith('/api/supply/order-options?')){
+   const code=new URLSearchParams(url.split('?')[1]).get('sku');
+   return {rows:code==='QA-202'?orders.map((o,i)=>({id:o.id,number:o.no,due:o.deadline,erpStatus:o.status,group:['shortage','partial','other'][i],basis:i===2?'同料號':'BOM 子件',review:false,missing:[25,10,null][i],needed:[100,40,null][i]})):[]};
+ }
  if(url==='/api/supply/jobs')return {rows:supplyJobs};
  if(url==='/api/supply/catalog')return catalog;
  if(url.startsWith('/api/supply/receipt-status?'))return {label:'模擬核對 · 已入庫',state:'stocked',quantity:500};
  if(url!=='/api/supply/write')throw Error('演練版未連線');
  if(receipts.has(b.operation_id))return receipts.get(b.operation_id);
+ if(b.action==='save_template'){
+   const row={id:b.template_id||b.operation_id,name:b.name,material_sku:b.material_sku,steps:b.steps,version:b.expected_version+1};
+   const result={row};receipts.set(b.operation_id,result);return result;
+ }
  const now=new Date().toISOString();
  let job=b.job_id?structuredClone(supplyFind(b.job_id)):null;
  if(job&&job.version!==b.expected_version)throw Error('請重查版本');
@@ -58,6 +66,7 @@ async function pickingWorkerRequest(url,{body:b}={}){
  switch(b.action){
  case 'create':job={...b,id:crypto.randomUUID(),work_number:'QA-SC-'+String(++counter).padStart(3,'0'),status:'加工中',current_step:0,events:[],version:0};break;
  case 'edit':for(const k of ['title','quantity','unit','due_at','notes','related_order'])job[k]=b[k];if(b.step)Object.assign(job.steps[job.current_step],b.step);break;
+ case 'link_orders':break;
  case 'plan_supply':job.outlook={...b.delivery,allocations:b.allocations,allocated:b.allocations.reduce((s,a)=>s+a.quantity,0)};break;
  case 'insert_step':job.steps.splice(b.at,0,b.step);break;
  case 'advance':job.steps[++job.current_step].supplier=b.supplier;job.steps[job.current_step].started_at=now;break;
@@ -68,6 +77,7 @@ async function pickingWorkerRequest(url,{body:b}={}){
  case 'restore':job.archived_at=null;break;
  default:throw Error('演練僅開放送外、回覆、轉站及結案，未連接正式資料');
  }
+ for(const l of b.order_links||[])job.events.push({action:'link_shortage_order',role:ROLE,recorded_at:now,detail:{order_id:l.id,material_sku:job.material_sku,missing:l.missing}});
  job.version++;job.updated_at=now;
  job.events.push({action:b.action==='create'?'WORK_CREATED':b.action,role:ROLE,recorded_at:now,detail:{before:{notes:before?.notes},after:{notes:job.notes}}});
  const result={row:job};receipts.set(b.operation_id,result);return result;
