@@ -7232,9 +7232,9 @@ function openModal(type,data){
     <div id="orderNoRow" style="margin-bottom:10px">
       <label style="font-size:0.625rem;color:var(--text2);display:block;margin-bottom:5px">訂單號</label>
       <input class="inp" id="m_order_no" placeholder="國外 PI 會自動帶入；國內請輸入訂單號">
-      <label for="m_order_date" style="display:block;margin:10px 0 5px">客戶下單日期（必填）</label>
-      <input class="inp" id="m_order_date" type="date" required aria-describedby="orderDateHint">
-      <small id="orderDateHint">請依客戶原單填寫，請勿用 PI 日期或交期代填。</small>
+      <label for="m_order_date" style="display:block;margin:10px 0 5px">下單日期</label>
+      <input class="inp" id="m_order_date" type="date" required aria-describedby="orderDateHint" oninput="this.dataset.manual='1'">
+      <small id="orderDateHint">自動帶入建單當天。補登訂單時，可改成實際下單日。</small>
     </div>
     <div id="dateRow" style="display:flex;gap:8px;margin-bottom:10px">
       <div style="flex:1"><label style="font-size:0.625rem;color:var(--text2);display:block;margin-bottom:5px">交期／預出貨日</label><input class="inp" type="date" id="m_date"></div>
@@ -32223,11 +32223,15 @@ async function parsePIRows(rows, piName){
     const result=extractPIResult(rows,piName);
     if(!result.items.length) throw new Error('找不到品項料號與數量');
     const orderDateInput=document.getElementById('m_order_date');
-    if(orderDateInput)orderDateInput.value='';
+    const priorNumber=document.getElementById('m_order_no')?.value.trim();
+    if(orderDateInput&&(!orderDateInput.dataset.manual||(priorNumber&&priorNumber!==result.orderNo))){
+      orderDateInput.value=todayStr();
+      delete orderDateInput.dataset.manual;
+    }
     const buyer=await ensurePICustomer(result);
     if(document.getElementById('m_order_no'))document.getElementById('m_order_no').value=result.orderNo||'';
     if(result.piNo&&document.getElementById('m_note')) document.getElementById('m_note').value='PI No: '+result.piNo;
-    // 客戶下單日期依原始訂單確認，與 PI 日期、出貨交期分開。
+    // 下單日期預設建單日，不沿用 PI 日期或出貨交期。
     result.items=result.items.map(item=>{
       const mat=findMaterialByReference(item.model);
       return mat?{...item,matId:mat.id,matchedCode:mat.code||mat.name||item.model}:item;
@@ -32266,7 +32270,10 @@ async function submitNormalOrder(isDomestic){
   if(manualName&&custId){showToast('清單和手填名稱請擇一，避免選錯客戶。','warn');return;}
   const custName=manualName||String(selectedCust?.name||'').trim();
   const custCode=String(selectedCust?.code||'').trim();
-  const orderDate=document.getElementById('m_order_date')?.value||'';
+  const dayInput=document.getElementById('m_order_date');
+  // Midnight may pass while this draft is open. Freeze one day for the whole submission.
+  if(dayInput?.dataset?.kind&&!dayInput.dataset.manual)dayInput.value=todayStr();
+  const orderDate=dayInput?.value||'';
   const productId=document.getElementById('m_product')?.value;
   const productInput=(document.getElementById('m_product_search')?.value||'').trim();
   const qty=Number(document.getElementById('m_qty')?.value);
@@ -32691,7 +32698,10 @@ function switchOrderTab(type){
   const orderNoRow = document.getElementById('orderNoRow');
   const day=document.getElementById('m_order_date');
   if(day){
-    if(day.dataset.kind!==type)day.value='';
+    if(day.dataset.kind!==type){
+      day.value=['overseas','domestic'].includes(type)?todayStr():'';
+      delete day.dataset.manual;
+    }
     day.dataset.kind=type;
     day.disabled=type==='sfg'||type==='shopee';
   }

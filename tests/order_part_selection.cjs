@@ -353,3 +353,21 @@ test('only explicit pending domestic orders may keep a manual label without a ma
  assert.equal(p['客戶名稱'].select.name,'QA (A0001)');assert.equal(p['下單日期'].date.start,'2026-09-12');
  assert.match(messages.at(-1),/待核/);
 });
+
+test('PI preserves a corrected date on the same order and defaults a different order to Taiwan today',async()=>{
+ const day={dataset:{},value:''},number={value:''};
+ const ctx=vm.createContext({
+  document:{getElementById:id=>({m_order_date:day,m_order_no:number})[id]},
+  extractPIResult:(_,orderNo)=>({items:[{model:'QA'}],orderNo,piDate:'2025-01-01'}),
+  todayStr:()=>'2026-12-31',ensurePICustomer:async()=>null,
+  findMaterialByReference:()=>null,showMultiItems:()=>{}
+ });
+ vm.runInContext(html.slice(html.indexOf('async function parsePIRows('),html.indexOf('function onPIFile(')),ctx);
+ await ctx.parsePIRows([],'A');
+ assert.equal(day.value,'2026-12-31');
+ day.value='2026-11-15';day.dataset.manual='1';
+ await ctx.parsePIRows([],'A');
+ assert.equal(day.value,'2026-11-15');
+ await ctx.parsePIRows([],'B');
+ assert.equal(day.value,'2026-12-31');assert.equal(day.dataset.manual,undefined);
+});
