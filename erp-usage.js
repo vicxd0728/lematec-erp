@@ -134,7 +134,16 @@ function leave(){
 window.erpUsage={start,begin,click,open,close,leave};
 
 // Report is mounted only inside the Vic analytics view. No raw response string is rendered.
-const sum=rows=>rows.reduce((a,r)=>{for(const k of fields)a[k]+=Number(r[k])||0;return a;},blank());
+const accumulate=(total,row)=>{for(const k of fields)total[k]+=Number(row[k])||0;return total;};
+function group(rows,key){
+  const groups=new Map();
+  for(const row of rows){
+    const value=row[key];
+    if(!groups.has(value))groups.set(value,blank());
+    accumulate(groups.get(value),row);
+  }
+  return [...groups];
+}
 const duration=n=>n<60000?Math.round(n/100)/10+' 秒':n<3600000?(n/60000).toFixed(1)+' 分':(n/3600000).toFixed(1)+' 小時';
 const style=`
 :host{display:block;font:inherit;color:var(--text, #183045);font-size:15px;line-height:1.55}
@@ -178,7 +187,7 @@ class UsageReport extends HTMLElement{
     $('back').onclick=()=>setAnalyticsView('overview');
     $('refresh').onclick=()=>this.load();
     for(const id of ['role','device','version','sort'])$(id).onchange=()=>{this.choice='';this.draw();};
-    for(const id of ['from','to'])$(id).onchange=()=>{this.seq++;this.rows=null;$('out').textContent='按「查詢」更新日期區間。';};
+    for(const id of ['from','to'])$(id).onchange=()=>{this.seq++;this.abort?.abort();this.pending=null;this.rows=null;$('out').textContent='按「查詢」更新日期區間。';};
     for(const b of root.querySelectorAll('[data-days]'))b.onclick=()=>{
       $('to').value=today;$('from').value=day(Date.now()-(+b.dataset.days-1)*86400000);this.load();
     };
@@ -187,14 +196,16 @@ class UsageReport extends HTMLElement{
   hasAccess(){return safe(()=>ROLE==='vic'&&!!TOKEN&&CURRENT_TAB==='analytics')===true;}
   disconnectedCallback(){this.seq++;this.rows=null;this.abort?.abort();if(this.shadowRoot)this.shadowRoot.replaceChildren();}
   async load(){
-    const $=this.$,from=$('from').value,to=$('to').value,seq=++this.seq;
+    const $=this.$,from=$('from').value,to=$('to').value;
+    if(this.pending===from+'/'+to&&this.hasAccess())return;
+    const seq=++this.seq;this.pending=null;
     this.abort?.abort();this.rows=null;
     if(!this.hasAccess())return;
     if(!from||!to||from>to||!$('from').validity.valid||!$('to').validity.valid){$('out').textContent='請選擇最近 90 天內的日期，結束日不可早於開始日。';return;}
     $('scope').textContent='';
     for(const b of this.shadowRoot.querySelectorAll('[data-days]'))b.setAttribute('aria-pressed',String(to===day(Date.now())&&from===day(Date.now()-(+b.dataset.days-1)*86400000)));
     $('out').textContent='讀取統計中…';
-    this.abort=new AbortController();
+    this.pending=from+'/'+to;this.abort=new AbortController();
     const timeout=setTimeout(()=>this.abort.abort(),20000);
     try{
       const res=await fetch(base+'report',{method:'POST',cache:'no-store',redirect:'error',signal:this.abort.signal,
@@ -210,20 +221,28 @@ class UsageReport extends HTMLElement{
       $('version').innerHTML=options(Object.fromEntries(versions.map(v=>[v,'V.'+v])),'全部版本');
       this.choice='';this.draw();
     }catch(e){if(this.isConnected&&seq===this.seq)$('out').textContent=e.message==='auth'?'請重新以 Vic 身分驗證後查看。':'統計讀取失敗，請按查詢重試。';}
-    finally{clearTimeout(timeout);}
+    finally{clearTimeout(timeout);if(this.seq===seq)this.pending=null;}
   }
   draw(){
     if(!this.rows||!this.hasAccess())return;
     const $=this.$,out=$('out'),by=$('sort').value;
     $('scope').textContent=['role','device','version','sort'].map(k=>$(k).selectedOptions[0]?.textContent).join(' · ');
-    const rows=this.rows.filter(r=>['role','device','version'].every(k=>!$(k).value||String(r[k])===$(k).value));
-    if(!rows.length){out.textContent='這段期間與篩選條件下尚無回報。舊版本沒有歷史計時，無法推算使用率。';return;}
-    const all=sum(rows);
-    const group=(set,k)=>[...new Set(set.map(r=>r[k]))].map(v=>[v,sum(set.filter(r=>r[k]===v))]);
-    const list=group(rows,'feature').sort((a,b)=>b[1][by]-a[1][by]||b[1].visits-a[1].visits);
-    const choice=this.choice||list[0][0],sub=rows.filter(r=>r.feature===choice),s=sum(sub);
-    const coverage=Object.fromEntries(list.map(([k])=>[k,rows.filter(r=>r.feature===k)]).map(([k,rs])=>
-      [k,new Set(rs.map(r=>r.role)).size+' 種角色 · '+new Set(rs.map(r=>r.day)).size+' 天']));
+    const filters=['role','device','version'].map(k=>[k,$(k).value]).filter(([,v])=>v);
+    const features=new Map(),all=blank();
+    for(const row of this.rows){
+      if(filters.some(([k,v])=>String(row[k])!==v))continue;
+      let bucket=features.get(row.feature);
+      if(!bucket){
+        bucket={total:blank(),roles:new Set(),days:new Set(),rows:[]};
+        features.set(row.feature,bucket);
+      }
+      accumulate(all,row);accumulate(bucket.total,row);
+      bucket.days.add(row.day);bucket.roles.add(row.role);bucket.rows.push(row);
+    }
+    if(!features.size){out.textContent='這段期間與篩選條件下尚無回報。舊版本沒有歷史計時，無法推算使用率。';return;}
+    const list=[...features].map(([k,b])=>[k,b.total]).sort((a,b)=>b[1][by]-a[1][by]||b[1].visits-a[1].visits);
+    const choice=features.has(this.choice)?this.choice:list[0][0],{rows:sub,total:s}=features.get(choice);
+    const coverage=Object.fromEntries([...features].map(([k,b])=>[k,b.roles.size+' 種角色 · '+b.days.size+' 天']));
     const bar=(n,max)=>'<span class="track"><i style="width:'+Math.round(100*n/(max||1))+'%"></i></span>';
     const show=v=>by.endsWith('_ms')?duration(v):v+' 次';
     const stats=v=>'確認 '+v.successes+' · 重取回執 '+v.retries+' · 拒絕 '+v.rejected+' · 未確認 '+v.unknown;

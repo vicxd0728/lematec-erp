@@ -64,20 +64,22 @@ test('first analytics entry loads its default range even when other tabs preload
   assert(start >= 0 && end > start);
   const host = { innerHTML: '' };
   const calls = [];
-  const ctx = vm.createContext({
-    window: { _analyticsLoadAttempted: false },
+  const ctx = makeContext({
+    window: { _analyticsLoadAttempted: false, _coreLoaded:false },
     document: { getElementById: () => host },
     CURRENT_TAB: 'analytics',
     analyticsDataReady: () => true,
-    renderAnalytics: () => '<section>90-day analysis</section>',
-    loadAnalyticsData: async () => { calls.push('load-default-range'); },
+    loadCoreEssentials: async () => { calls.push('load-default-range'); },
+    loadCorders: async()=>{}, loadStockLog: async()=>{},
   });
   vm.runInContext(html.slice(html.indexOf('function orderNeedsPicking('),html.indexOf('function floorWorkOrderLink(')),ctx);vm.runInContext(html.slice(start, end), ctx);
+  ctx.renderAnalytics=()=>'<section>90-day analysis</section>';
+  ctx.loadAnalyticsFormalMovements=async()=>[];
   ctx.renderTab('analytics');
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(calls, ['load-default-range']);
   assert.equal(host.innerHTML, '<section>90-day analysis</section>');
-  ctx.window._analyticsLoadAttempted = true;
+  assert.equal(ctx.window._analyticsLoadAttempted,true);
   ctx.renderTab('analytics');
   assert.deepEqual(calls, ['load-default-range']);
 });
@@ -384,4 +386,22 @@ test('rejected stock-log refresh cannot imply a verified clean audit', async () 
   await ctx.setAnalyticsRange('30',{force:true});
   assert.match(host.innerHTML,/異動資料載入失敗/);
   assert.doesNotMatch(host.innerHTML,/已載入範圍內未發現異常/);
+});
+test('Vic can open usage while business data is pending and completion leaves the report intact',async()=>{
+  const host={innerHTML:'',scrollIntoView(){}};
+  let finish;
+  const ctx=makeContext({ROLE:'vic',CURRENT_TAB:'analytics',document:{getElementById:()=>host},
+    loadCorders:async()=>{},loadStockLog:async()=>{}});
+  ctx.loadAnalyticsFormalMovements=()=>new Promise(resolve=>{finish=resolve});
+  const pending=ctx.loadAnalyticsData();
+  await Promise.resolve();
+  assert.match(host.innerHTML,/analytics-tab-usage/);
+  ctx.setAnalyticsView('usage');
+  assert.match(host.innerHTML,/erp-usage-report/);
+  host.innerHTML='filtered report';
+  finish([]);
+  await pending;
+  assert.equal(host.innerHTML,'filtered report');
+  ctx.ROLE='warehouse';
+  assert.doesNotMatch(ctx.analyticsLoadingMarkup(),/analytics-tab-usage/);
 });

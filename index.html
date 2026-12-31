@@ -10661,7 +10661,14 @@ function pill(t){
   const tone=Object.prototype.hasOwnProperty.call(PILL,t)?PILL[t]:'neutral';
   return `<span class="pill" data-tone="${tone}">${escapeHtml(t||'—')}</span>`;
 }
-function renderTab(tab){const c=document.getElementById('mainContent');if(tab==='announce'){c.innerHTML=renderAnnounce();return;}if(tab==='notes'){c.innerHTML=renderNotes();return;}if(tab==='videos'){c.innerHTML=renderMediaHub();return;}if(tab==='leave'){renderLeavePage(c);return;}if(tab==='permissions'){c.innerHTML=renderPermissionSettings();return;}if(tab==='dashboard')c.innerHTML=renderDashboard();else if(tab==='ops')renderStaffOutingsPage(c,tab);else if(tab==='health')c.innerHTML=renderHealthCheck();else if(tab==='orders')c.innerHTML=renderOrders();else if(tab==='customers')c.innerHTML=renderCustomers();else if(tab==='inventory')c.innerHTML=renderInventory();else if(tab==='picking')c.innerHTML=renderPicking();else if(tab==='inbound')c.innerHTML=renderInbound();else if(tab==='qc')c.innerHTML=renderQCTab();else if(tab==='analytics'){if(window._analyticsLoadAttempted){c.innerHTML=renderAnalytics();}else{c.innerHTML='<div class="loading-row"><div class="spin"></div>載入營運分析...</div>';loadAnalyticsData().then(()=>{if(CURRENT_TAB==='analytics')c.innerHTML=renderAnalytics();});}}else if(tab==='stocklog'){if(isFresh('stocklog')){c.innerHTML=renderStockLog();}else{c.innerHTML='<div class="loading-row"><div class="spin"></div>載入異動記錄...</div>';loadStockLog().then(()=>{if(CURRENT_TAB==='stocklog')c.innerHTML=renderStockLog();});}}
+function renderTab(tab){const c=document.getElementById('mainContent');if(tab==='announce'){c.innerHTML=renderAnnounce();return;}if(tab==='notes'){c.innerHTML=renderNotes();return;}if(tab==='videos'){c.innerHTML=renderMediaHub();return;}if(tab==='leave'){renderLeavePage(c);return;}if(tab==='permissions'){c.innerHTML=renderPermissionSettings();return;}if(tab==='dashboard')c.innerHTML=renderDashboard();else if(tab==='ops')renderStaffOutingsPage(c,tab);else if(tab==='health')c.innerHTML=renderHealthCheck();else if(tab==='orders')c.innerHTML=renderOrders();else if(tab==='customers')c.innerHTML=renderCustomers();else if(tab==='inventory')c.innerHTML=renderInventory();else if(tab==='picking')c.innerHTML=renderPicking();else if(tab==='inbound')c.innerHTML=renderInbound();else if(tab==='qc')c.innerHTML=renderQCTab();else if(tab==='analytics'){
+    if(typeof ROLE!=='undefined'&&ROLE==='vic'&&window._analyticsView==='usage'){
+      if(!c.querySelector('erp-usage-report'))c.innerHTML=renderAnalytics();
+    }else if(window._analyticsLoading){
+      if(!c.querySelector('[data-analytics-loading]'))c.innerHTML=analyticsLoadingMarkup();
+    }else if(window._analyticsLoadAttempted)c.innerHTML=renderAnalytics();
+    else loadAnalyticsData();
+  }else if(tab==='stocklog'){if(isFresh('stocklog')){c.innerHTML=renderStockLog();}else{c.innerHTML='<div class="loading-row"><div class="spin"></div>載入異動記錄...</div>';loadStockLog().then(()=>{if(CURRENT_TAB==='stocklog')c.innerHTML=renderStockLog();});}}
   else if(tab==='purchaseLedger'){c.innerHTML=renderPurchaseLedger();loadPurchaseLedger();}
   else if(tab==='schedule'){c.innerHTML=renderProgressCenter();}
   else if(tab==='corders'){
@@ -14140,6 +14147,12 @@ async function loadAnalyticsFormalMovements({force=false}={}){
   window._analyticsFormalError='';
   return data;
 }
+function analyticsUsageButton(){
+  return typeof ROLE!=='undefined'&&ROLE==='vic'?`<button type="button" role="tab" aria-selected="false" id="analytics-tab-usage" onclick="setAnalyticsView('usage')">系統使用分析</button>`:'';
+}
+function analyticsLoadingMarkup(){
+  return '<div data-analytics-loading><nav class="analytics-view-tabs">'+analyticsUsageButton()+'</nav><div class="loading-row" role="status"><div class="spin"></div>更新營運分析...</div></div>';
+}
 async function loadAnalyticsData(){
   return setAnalyticsRange(analyticsRange(),{initial:true});
 }
@@ -14148,7 +14161,8 @@ async function setAnalyticsRange(range,{force=false,initial=false}={}){
   window._analyticsLoading=true;
   window._ANALYTICS_RANGE=range||'90';
   const c=document.getElementById('mainContent');
-  if(c&&CURRENT_TAB==='analytics')c.innerHTML='<div class="loading-row"><div class="spin"></div>更新營運分析...</div>';
+  const viewingUsage=()=>typeof ROLE!=='undefined'&&ROLE==='vic'&&window._analyticsView==='usage';
+  if(c&&CURRENT_TAB==='analytics'&&!viewingUsage())c.innerHTML=analyticsLoadingMarkup();
   const all=analyticsRange()==='all',days=Number(analyticsRange())||90;
   const options=all?{mode:'all'}:{mode:'recent',days};
   const covered=key=>DATA_LOAD_MODE[key]==='all'||(!all&&DATA_LOAD_DAYS[key]>=days);
@@ -14169,7 +14183,7 @@ async function setAnalyticsRange(range,{force=false,initial=false}={}){
   }finally{
     window._analyticsLoadAttempted=true;
     window._analyticsLoading=false;
-    if(CURRENT_TAB==='analytics'&&c)c.innerHTML=renderAnalytics();
+    if(CURRENT_TAB==='analytics'&&c&&!viewingUsage())c.innerHTML=renderAnalytics();
   }
 }
 function analyticsDateValue(row,basis='created'){
@@ -14692,6 +14706,10 @@ function setAnalyticsView(view){
   if(view==='usage'?typeof ROLE==='undefined'||ROLE!=='vic':!ANALYTICS_VIEWS.includes(view))return;
   window._analyticsView=view;
   if(CURRENT_TAB==='analytics'){
+    if(view!=='usage'&&(window._analyticsLoading||!window._analyticsLoadAttempted)){
+      renderTab('analytics');
+      return;
+    }
     document.getElementById('mainContent').innerHTML=renderAnalytics();
     document.getElementById('analytics-view-tabs')?.scrollIntoView({block:'start'});
     document.getElementById(`analytics-tab-${view}`)?.scrollIntoView({block:'nearest',inline:'center'});
@@ -14699,7 +14717,7 @@ function setAnalyticsView(view){
 }
 function renderAnalytics(){
   const canSeeUsage=typeof ROLE!=='undefined'&&ROLE==='vic';
-  const usageTab=canSeeUsage?`<button type="button" role="tab" aria-selected="false" id="analytics-tab-usage" onclick="setAnalyticsView('usage')">系統使用分析</button>`:'';
+  const usageTab=analyticsUsageButton();
   if(canSeeUsage&&window._analyticsView==='usage'){
     return '<section class="analytics-panel" id="analytics-view-tabs"><erp-usage-report>分析模組尚未載入，請重新整理。<button class="btn" onclick="setAnalyticsView(\'overview\')">返回營運分析</button></erp-usage-report></section>';
   }
@@ -15557,13 +15575,15 @@ async function readProductionQueueSnapshot(snapshot,stillCurrent){
     ]);
     if(!stillCurrent())return;
     if(ordersRead.status==='rejected')throw Error('訂單清單未完整取得，請稍後重試');
+    const productCodes=new Map();
+    for(const m of mats)if(!productCodes.has(m.id))productCodes.set(m.id,m.code);
     const orders=ordersRead.value.filter(page=>!page.archived&&!page.in_trash).map(page=>{
       const p=page.properties||{}, relation=p['成品']?.relation||[];
       const qty=p['訂購數量']?.number;
       return {id:page.id,no:getTitle(p,'訂單號'),orderType:p['訂單類型']?.select?.name||'',
         productId:relation[0]?.id,
         hasMany:relation.length>1||p['成品']?.has_more,qty:Number.isSafeInteger(qty)&&qty>0?qty:null,
-        matCode:getRichText(p,'料件編號')||mats.find(m=>m.id===relation[0]?.id)?.code||'',
+        matCode:getRichText(p,'料件編號')||productCodes.get(relation[0]?.id)||'',
         due:p['交期']?.date?.start||'',erpStatus:'待排程'};
     });
     const schedules=scheduleRead.status==='fulfilled'?scheduleRead.value.filter(p=>!p.archived&&!p.in_trash)
@@ -24466,10 +24486,10 @@ function normalizePartSkuWithY(code){
   if(!sku||/^Y-/i.test(sku)) return sku;
   return 'Y-'+sku;
 }
-function normalizeBomChildSku(code){
+function normalizeBomChildSku(code,lookup=findMatBySku){
   const sku=bomImportNormCode(code);
   if(!sku) return '';
-  const existing=findMatBySku(sku);
+  const existing=lookup(sku);
   if(existing&&existing.type==='零件') return normalizePartSkuWithY(sku);
   if(existing&&existing.type&&existing.type!=='零件') return sku;
   if(bomImportChildType(sku)==='零件') return normalizePartSkuWithY(sku);
@@ -24526,24 +24546,49 @@ function parseGeneralBomWorkbook(buf,fileName='BOM.xlsx'){
   if(!parsed.length&&!errors.length) throw new Error('沒有可匯入的 BOM 資料，請確認欄位名稱是否符合範本');
   return {fileName,rows:parsed,errors};
 }
+// One immutable lookup scope per preview. Preserve ambiguous codes as null
+// and keep the same ID, exact SKU, normalized SKU, name and alias precedence.
+function bomPreviewIndex(materials){
+  const ids=new Map(),exact=new Map(),codes=new Map(),names=new Map(),aliases=new Map();
+  const first=(map,k,m)=>{if(!map.has(k))map.set(k,m);};
+  const unique=(map,k,m)=>map.set(k,map.has(k)?null:m);
+  for(const m of materials){
+    first(ids,m.id,m);
+    unique(exact,String(m.code||'').trim().toUpperCase(),m);
+    unique(codes,normalizeSku(m.code),m);
+    first(names,normalizeSku(m.name),m);
+    for(const k of materialReferenceKeys(m))first(aliases,k,m);
+  }
+  function lookup(value){
+    const key=normalizeSku(value);
+    if(!key)return null;
+    if(ids.has(value))return ids.get(value);
+    const raw=String(value).trim().toUpperCase();
+    if(exact.has(raw))return exact.get(raw);
+    if(codes.has(key))return codes.get(key);
+    return names.get(key)||aliases.get(key)||null;
+  }
+  return {ids,lookup};
+}
 function buildBomImportPreflight(parsed){
+  const {ids,lookup}=bomPreviewIndex(mats);
   const pairs=new Set();
   const missingMaterials=new Map();
   const rows=[];
   const currentPairs=new Set((boms||[]).map(b=>{
-    const parent=mats.find(m=>m.id===b.parentId);
-    const child=mats.find(m=>m.id===b.childId);
+    const parent=ids.get(b.parentId);
+    const child=ids.get(b.childId);
     return `${normalizeSku(parent?.code||parent?.name||'')}|${normalizeSku(child?.code||child?.name||'')}`;
   }));
   let duplicatePairs=0,selfRefs=0,directComponentGuard=0,existingPairUpdates=0,newPairCreates=0;
   (parsed.rows||[]).forEach(row=>{
     const parentSku=normalizeSku(row.parent);
-    const parentMat=findMatBySku(parentSku);
+    const parentMat=lookup(parentSku);
     if(!parentMat) missingMaterials.set(parentSku,{sku:parentSku,type:row.type||'成品',role:'母件'});
     row.parts.forEach(part=>{
-      const childSku=normalizeBomChildSku(part.code);
+      const childSku=normalizeBomChildSku(part.code,lookup);
       const pair=`${parentSku}|${childSku}`;
-      const childMat=findMatBySku(childSku);
+      const childMat=lookup(childSku);
       if(!childMat) missingMaterials.set(childSku,{sku:childSku,type:bomImportChildType(childSku),role:'子件'});
       let error='',warn='';
       if(!parentSku||!childSku) error='母件或子件料號空白';
