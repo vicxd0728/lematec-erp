@@ -2,7 +2,7 @@ const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/st
 const html=fs.readFileSync('index.html','utf8');
 function setup(){
  const writes=[],messages=[],ctx=vm.createContext({CURRENT_TAB:'other',window:{corders:[],_cordersLoaded:true},DATA_LOAD_MODE:{corders:'recent'},DATA_LOAD_DAYS:{corders:30},FIRST_LOAD_DAYS:30,renderTab(){},showToast:(...x)=>messages.push(x),ensureXlsxLoaded:async()=>{},taipeiDateKey:()=> '2026-10-18',XLSX:{utils:{book_new:()=>({}),aoa_to_sheet:rows=>({rows}),book_append_sheet:(book,sheet,name)=>{book[name]=sheet}},writeFile:(...x)=>writes.push(x)}});
- const a=html.indexOf('function corderSelectionIds('),b=html.indexOf('function renderCorders(){',a);
+ const a=html.indexOf('function corderSelectionIds('),b=html.indexOf('function renderCorders(',a);
  if(a>=0&&b>a)vm.runInContext(html.slice(a,b),ctx);
  vm.runInContext(html.slice(html.indexOf('const CORDER_IMPORT_RESULT_KEY='),html.indexOf('async function applyCorderImportPreflight(')),ctx);
  return {ctx,writes,messages};
@@ -37,7 +37,7 @@ test('missing selected records or unready data never produce a misleading partia
 });
 test('real renderer paginates desktop and mobile with actionable checkboxes; unloaded is not empty',()=>{
  const {ctx:c}=setup();Object.assign(c,{ROLE:'ai',isViewOnly:()=>true,isAdminRole:()=>false,CORDER_SEQUENCE_STATE:{next_number:17000},getCorderSearchDraft:()=>'',nextCorderInternalNo:()=> 'SHPTW17000',corderSequenceReady:()=>true,limitedDataHint:()=>'<div>近30天及未結案</div>',corderReturnStatusColor:()=>({bg:'black',fg:'white'}),escapeHtml:v=>String(v??'').replaceAll('<','&lt;').replaceAll('"','&quot;'),searchIncludesAll:(s,q)=>s.includes(q)});
- vm.runInContext(html.slice(html.indexOf('function renderCorders(){'),html.indexOf('function pickShortageMaterialMatch(')),c);
+ vm.runInContext(html.slice(html.indexOf('function renderCorders('),html.indexOf('function pickShortageMaterialMatch(')),c);
  c.window.innerWidth=1400;c.window.corders=Array.from({length:121},(_,i)=>({id:String(i),no:'ORDER-'+i,matCode:'S-X',qty:1,matId:'m',status:'已完成'}));
  let out=c.renderCorders();assert.equal((out.match(/<tr>/g)||[]).length,51);assert.match(out,/changeCorderPage\(1\)/);assert.match(out,/toggleCorderSelection/);assert.doesNotMatch(out,/premium-page-dots/);
  assert.match(out,/class="btn btn-ghost btn-sm corder-source-link"/);assert.match(out,/Notion C端訂單 ↗/);assert.doesNotMatch(out,/<div class="module-brief">|📌 Notion：/);

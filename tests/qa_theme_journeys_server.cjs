@@ -10,7 +10,7 @@ const picker=cut('const THEMES=','const ADMIN_ROLE_PIN_KEY=');
 const functions=[cut('const CORDER_IMPORT_RESULT_KEY=','async function applyCorderImportPreflight('),cut('function getOrderFilters(','function getCorderSearchDraft('),cut('function updateOrderFilter(','function searchIncludesAll('),
 cut('function renderOpsBoard(){','let _healthReport='),
 cut('function dashboardInventoryRows()','function dashboardTodoItems()'),
-cut('function corderSelectionIds(','function renderCorders(){'),cut('function renderCorders(){','function pickShortageMaterialMatch('),
+cut('function corderSelectionIds(','function renderCorders('),cut('function renderCorders(','function pickShortageMaterialMatch('),
 cut('function inventoryReportState(){','function renderInventory(){'),
 cut('function getInventoryFilterState(','function openSelectedSafetyStockBatch('),cut('function inventoryVisualStatus(','function renderInventoryStockVisual('),
 cut('function renderInventory(){','function inventoryRecordLogs('),cut('function _invFilter(','let _mpItems='),

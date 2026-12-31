@@ -40,7 +40,8 @@ test('shared input and status coverage across packaged ERP and workstations',()=
   for(const file of ['index.html','mes/index.html','erp-workstation-floor.html','preview/manager/index.html'])assert.match(read(file),/erp-usage\.js\?build=/);
   for(const file of ['erp-mes.js','mes/app.js','erp-workstation.js','erp-instructions.js','preview/manager/app.js'])assert.match(read(file),/erpSearch\.bind/);
   const html=read('index.html')+read('erp-purchase-ledger.js');
-  assert.equal((html.match(/data-find-apply /g)||[]).length,15);
+  assert.doesNotMatch(html,/data-find-apply /);
+  assert.equal((html.match(/data-find-auto /g)||[]).length,15);
   assert.match(html,/id="ordSearchQ"[^>]*aria-controls="orderResults"[^>]*oninput="queueOrderSearch\(this,event\)"/);
   assert.equal((html.match(/data-find-live /g)||[]).length,4);
   assert.equal((html.match(/data-find-choice /g)||[]).length,11);

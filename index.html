@@ -7643,7 +7643,7 @@ async function loadFullData(scope,quiet=false){
     if(!current())return;
     historySearchStatus(scope,'');
     if(CURRENT_TAB===scope){
-      renderTab(CURRENT_TAB);
+      if(!window.refreshLiveHistory?.(scope))renderTab(CURRENT_TAB);
       if(scope==='stocklog'&&stockLogHasMore)showToast('異動紀錄已達 20,000 筆上限，以下只顯示部分結果','warn');
       else showToast(quiet?'歷史資料已載入，搜尋結果已更新':'已載入全部歷史資料','ok');
     }
@@ -15124,7 +15124,7 @@ function renderStockLog(){
       <option value="inventory" ${viewVal==='inventory'?'selected':''}>只看庫存異動</option>
       <option value="operation" ${viewVal==='operation'?'selected':''}>只看操作紀錄</option>
     </select>
-    <input class="inp" id="slSearch" data-find-apply enterkeyhint="search" data-find-total="${data.length}" data-find-history="stocklog" value="${escapeHtml(qDraft)}" placeholder="搜尋料件名稱/單號..." style="flex:1;min-width:140px;padding:5px 10px;font-size:0.75rem" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
+    <input class="inp" id="slSearch" data-find-auto enterkeyhint="search" data-find-total="${data.length}" data-find-history="stocklog" value="${escapeHtml(qDraft)}" placeholder="搜尋料件名稱/單號..." style="flex:1;min-width:140px;padding:5px 10px;font-size:0.75rem" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
       oncompositionstart="this._composing=true;this.dataset.composing='1'"
       oncompositionend="this._composing=false;this.dataset.composing='0';setStockLogSearchDraft(this.value)"
       oninput="setStockLogSearchDraft(this.value)"
@@ -15395,7 +15395,7 @@ function openProgressRoute(query,refreshed){
   }
   showToast('角色或訂單狀態已變更，請回 MES 重新核對','warn');
 }
-function renderProgressCenter(){
+function renderProgressCenter(localFilter=false){
   const tabs=[['orders','訂單追蹤']];
   if(window.erpMes?.allowed())tabs.push(['mes','製造摘要']);
   const hasWorkspace=['vic','manager','warehouse','purchase','production','qc'].includes(ROLE);
@@ -15404,7 +15404,7 @@ function renderProgressCenter(){
   if(window.erpWorkstation?.allowed())tabs.push(['workstation','現場生產']);
   if(canManageInstructions()){
     tabs.push(['wi','工作指導書']);
-    if(window.erpInstructions?.refreshBadge)queueMicrotask(()=>window.erpInstructions.refreshBadge());
+    if(window.erpInstructions?.refreshBadge&&!localFilter)queueMicrotask(()=>window.erpInstructions.refreshBadge());
   }
   else if(progressCenterView==='wi')progressCenterView='orders';
   if(ROLE!=='production')tabs.push(['supply','🔗 供應鏈追蹤']);
@@ -15741,7 +15741,7 @@ function renderProductionQueue(){
   return header+`<div class="panel production-queue-tools">
     <div role="status"><strong>清單共 ${state.rows.length} 筆</strong> · 顯示 ${visible.length} 筆 · ERP 待排程組立單 ${state.total} 筆</div>
     <form class="production-plan-actions" onsubmit="event.preventDefault();filterProductionQueue('全部',this.elements.search.value)">
-      <input id="queueSearch" data-find-apply enterkeyhint="search" data-find-total="${visible.length}" class="inp" type="search" name="search" placeholder="單號、料號、類型或領料單" aria-label="搜尋待安排生產" style="flex:1 1 210px;min-width:0" value="${escapeHtml(filters.draft)}" oninput="currentProductionQueue().filters.draft=this.value">
+      <input id="queueSearch" data-find-auto enterkeyhint="search" data-find-total="${visible.length}" class="inp" type="search" name="search" placeholder="單號、料號、類型或領料單" aria-label="搜尋待安排生產" style="flex:1 1 210px;min-width:0" value="${escapeHtml(filters.draft)}" oninput="currentProductionQueue().filters.draft=this.value">
       <button type="submit" class="btn btn-blue btn-sm">搜尋</button><button type="button" class="btn btn-ghost btn-sm" onclick="filterProductionQueue('全部','')">清除</button>
     </form>
     <div class="production-plan-actions">${Object.entries(stageCounts).map(([label,count])=>`<button class="btn btn-sm ${filters.stage===label?'btn-blue':'btn-ghost'}" aria-pressed="${filters.stage===label}" data-stage="${label}" onclick="filterProductionQueue(this.dataset.stage)">${label} <b>${count}</b></button>`).join('')}</div>
@@ -15796,7 +15796,7 @@ function renderProgressOrders(){
     return due||created||number;
   });
   return `${!isFresh('core')?'<div class="info-warn" role="status" style="margin-bottom:12px">訂單資料可能不是最新；需要即時數字請先使用右上角同步。</div>':''}<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:16px">${counts.map(([label,value,color,filter])=>`<button type="button" class="panel" style="padding:14px;text-align:left;cursor:pointer;border-color:${progressCenterFilter===filter?color:'var(--border)'}" aria-pressed="${progressCenterFilter===filter}" onclick="setProgressCenterFilter('${filter}')"><div style="color:var(--text2);font-size:.75rem">${label}</div><strong style="display:block;color:${color};font-size:1.6rem;margin-top:5px">${value}</strong></button>`).join('')}</div>
-    <div class="panel" style="padding:12px;display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px"><input class="inp" id="progressOrderSearch" data-find-apply enterkeyhint="search" data-find-total="${filtered.length}" aria-label="搜尋訂單號、客戶或料號" placeholder="搜尋訂單號、客戶或料號" value="${escapeHtml(progressCenterSearchDraft)}" style="flex:1;min-width:180px" oninput="progressCenterSearchDraft=this.value" oncompositionstart="this._composing=true" oncompositionend="this._composing=false;progressCenterSearchDraft=this.value" onkeydown="if(event.key==='Enter'&&!event.isComposing&&!this._composing){event.preventDefault();setProgressCenterSearch(this.value)}"><button data-find-for="progressOrderSearch" type="button" class="btn btn-ghost btn-sm" onclick="setProgressCenterSearch(document.getElementById('progressOrderSearch').value)">搜尋</button><select class="inp" aria-label="訂單類型" style="width:auto;max-width:100%" onchange="setProgressOrderType(this.value)">${[['all',ROLE==='production'?'全部生管訂單':'所有 ERP 訂單'],['domestic','國內訂單'],['overseas','國外訂單'],['sfg','組立單'],['shopee','蝦皮補庫']].filter(([v])=>ROLE!=='production'||v!=='shopee').map(([v,l])=>`<option value="${v}" ${progressOrderType===v?'selected':''}>${l}</option>`).join('')}</select><select class="inp" aria-label="訂單排序" style="width:auto;max-width:100%" onchange="setProgressOrderSort(this.value)">${[['due','交期最早'],['new','最新建立'],['number','單號由小到大'],['quantity','訂購數量最多']].map(([v,l])=>`<option value="${v}" ${progressOrderSort===v?'selected':''}>${l}</option>`).join('')}</select><select class="inp" aria-label="篩選訂單進度" style="width:auto;min-width:130px" onchange="setProgressCenterFilter(this.value)">${[['all','全部未結案'],['shortage','缺料訂單'],['overdue','已逾交期'],['soon','7 天內交期（含今天）'],['today','今天到期'],['later','8 天後'],['missingDue','未填交期'],['invalidDue','交期異常'],['production','待排程／生產中'],['inspection','待檢驗（含異常）'],['qcException','品檢異常'],['shipping','待出貨'],...PROGRESS_ORDER_STAGES.map(stage=>['stage:'+stage,stage]),['stageOther','其他狀態']].map(([v,l])=>`<option value="${v}" ${progressCenterFilter===v?'selected':''}>${l}</option>`).join('')}</select><button type="button" class="btn btn-ghost btn-sm" onclick="progressResetFilters()">清除搜尋與篩選</button><span style="width:100%;font-size:.72rem;color:var(--text3)">搜尋按 Enter 或搜尋鍵套用；輸入文字會保留。已套用：${escapeHtml(progressCenterSearch||'全部')} · 符合 ${filtered.length}／${active.length} 筆未結案訂單。上方統計依類型及搜尋計算。</span></div>
+    <div class="panel" style="padding:12px;display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px"><input class="inp" id="progressOrderSearch" data-find-auto enterkeyhint="search" data-find-total="${filtered.length}" aria-label="搜尋訂單號、客戶或料號" placeholder="搜尋訂單號、客戶或料號" value="${escapeHtml(progressCenterSearchDraft)}" style="flex:1;min-width:180px" oninput="progressCenterSearchDraft=this.value" oncompositionstart="this._composing=true" oncompositionend="this._composing=false;progressCenterSearchDraft=this.value" onkeydown="if(event.key==='Enter'&&!event.isComposing&&!this._composing){event.preventDefault();setProgressCenterSearch(this.value)}"><button data-find-for="progressOrderSearch" type="button" class="btn btn-ghost btn-sm" onclick="setProgressCenterSearch(document.getElementById('progressOrderSearch').value)">搜尋</button><select class="inp" aria-label="訂單類型" style="width:auto;max-width:100%" onchange="setProgressOrderType(this.value)">${[['all',ROLE==='production'?'全部生管訂單':'所有 ERP 訂單'],['domestic','國內訂單'],['overseas','國外訂單'],['sfg','組立單'],['shopee','蝦皮補庫']].filter(([v])=>ROLE!=='production'||v!=='shopee').map(([v,l])=>`<option value="${v}" ${progressOrderType===v?'selected':''}>${l}</option>`).join('')}</select><select class="inp" aria-label="訂單排序" style="width:auto;max-width:100%" onchange="setProgressOrderSort(this.value)">${[['due','交期最早'],['new','最新建立'],['number','單號由小到大'],['quantity','訂購數量最多']].map(([v,l])=>`<option value="${v}" ${progressOrderSort===v?'selected':''}>${l}</option>`).join('')}</select><select class="inp" aria-label="篩選訂單進度" style="width:auto;min-width:130px" onchange="setProgressCenterFilter(this.value)">${[['all','全部未結案'],['shortage','缺料訂單'],['overdue','已逾交期'],['soon','7 天內交期（含今天）'],['today','今天到期'],['later','8 天後'],['missingDue','未填交期'],['invalidDue','交期異常'],['production','待排程／生產中'],['inspection','待檢驗（含異常）'],['qcException','品檢異常'],['shipping','待出貨'],...PROGRESS_ORDER_STAGES.map(stage=>['stage:'+stage,stage]),['stageOther','其他狀態']].map(([v,l])=>`<option value="${v}" ${progressCenterFilter===v?'selected':''}>${l}</option>`).join('')}</select><button type="button" class="btn btn-ghost btn-sm" onclick="progressResetFilters()">清除搜尋與篩選</button><span style="width:100%;font-size:.72rem;color:var(--text3)">搜尋按 Enter 或搜尋鍵套用；輸入文字會保留。已套用：${escapeHtml(progressCenterSearch||'全部')} · 符合 ${filtered.length}／${active.length} 筆未結案訂單。上方統計依類型及搜尋計算。</span></div>
     ${progressCenterFilter==='shortage'?`<div class="source-strip">依原訂單的單筆需求與目前正式庫存核對，未預留庫存。${shortage.unknown?` ${shortage.unknown} 筆有待核對資料。`:''}</div>`:''}
     ${renderProgressOrderCharts(summary)}
     <div class="panel" style="padding:16px;margin-bottom:14px">
@@ -16181,7 +16181,7 @@ function renderSupplyChainFoundation(){
     <div class="sc-board">
     <div class="sc-quick">${quick.map(([key,label,sub])=>`<button type="button" data-focus="${key}" aria-pressed="${supplyFilter===key}" onclick="supplySetFilter('${supplyFilter===key?'all':key}')"><span>${label}${supplyCoverage.activeTruncated?'（已載入）':''}</span><strong>${supplyCoverage.activeTruncated?'≥':''}${groups[key].length}</strong><small>${sub}</small></button>`).join('')}</div>
     <div class="sc-line" style="margin-top:12px"><b>準備收料</b>${options.filter(([key])=>['today','tomorrow','week','unknownDate'].includes(key)).map(([key,label])=>`<button class="btn btn-${supplyFilter===key?'blue':'ghost'} btn-sm" onclick="supplySetFilter('${supplyFilter===key?'all':key}')">${label} ${groups[key].length}</button>`).join('')}</div>
-    <div class="sc-tools"><input class="inp" id="supplySearch" data-find-apply enterkeyhint="search" data-find-total="${rows.length}" aria-label="搜尋料號、訂單、廠商或回覆" placeholder="搜尋料號、訂單、廠商或回覆" value="${escapeHtml(supplySearchDraft)}"  oninput="supplySearchDraft=this.value" oncompositionstart="this._composing=true" oncompositionend="this._composing=false;supplySearchDraft=this.value" onkeydown="if(event.key==='Enter'&&!event.isComposing&&!this._composing){event.preventDefault();supplySetSearch(this.value)}"><button data-find-for="supplySearch" class="btn btn-ghost btn-sm" onclick="supplySetSearch(document.getElementById('supplySearch').value)">搜尋</button><select class="inp" aria-label="篩選供應鏈工作" onchange="supplySetFilter(this.value)">${options.map(([key,label])=>`<option value="${key}" ${supplyFilter===key?'selected':''}>${supplyStatusLabel(label)} (${groups[key].length})</option>`).join('')}</select><select class="inp" aria-label="排序供應鏈工作"  onchange="supplySetSort(this.value)">${[['due','建議順序'],['stage','本站到期優先'],['updated','最近更新優先']].map(([value,label])=>`<option value="${value}" ${supplySort===value?'selected':''}>${label}</option>`).join('')}</select><button type="button" class="btn btn-ghost" onclick="supplyResetFilters()">清除篩選</button></div>
+    <div class="sc-tools"><input class="inp" id="supplySearch" data-find-auto enterkeyhint="search" data-find-total="${rows.length}" aria-label="搜尋料號、訂單、廠商或回覆" placeholder="搜尋料號、訂單、廠商或回覆" value="${escapeHtml(supplySearchDraft)}"  oninput="supplySearchDraft=this.value" oncompositionstart="this._composing=true" oncompositionend="this._composing=false;supplySearchDraft=this.value" onkeydown="if(event.key==='Enter'&&!event.isComposing&&!this._composing){event.preventDefault();supplySetSearch(this.value)}"><button data-find-for="supplySearch" class="btn btn-ghost btn-sm" onclick="supplySetSearch(document.getElementById('supplySearch').value)">搜尋</button><select class="inp" aria-label="篩選供應鏈工作" onchange="supplySetFilter(this.value)">${options.map(([key,label])=>`<option value="${key}" ${supplyFilter===key?'selected':''}>${supplyStatusLabel(label)} (${groups[key].length})</option>`).join('')}</select><select class="inp" aria-label="排序供應鏈工作"  onchange="supplySetSort(this.value)">${[['due','建議順序'],['stage','本站到期優先'],['updated','最近更新優先']].map(([value,label])=>`<option value="${value}" ${supplySort===value?'selected':''}>${label}</option>`).join('')}</select><button type="button" class="btn btn-ghost" onclick="supplyResetFilters()">清除篩選</button></div>
     <div class="sc-meta"><b>${escapeHtml(supplyStatusLabel(options.find(([key])=>key===supplyFilter)?.[1]||'全部狀態'))} · ${rows.length} 筆${supplySearch?' · 搜尋「'+escapeHtml(supplySearch)+'」':''}</b><small>${supplyFilter==='all'&&supplySort==='due'?'逾期優先，結案排最後。':''}到期看本站及全程，交期提醒可和狀態重疊。</small></div>
     ${rows.length?`<div class="sc-list">${rows.slice(0,supplyVisibleLimit).map(row=>supplyJobCard(row,q,overdue.has(row))).join('')}</div>${rows.length>supplyVisibleLimit?`<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px"><span style="color:var(--text3);font-size:.75rem">已顯示 ${Math.min(supplyVisibleLimit,rows.length)}／${rows.length} 筆已載入工作</span><button type="button" class="btn btn-ghost btn-sm" onclick="supplyShowMoreJobs()">顯示更多工作（下一批 100 筆）</button></div>`:''}`:`<div style="text-align:center;color:var(--text3);padding:30px">${supplyOrderContext?supplyOrderContextEmptyState():supplySearch||supplyFilter!=='all'?'目前沒有符合搜尋／篩選條件的工作。 <button type="button" class="btn btn-ghost btn-xs" onclick="supplyResetFilters()">清除搜尋與篩選</button>':canWriteSupplyChain()?'尚無工作單。第一次交件時，按上方「採購下單」，例如登記一批接頭送去電鍍。':'目前尚無工作。'}</div>`}</div>`;
 }
@@ -17130,7 +17130,7 @@ function renderSchedule(){
       <p class="production-plan-source">統計各日期的排程紀錄，同一訂單可有多筆。點選數字查看全部符合明細。</p>
       <div class="production-plan-kpis">${summary.map(([key,label])=>`<button type="button" class="panel production-plan-kpi" aria-pressed="${filters.focus===key}" data-focus="${key}" onclick="updateScheduleFilter('focus',this.getAttribute('aria-pressed')==='true'?'all':this.dataset.focus)"><span>${label}</span><strong>${base.filter(row=>row.flags[key]).length}</strong></button>`).join('')}</div>
       <form class="production-plan-filters panel" onsubmit="event.preventDefault();updateScheduleFilter('q',this.elements.search.value)">
-        <label>搜尋<input id="scheduleQuery" data-find-apply enterkeyhint="search" data-find-total="${rows.length}" class="inp" name="search" type="search" placeholder="單號、料號、工作或人員" value="${escapeHtml(scheduleSearchDraft)}" oninput="scheduleSearchDraft=this.value" oncompositionstart="this._composing=true" oncompositionend="this._composing=false;scheduleSearchDraft=this.value" onkeydown="if(event.key==='Enter'&&(event.isComposing||this._composing))event.preventDefault()"></label>
+        <label>搜尋<input id="scheduleQuery" data-find-auto enterkeyhint="search" data-find-total="${rows.length}" class="inp" name="search" type="search" placeholder="單號、料號、工作或人員" value="${escapeHtml(scheduleSearchDraft)}" oninput="scheduleSearchDraft=this.value" oncompositionstart="this._composing=true" oncompositionend="this._composing=false;scheduleSearchDraft=this.value" onkeydown="if(event.key==='Enter'&&(event.isComposing||this._composing))event.preventDefault()"></label>
         <label>類型<select class="inp" onchange="updateScheduleFilter('type',this.value)">${scheduleOption('all','全部類型',filters.type)}${types.map(type=>scheduleOption(type,type,filters.type)).join('')}</select></label>
         <label>計畫狀態<select class="inp" onchange="updateScheduleFilter('status',this.value)">${scheduleOption('all','全部狀態',filters.status)}${statuses.map(status=>scheduleOption(status,status,filters.status)).join('')}</select></label>
         <label>負責人<select class="inp" onchange="updateScheduleFilter('person',this.value)">${scheduleOption('','全部人員',filters.person)}${people.map(person=>scheduleOption(person,person,filters.person)).join('')}</select></label>
@@ -18539,7 +18539,7 @@ function renderNotes(){
     </section>
     <div class="note-toolbar">
       <div class="note-search-wrap">
-        <input class="inp" id="noteQ" data-find-apply enterkeyhint="search" data-find-total="${data.length}" data-find-history="notes" value="${escapeHtml(noteFilters.draft||'')}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
+        <input class="inp" id="noteQ" data-find-auto enterkeyhint="search" data-find-total="${data.length}" data-find-history="notes" value="${escapeHtml(noteFilters.draft||'')}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
           oncompositionstart="this._composing=true;this.dataset.composing='1'"
           oncompositionend="this._composing=false;this.dataset.composing='0';setNoteSearchDraft(this.value)"
           oninput="setNoteSearchDraft(this.value)"
@@ -21699,7 +21699,7 @@ async function loadSupabaseVideoLibrary(force=false){
       durationMs:Math.round(performance.now()-t0),
       source
     };
-    if(CURRENT_TAB==='videos')renderTab('videos');
+    if(CURRENT_TAB==='videos'&&mediaSubtab==='library'&&!window.refreshLiveHistory?.('videos'))renderTab('videos');
   }catch(e){
     _supabaseVideoLibraryState={..._supabaseVideoLibraryState,running:false,error:e.message||String(e),durationMs:Math.round(performance.now()-t0)};
     console.warn('supabase video library failed:',e);
@@ -21723,7 +21723,7 @@ async function loadVideoLibraryFallback(force=false){
       count:videoLibraryFallbackRows.length,
       durationMs:Math.round(performance.now()-t0)
     };
-    if(CURRENT_TAB==='videos')renderTab('videos');
+    if(CURRENT_TAB==='videos'&&mediaSubtab==='library'&&!window.refreshLiveHistory?.('videos'))renderTab('videos');
   }catch(e){
     _videoLibraryFallbackState={..._videoLibraryFallbackState,running:false,error:e.message||String(e),durationMs:Math.round(performance.now()-t0)};
     console.warn('video library fallback failed:',e);
@@ -21901,7 +21901,7 @@ async function loadMarketingSchedule(){
   }catch(e){marketingLoadError=e?.message||String(e);}
   finally{
     marketingLoading=false;
-    if(CURRENT_TAB==='videos'&&mediaSubtab==='schedule'&&!isModalOpen())renderTab('videos');
+    if(CURRENT_TAB==='videos'&&mediaSubtab==='schedule'&&!isModalOpen()&&!window.refreshLiveHistory?.('videos'))renderTab('videos');
   }
 }
 function switchMediaSubtab(next){
@@ -21946,7 +21946,7 @@ function renderMarketingSchedule(){
       <div class="video-stat" data-icon="⚠️"><span>完成標記待核對</span><b>${alerts}</b><small>圖示或標題與主要狀態不一致</small></div></div>
     ${marketingLoadError?`<div class="info-warn" role="alert">Notion 讀取失敗：${escapeHtml(marketingLoadError)}。以下為上次載入資料，請重新載入。</div>`:''}
     ${marketingMore?'<div class="info-warn" role="alert">行程超過 2,000 筆，畫面僅顯示已載入資料；請至 Notion 核對其餘紀錄。</div>':''}
-    <section class="video-control-panel"><div class="video-search-wrap"><input id="marketingSearch" data-find-apply enterkeyhint="search" data-find-total="${visible.length}" class="inp" value="${escapeHtml(marketingFilters.q)}" placeholder="搜尋行程或指派人" onkeydown="if(event.key==='Enter'&&!event.isComposing)marketingApplySearch()"><button data-find-for="marketingSearch" class="btn btn-sm btn-blue" onclick="marketingApplySearch()">搜尋</button><button class="btn btn-sm btn-ghost" onclick="marketingFilters.q='';renderTab('videos')">清除</button></div>
+    <section class="video-control-panel"><div class="video-search-wrap"><input id="marketingSearch" data-find-auto enterkeyhint="search" data-find-total="${visible.length}" class="inp" value="${escapeHtml(marketingFilters.q)}" placeholder="搜尋行程或指派人" onkeydown="if(event.key==='Enter'&&!event.isComposing)marketingApplySearch()"><button data-find-for="marketingSearch" class="btn btn-sm btn-blue" onclick="marketingApplySearch()">搜尋</button><button class="btn btn-sm btn-ghost" onclick="marketingFilters.q='';renderTab('videos')">清除</button></div>
       <div style="display:flex;gap:7px;flex-wrap:wrap;margin-top:10px"><button class="btn btn-sm ${status==='all'?'btn-blue':''}" aria-pressed="${status==='all'}" onclick="marketingSetStatusFilter('all')">全部</button>${MARKETING_STATUSES.map(s=>`<button class="btn btn-sm ${status===s?'btn-blue':''}" aria-pressed="${status===s}" onclick="marketingSetStatusFilter('${s}')">${s}</button>`).join('')}</div>
       <div class="video-help">這裡只以 Notion「狀態」欄統計；另一欄「狀態1」有 ${statusDifferences} 筆不同，僅作來源提示，不逐筆當成異常或自動修改。ERP 的生產排程維持獨立。</div></section>
     ${marketingLoading?'<div class="loading-row"><div class="spin"></div>正在讀取 Notion 行銷行程...</div>':''}
@@ -22085,12 +22085,12 @@ function renderVideoLibrary(){
     <div class="video-stat-grid">
       <div class="video-stat" data-icon="🎞️"><span>目前影片</span><b>${library.length}</b><small>${escapeHtml(sourceLabel)}</small></div>
       <div class="video-stat" data-icon="🏷️"><span>分類</span><b>${cats.length}</b><small>${types.length} 種影片類型</small></div>
-      <div class="video-stat" data-icon="🔎"><span>搜尋結果</span><b>${data.length}</b><small>${q?`關鍵字：${escapeHtml(filters.appliedQ)}`:'按 Enter 或搜尋套用'}</small></div>
+      <div class="video-stat" data-icon="🔎"><span>搜尋結果</span><b>${data.length}</b><small>${q?`關鍵字：${escapeHtml(filters.appliedQ)}`:'輸入關鍵字即時篩選'}</small></div>
     </div>
     <section class="video-control-panel">
       <div class="video-filter-grid">
         <div class="video-search-wrap">
-          <input id="videoSearch" data-find-apply enterkeyhint="search" data-find-total="${data.length}" class="inp" placeholder="搜尋：AS118、DAR、噴砂、胎壓、除鏽、洗車..." value="${escapeHtml(qDraft)}" oninput="window._videoSearchDraft=this.value" onkeydown="if(event.key==='Enter'&&!event.isComposing)videoLibraryApplySearch()">
+          <input id="videoSearch" data-find-auto enterkeyhint="search" data-find-total="${data.length}" class="inp" placeholder="搜尋：AS118、DAR、噴砂、胎壓、除鏽、洗車..." value="${escapeHtml(qDraft)}" oninput="window._videoSearchDraft=this.value" onkeydown="if(event.key==='Enter'&&!event.isComposing)videoLibraryApplySearch()">
           <button data-find-for="videoSearch" class="btn btn-sm btn-blue" onclick="videoLibraryApplySearch()">搜尋</button>
           <button class="btn btn-sm btn-ghost" onclick="videoLibraryClearFilters()">清除</button>
         </div>
@@ -22098,7 +22098,7 @@ function renderVideoLibrary(){
         <select id="videoType" class="inp" onchange="setVideoLibraryFilters({type:this.value});renderTab('videos')">${videoLibrarySelectOptions(types,type,'全部類型')}</select>
         <select id="videoSource" class="inp" onchange="setVideoLibraryFilters({source:this.value});renderTab('videos')">${videoLibrarySelectOptions(sources,source,'全部來源')}</select>
       </div>
-      <div class="video-help">影片庫優先透過 Worker 讀 Supabase；讀取失敗會自動退回備援清單。搜尋改為 Enter / 搜尋按鈕觸發，避免中文輸入時被重繪打斷。</div>
+      <div class="video-help">影片庫優先透過 Worker 讀 Supabase；讀取失敗會自動退回備援清單。輸入關鍵字即時篩選，中文選字完成後更新。</div>
       ${renderVideoLibrarySourceNotice()}
     </section>
     <section class="video-card-grid">
@@ -22133,7 +22133,7 @@ function renderCustomers(){
       <option value="domestic" ${tabType==='domestic'?'selected':''}>🏭 國內客戶（${domestic}）</option>
       <option value="all" ${tabType==='all'?'selected':''}>全部（${customers.length}）</option>
     </select>
-    <input class="inp" id="custSearch" data-find-apply enterkeyhint="search" data-find-total="${data.length}" style="flex:1;min-width:160px;padding:6px 10px;font-size:0.75rem"
+    <input class="inp" id="custSearch" data-find-auto enterkeyhint="search" data-find-total="${data.length}" style="flex:1;min-width:160px;padding:6px 10px;font-size:0.75rem"
       placeholder="搜尋代號/名稱/地區..." value="${escapeHtml(qDraft)}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
       oncompositionstart="this._composing=true;this.dataset.composing='1'"
       oncompositionend="this._composing=false;this.dataset.composing='0';setCustomerSearchDraft(this.value)"
@@ -22254,7 +22254,7 @@ function renderInventoryPeriodReport(){
     ${s.error?`<div class="info-box info-warn" role="alert">${escapeHtml(s.error)}；請重新產生總表。</div>`:''}
     ${d?`<div class="source-strip"><span>已產生：${escapeHtml(d.start)} ～ ${escapeHtml(d.end)}（台灣時間）</span><span>${d.rows.length} 個倉庫／料號 · ${d.transactions.length} 筆交易 · 待核對 ${d.rows.filter(r=>!r.checked).length} 項</span><span>產生時間：${escapeHtml(new Date(d.generated_at).toLocaleString('zh-TW',{timeZone:'Asia/Taipei',hour12:false}))}</span></div>
     ${s.start!==d.start||s.end!==d.end?'<div class="info-box info-warn">日期已修改，請按「產生總表」更新；以下與匯出仍是上次已產生的期間。</div>':''}
-    <div class="inv-report-controls"><input id="periodQuery" data-find-apply enterkeyhint="search" data-find-total="${filtered.length}" class="inp" placeholder="搜尋料號、名稱或倉庫" value="${escapeHtml(s.draft)}" oninput="inventoryReportState().draft=this.value" onkeydown="if(event.key==='Enter'&&!event.isComposing){inventoryReportState().q=this.value;inventoryReportState().page=1;renderTab('inventory')}">
+    <div class="inv-report-controls"><input id="periodQuery" data-find-auto enterkeyhint="search" data-find-total="${filtered.length}" class="inp" placeholder="搜尋料號、名稱或倉庫" value="${escapeHtml(s.draft)}" oninput="inventoryReportState().draft=this.value" onkeydown="if(event.key==='Enter'&&!event.isComposing){inventoryReportState().q=this.value;inventoryReportState().page=1;renderTab('inventory')}">
     <button data-find-for="periodQuery" class="btn btn-ghost" onclick="inventoryReportState().q=inventoryReportState().draft;inventoryReportState().page=1;renderTab('inventory')">搜尋</button>
     <button class="btn btn-ghost" onclick="inventoryReportState().q='';inventoryReportState().draft='';inventoryReportState().page=1;renderTab('inventory')">清除搜尋</button>
     <button class="btn btn-blue" onclick="exportInventoryPeriodReport()">匯出 Excel（完整期間）</button><button class="btn btn-ghost" onclick="previewInventoryPeriodPrint()">列印／另存 PDF（完整期間）</button></div>
@@ -27319,14 +27319,14 @@ function renderCorderStatusCards(data,visible){
   const cards=[['出貨中','出貨中','is-ship','🛒'],['已完成','已完成','is-done','✓'],['returns','退貨','is-cancel','↩'],['已取消','已取消','is-cancel','□'],['需確認','需確認','is-warn','!'],['回料待續接','回料待續接','is-warn','↩'],['data-incomplete','資料待補','is-warn','!']];
   return cards.map(([key,label,skin,icon])=>{const count=data.filter(row=>corderMatchesStatus(row,key)).length;if(!count&&['回料待續接','data-incomplete'].includes(key))return '';return `<button type="button" class="corder-stat ${skin}" data-icon="${icon}" onclick="setCorderQuickView('${key}')" aria-pressed="${window._CO_STATUS===key}" aria-label="${label} ${count} 筆品項，查看明細"><span>${label}</span><strong>${count}</strong><small>筆品項 · 點選查看</small></button>`;}).join('')+`<div class="corder-stat is-filter" data-icon="🔎"><span>目前顯示</span><strong>${visible}</strong><small>共 ${data.length} 筆品項</small></div>`;
 }
-function renderCorders(){
+function renderCorders(localSearch=false){
   if(!window._cordersLoaded)return renderCorderImportResult()+'<div class="info-box info-warn" role="status">C端訂單尚未成功載入，不能以空清單判斷沒有訂單。<button class="btn btn-ghost btn-sm" onclick="loadCorders({strict:true,skipAutoComplete:true}).then(()=>renderTab(\'corders\')).catch(e=>showToast(\'讀取失敗：\'+e.message,\'warn\'))">重新讀取 C端訂單</button></div>';
   const canAdd=!isViewOnly()&&(isAdminRole()||ROLE==='sales');
   const canOperate=!isViewOnly();
-  if(!CORDER_SEQUENCE_STATE&&!window._corderSequenceLoading){
+  if(!localSearch&&!CORDER_SEQUENCE_STATE&&!window._corderSequenceLoading){
     window._corderSequenceLoading=true;
     fetchCorderSequenceState({silent:true})
-      .then(()=>{if(CURRENT_TAB==='corders') renderTab('corders');})
+      .then(()=>{if(CURRENT_TAB==='corders'&&!window.refreshLiveHistory?.('corders')) renderTab('corders');})
       .catch(()=>{})
       .finally(()=>{window._corderSequenceLoading=false;});
   }
@@ -27414,7 +27414,7 @@ function renderCorders(){
       ${(isAdminRole()||ROLE==='sales')?`<button class="btn btn-yellow btn-xs" onclick="openCorderSequenceAdmin()">設定共享下一號</button>`:''}
     </div>`:''}
     <div class="corder-toolbar">
-      <input class="inp" id="co_search" data-find-apply enterkeyhint="search" data-find-total="${filtered.length}" data-find-history="corders" placeholder="🔍 內部單號/蝦皮單號/客戶/買家/品項/寄件編號..." value="${escapeHtml(qDraft)}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
+      <input class="inp" id="co_search" data-find-auto enterkeyhint="search" data-find-total="${filtered.length}" data-find-history="corders" placeholder="🔍 內部單號/蝦皮單號/客戶/買家/品項/寄件編號..." value="${escapeHtml(qDraft)}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
         oncompositionstart="this._composing=true;this.dataset.composing='1'"
         oncompositionend="this._composing=false;this.dataset.composing='0';setCorderSearchDraft(this.value)"
         oninput="setCorderSearchDraft(this.value)"
@@ -28077,7 +28077,7 @@ function qcPendingRows(kind,rows){
 }
 function renderQCPendingToolbar(kind,count,total){
   const state=qcPendingSearchState(kind),label=kind==='inbound'?'料號＋供應商等，以空白分隔':'訂單號＋客戶等，以空白分隔';
-  return `<div class="operational-toolbar qc-pending-toolbar"><label for="qcPendingSearch-${kind}">搜尋待檢${kind==='inbound'?'入料':'訂單'}</label><input class="inp" id="qcPendingSearch-${kind}" data-find-apply enterkeyhint="search" data-find-total="${count}" aria-label="搜尋待檢${kind==='inbound'?'入料':'訂單'}" placeholder="${label}" value="${escapeHtml(state.draft)}" oninput="qcPendingSearchState('${kind}').draft=this.value" oncompositionstart="this._composing=true" oncompositionend="this._composing=false;qcPendingSearchState('${kind}').draft=this.value" onkeydown="if(event.key==='Enter'&&!event.isComposing&&!this._composing){event.preventDefault();applyQCPendingSearch('${kind}')}"><button data-find-for="qcPendingSearch-${kind}" type="button" class="btn btn-blue btn-sm" onclick="applyQCPendingSearch('${kind}')">搜尋</button><button type="button" class="btn btn-ghost btn-sm" onclick="applyQCPendingSearch('${kind}',true)">清除搜尋</button><span class="qc-pending-scope" aria-live="polite">已套用：${escapeHtml(state.q||'全部')} · 符合 ${count}／已載入待檢 ${total} 筆。${kind==='inbound'?'先查詢再勾選；套用搜尋會清除目前勾選。':''}</span></div>`;
+  return `<div class="operational-toolbar qc-pending-toolbar"><label for="qcPendingSearch-${kind}">搜尋待檢${kind==='inbound'?'入料':'訂單'}</label><input class="inp" id="qcPendingSearch-${kind}" data-find-auto enterkeyhint="search" data-find-total="${count}" aria-label="搜尋待檢${kind==='inbound'?'入料':'訂單'}" placeholder="${label}" value="${escapeHtml(state.draft)}" oninput="qcPendingSearchState('${kind}').draft=this.value" oncompositionstart="this._composing=true" oncompositionend="this._composing=false;qcPendingSearchState('${kind}').draft=this.value" onkeydown="if(event.key==='Enter'&&!event.isComposing&&!this._composing){event.preventDefault();applyQCPendingSearch('${kind}')}"><button data-find-for="qcPendingSearch-${kind}" type="button" class="btn btn-blue btn-sm" onclick="applyQCPendingSearch('${kind}')">搜尋</button><button type="button" class="btn btn-ghost btn-sm" onclick="applyQCPendingSearch('${kind}',true)">清除搜尋</button><span class="qc-pending-scope" aria-live="polite">已套用：${escapeHtml(state.q||'全部')} · 符合 ${count}／已載入待檢 ${total} 筆。${kind==='inbound'?'先查詢再勾選；套用搜尋會清除目前勾選。':''}</span></div>`;
 }
 function qcPendingEmpty(kind){
   return `<div class="loading-row" role="status">目前沒有符合搜尋的待檢${kind==='inbound'?'入料':'訂單'}；不代表沒有其他待辦。<button type="button" class="btn btn-ghost btn-sm" onclick="applyQCPendingSearch('${kind}',true)">清除搜尋並查看全部待檢</button></div>`;
@@ -28341,7 +28341,7 @@ function renderQCTab(){
 
     // 分成入料、訂單與手動品檢。關聯單號來自舊資料時可能只有單號，避免吃到 undefined 欄位。
     const filteredInspections = inspections.filter(insFilter);
-    const searchBar=`<div class="filter-bar" style="margin-bottom:10px"><label for="qcHistorySearch">搜尋檢驗紀錄</label><input class="inp" id="qcHistorySearch" data-find-apply enterkeyhint="search" data-find-total="${filteredInspections.length}" style="flex:1;min-width:150px" placeholder="單號、料號、人員、原因，可用空白組合" value="${escapeHtml(historySearch.draft)}" oninput="qcHistorySearchState().draft=this.value" oncompositionstart="this._composing=true" oncompositionend="this._composing=false;qcHistorySearchState().draft=this.value" onkeydown="if(event.key==='Enter'&&!event.isComposing&&!this._composing){event.preventDefault();applyQCHistorySearch()}"><button data-find-for="qcHistorySearch" class="btn btn-blue btn-sm" onclick="applyQCHistorySearch()">搜尋</button><button class="btn btn-ghost btn-sm" onclick="resetQCHistoryFilters()">清除搜尋與結果／類型篩選</button><span style="width:100%;font-size:.72rem;color:var(--text3)">按 Enter 或搜尋套用；僅搜尋目前已載入的 ${qcRangeLabel} 紀錄，清除篩選會保留時間範圍。</span></div>`;
+    const searchBar=`<div class="filter-bar" style="margin-bottom:10px"><label for="qcHistorySearch">搜尋檢驗紀錄</label><input class="inp" id="qcHistorySearch" data-find-auto enterkeyhint="search" data-find-total="${filteredInspections.length}" style="flex:1;min-width:150px" placeholder="單號、料號、人員、原因，可用空白組合" value="${escapeHtml(historySearch.draft)}" oninput="qcHistorySearchState().draft=this.value" oncompositionstart="this._composing=true" oncompositionend="this._composing=false;qcHistorySearchState().draft=this.value" onkeydown="if(event.key==='Enter'&&!event.isComposing&&!this._composing){event.preventDefault();applyQCHistorySearch()}"><button data-find-for="qcHistorySearch" class="btn btn-blue btn-sm" onclick="applyQCHistorySearch()">搜尋</button><button class="btn btn-ghost btn-sm" onclick="resetQCHistoryFilters()">清除搜尋與結果／類型篩選</button><span style="width:100%;font-size:.72rem;color:var(--text3)">輸入關鍵字即時篩選；僅搜尋目前已載入的 ${qcRangeLabel} 紀錄，清除篩選會保留時間範圍。</span></div>`;
     const ibIns  = filteredInspections.filter(i=>qcInspectionKind(i)==='inbound');
     const ordIns = filteredInspections.filter(i=>qcInspectionKind(i)==='order');
     const otherIns = filteredInspections.filter(i=>qcInspectionKind(i)==='manual');
@@ -33061,6 +33061,121 @@ addEventListener('DOMContentLoaded',()=>globalThis.erpUsage?.start(()=>{
   if(document.getElementById('modalBg')?.classList.contains('open')&&document.getElementById('fullBomAuditResults'))feature='bom';
   return {role:ROLE,token:TOKEN,feature};
 }));
+</script>
+<script>
+// Reuse workstation search cadence. Keep the active input and its ancestors
+// mounted so a repaint never resets IME, mobile keyboards or caret position.
+(()=>{
+ const bound=new WeakSet();
+ const selector='input[data-find-auto]';
+ function patch(input,html){
+   const host=document.getElementById('mainContent'),template=document.createElement('template');
+   template.innerHTML=html;
+   const fresh=template.content.querySelector('#'+CSS.escape(input.id));
+   if(!fresh||!host.contains(input))return false;
+   const path=[];
+   let a=input,b=fresh;
+   while(a!==host&&b!==template.content){
+     if(!a||!b||a.nodeName!==b.nodeName)return false;
+     path.push([a,b]);a=a.parentNode;b=b.parentNode;
+   }
+   if(a!==host||b!==template.content)return false;
+   // Keep identical siblings (including expanded details, scroll and selections).
+   for(const [old,node] of path){
+     for(const side of ['previousSibling','nextSibling']){
+       let anchor=old,next=node[side];
+       while(next&&anchor[side]?.isEqualNode(next)){anchor=anchor[side];next=next[side];}
+       while(anchor[side])anchor[side].remove();
+       const fragment=document.createDocumentFragment();
+       while(next){
+         const following=next[side];
+         if(side==='previousSibling')fragment.prepend(next);else fragment.append(next);
+         next=following;
+       }
+       if(side==='previousSibling')anchor.before(fragment);else anchor.after(fragment);
+     }
+   }
+   input.dataset.findTotal=fresh.dataset.findTotal;
+   return true;
+ }
+ function draw(input,background=false){
+   const draft=input.value,q=draft.trim(),id=input.id;
+   let render;
+   switch(id){
+     case 'co_search':
+       setCorderSearchDraft(draft);window._CO_Q=q;window._corderPage=1;
+       render=()=>renderCorders(true);break;
+     case 'slSearch':
+       Object.assign(getStockLogFilters(),{draft,q,page:1});render=renderStockLog;break;
+     case 'noteQ':
+       Object.assign(getNoteFilters(),{draft,q});render=renderNotes;break;
+     case 'custSearch':
+       Object.assign(getCustomerFilters(),{draft,q});render=renderCustomers;break;
+     case 'queueSearch':{
+       const filters=currentProductionQueue()?.filters;
+       if(!filters||progressCenterView!=='productionQueue')return false;
+       Object.assign(filters,{draft,q});render=()=>renderProgressCenter(true);break;
+     }
+     case 'progressOrderSearch':
+       progressCenterSearchDraft=draft;progressCenterSearch=q;progressOrderVisibleLimit=40;
+       render=()=>renderProgressCenter(true);break;
+     case 'scheduleQuery':
+       scheduleSearchDraft=draft;Object.assign(scheduleFilters,{q,limit:40,view:'list'});
+       render=()=>renderProgressCenter(true);break;
+     case 'supplySearch':
+       supplySearchDraft=draft;supplySearch=q;supplyVisibleLimit=100;render=()=>renderProgressCenter(true);break;
+     case 'marketingSearch':
+       marketingFilters.q=q;render=renderMediaHub;break;
+     case 'videoSearch':
+       window._videoSearchDraft=draft;setVideoLibraryFilters({q:draft});render=renderMediaHub;break;
+     case 'periodQuery':
+       Object.assign(inventoryReportState(),{draft,q,page:1});render=renderInventoryPeriodReport;break;
+     case 'qcHistorySearch':
+       Object.assign(qcHistorySearchState(),{draft,q});render=renderQCTab;break;
+     case 'qcPendingSearch-inbound':
+     case 'qcPendingSearch-orders':{
+       const kind=id.split('-')[1],state=qcPendingSearchState(kind);
+       if(kind==='inbound'&&(window._qcBatchRun?.running||document.getElementById('qcBatchProgress')?.textContent.trim()||selectedQCBatchInboundIds().length)){
+         input.value=state.draft=state.q;
+         showToast('請先完成批量品檢或取消勾選，再搜尋入料。','warn');return false;
+       }
+       Object.assign(state,{draft,q});render=renderQCTab;break;
+     }
+     case 'pl-search':
+     case 'pl-monthly-search':
+       if(!window.setLedgerLiveQuery(id,q))return false;
+       render=renderPurchaseLedger;break;
+     default:return false;
+   }
+   if(!background&&input.dataset.findHistory)requestFullDataForSearch(input.dataset.findHistory,q);
+   if(!patch(input,render()))throw Error('Search view changed: '+id);
+   return true;
+ }
+ window.refreshLiveHistory=scope=>{
+   const input=scope==='videos'?document.querySelector('#mainContent input[data-find-auto]'):document.querySelector('#mainContent input[data-find-auto][data-find-history="'+scope+'"]');
+   if(!input)return false;
+   if(input._composing||input.hasAttribute('aria-busy'))return true;
+   return draw(input,true);
+ };
+ function attach(e){
+   const input=e.target;
+   if(!input.matches?.(selector)||!window.erpSearch)return;
+   if(e.type==='compositionstart')input._composing=true;
+   if(e.type==='compositionend')input._composing=false;
+   if(bound.has(input))return;
+   bound.add(input);
+   const owner=TOKEN,role=ROLE,tab=CURRENT_TAB;
+   window.erpSearch.bind(input,()=>{
+     if(owner===TOKEN&&role===ROLE&&tab===CURRENT_TAB&&!input.disabled&&!input._composing)draw(input);
+   });
+ }
+ for(const event of ['focusin','compositionstart','compositionend','input'])document.addEventListener(event,attach,true);
+ document.addEventListener('keydown',e=>{
+   if(e.key==='Enter'&&e.target.matches?.(selector)&&(e.isComposing||e.target._composing||e.keyCode===229)){
+     e.stopImmediatePropagation();if(e.target.form)e.preventDefault();
+   }
+ },true);
+})();
 </script>
 </body>
 </html>
