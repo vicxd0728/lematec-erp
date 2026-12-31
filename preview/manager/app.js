@@ -470,8 +470,12 @@ function renderShortages(){
         controls.append(search,toggle,feedback);
         function draw(){
           shortageLookup.set(key,state);
-          const q=skuKey(state.query);
-          const hits=q?matches.filter(job=>[job.work_number,job.material_sku,...(job.steps||[]).map(step=>step.supplier)].some(v=>skuKey(v).includes(q))):matches;
+          const q=skuKey(state.query).normalize('NFKC');
+          const accepts=globalThis.erpSearch?.matcher(q);
+          const hits=q?matches.filter(job=>{
+            const values=[job.work_number,job.material_sku,...(job.steps||[]).map(step=>step.supplier)];
+            return accepts?accepts(...values):values.some(v=>skuKey(v).normalize('NFKC').includes(q));
+          }):matches;
           controls.hidden=matches.length<=3&&!q;
           toggle.textContent=q?'清除搜尋':state.expanded?'收合工作單':'展開全部 '+matches.length+' 筆';
           toggle.setAttribute('aria-expanded',String(!!q||state.expanded));

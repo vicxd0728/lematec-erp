@@ -44,7 +44,10 @@ const {spawn}=require('node:child_process'),path=require('node:path'),os=require
      }
      body.orders[0].number=null;delete body.orders[0].done;body.orders[0].daily=10;body.orders[0].batches=[{batch:4,status:'paused',crew:2},{batch:1,crew:3},{batch:2,handoffId:'qa-receipt',handoffQuantity:5},{batch:3,handoffId:'qa-incomplete'}];}return r.fulfill({status:response.status,json:body});
   });
-  await page.goto(url);await page.getByText('待領料 2 筆',{exact:false}).waitFor();
+  await page.route('**/erp-usage.js*',r=>r.fulfill({path:path.resolve('erp-usage.js')}));
+  await page.goto(url);
+  if(!await page.evaluate(()=>!!window.erpSearch))throw Error('missing shared search');
+  await page.getByText('待領料 2 筆',{exact:false}).waitFor();
   const toggle=page.locator('#hud-mode');
   await tap(toggle);
   if(await toggle.getAttribute('aria-pressed')!=='true')throw Error('theme not enabled');
@@ -147,7 +150,7 @@ const {spawn}=require('node:child_process'),path=require('node:path'),os=require
     await tap(first.getByRole('button',{name:'展開全部 21 筆'}));
     const job21=first.getByRole('button',{name:/關聯 QA-WORK-21$/});
     await job21.waitFor();
-    const query=first.locator('.supply-lookup input');await query.fill('work-21');
+    const query=first.locator('.supply-lookup input');await query.fill('ｗＯＲＫ-２１');
     await job21.waitFor();
     if(await first.getByRole('button',{name:/關聯 QA-WORK-/}).count()!==1)throw Error('work number search failed');
     await query.fill('NO-MATCH');await first.getByText('符合 0 筆').waitFor();

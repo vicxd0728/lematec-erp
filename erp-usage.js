@@ -368,7 +368,7 @@ window.erpSearch={fold,matcher,bind,cancel:input=>states.get(input)?.cancel()};
 // Observe only declared search controls; never dispatch synthetic form events.
 const composing=new WeakSet();
 const target=e=>e.composedPath?.()[0]||e.target;
-const declared=input=>input?.matches?.('input[data-find-total],input[data-find-apply],input[data-find-live],input[data-find-choice]');
+const declared=input=>input?.matches?.('input[data-find-apply],input[data-find-live],input[data-find-choice]');
 const blocked=(input,e)=>e.isComposing||e.keyCode===229||composing.has(input)||input._composing;
 function submitted(input){
   const id=input.id,mark=++notice,finish=window.erpUsage?.begin('orderSearch');
@@ -379,6 +379,7 @@ function submitted(input){
     const applied=next&&next!==input;
     finish?.(applied?'successes':'unknown');
     if(mark!==notice)return;
+    if(next?.id==='ordSearchQ'){banner?.remove();return;}
     if(!applied){banner?.remove();return;}
     if(next.dataset.findHistory&&document.getElementById('history-search-'+next.dataset.findHistory)?.textContent){
       banner?.remove();return;

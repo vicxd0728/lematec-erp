@@ -16713,8 +16713,12 @@ function scFlows(){
   scFilterFlows('');
 }
 function scFilterFlows(q){
-  const needle=supplySkuKey(q);
-  const matches=supplyTemplates.filter(t=>[t.name,t.material_sku,...t.steps.flatMap(s=>[s.type,s.supplier])].some(v=>supplySkuKey(v).includes(needle)));
+  const needle=supplySkuKey(q).normalize('NFKC');
+  const accepts=globalThis.erpSearch?.matcher(q);
+  const matches=supplyTemplates.filter(t=>{
+    const fields=[t.name,t.material_sku,...t.steps.flatMap(s=>[s.type,s.supplier])];
+    return accepts?accepts(...fields):fields.some(v=>supplySkuKey(v).normalize('NFKC').includes(needle));
+  });
   const field=document.getElementById('scFlows')?.previousElementSibling;
   if(field?.dataset)field.dataset.findTotal=matches.length;
   document.getElementById('scFlows').innerHTML=matches.map(t=>{
