@@ -6969,7 +6969,7 @@ function openModal(type,data){
         <div><label class="field-label">標籤</label><input class="inp" id="note_tags" value="${escapeHtml((d.tags||[]).join('、'))}" placeholder="可用、或逗號分隔，例如：客戶、交期"></div>
       </div>
       <div class="form-row" style="grid-template-columns:1fr 1fr 1fr">
-        <div><label class="field-label">關聯客戶編號</label><input class="inp" id="note_customer_code" value="${escapeHtml(d.customerCode||'')}" placeholder="輸入編號或名稱搜尋" autocomplete="off" oninput="renderNoteCustomerChoices()" onfocus="renderNoteCustomerChoices()"><div id="note_customer_choices" class="hint" style="margin-top:5px" aria-live="polite"></div></div>
+        <div><label class="field-label">關聯客戶編號</label><input data-find-choice enterkeyhint="search" class="inp" id="note_customer_code" aria-controls="note_customer_choices" value="${escapeHtml(d.customerCode||'')}" placeholder="輸入編號或名稱搜尋" autocomplete="off" oninput="renderNoteCustomerChoices()" onfocus="renderNoteCustomerChoices()"><div id="note_customer_choices" class="hint" style="margin-top:5px" aria-live="polite"></div></div>
         <div><label class="field-label">關聯訂單</label><input class="inp" id="note_linked_order" value="${escapeHtml(d.linkedOrder||'')}" placeholder="訂單號 / SHPTW / PI 編號"></div>
         <div><label class="field-label">關聯料號</label><input class="inp" id="note_linked_material" value="${escapeHtml(d.linkedMaterial||'')}" placeholder="料號，可用逗號或、分隔"></div>
       </div>
@@ -7160,7 +7160,7 @@ function openModal(type,data){
       <div id="sfgShortageSource" style="display:none;padding:8px 12px;background:var(--bg3);border:1px solid var(--border);border-radius:8px;margin-bottom:10px;font-size:.75rem"></div>
       <div style="margin-bottom:10px">
         <label style="font-size:0.625rem;color:var(--text2);display:block;margin-bottom:4px">半成品料號 *</label>
-        <input class="inp" id="m_sfg_search" placeholder="輸入料號或名稱，完整料號會自動選取" oninput="filterSfgList(this.value)" autocomplete="off">
+        <input data-find-choice enterkeyhint="search" class="inp" id="m_sfg_search" aria-controls="sfgSearchResults" placeholder="輸入料號或名稱，完整料號會自動選取" oninput="filterSfgList(this.value)" autocomplete="off">
         <input type="hidden" id="m_sfg_sel" value="">
         <div id="sfgSearchResults" style="display:none;margin-top:6px;max-height:180px;overflow-y:auto;border:1px solid var(--border2);border-radius:10px;background:var(--bg3)"></div>
         <div id="sfgSearchMsg" style="font-size:0.6875rem;color:var(--text3);margin-top:5px;min-height:16px"></div>
@@ -7188,7 +7188,7 @@ function openModal(type,data){
       </div>
       <div style="margin-bottom:10px">
         <label style="font-size:0.625rem;color:var(--text2);display:block;margin-bottom:5px">🔍 搜尋商品（輸入料號或名稱）</label>
-        <input class="inp" id="shopee_search" placeholder="輸入 S- 料號或名稱搜尋..." oninput="filterShopeeList(this.value)" autocomplete="off">
+        <input data-find-choice enterkeyhint="search" class="inp" id="shopee_search" aria-controls="m_shopee_sku" placeholder="輸入 S- 料號或名稱搜尋..." oninput="filterShopeeList(this.value)" autocomplete="off">
       </div>
       <div style="margin-bottom:12px">
         <label style="font-size:0.625rem;color:var(--text2);display:block;margin-bottom:5px">蝦皮商品 *</label>
@@ -7274,7 +7274,7 @@ function openModal(type,data){
     <div style="margin-bottom:10px">
       <label style="font-size:0.625rem;color:var(--text2);display:block;margin-bottom:4px">🔍 搜尋料件（可多選）</label>
       <div style="display:flex;gap:6px;margin-bottom:6px">
-        <input class="inp" id="ib_search" placeholder="輸入料號或名稱..." oninput="filterInboundList(this.value)" style="flex:1">
+        <input data-find-choice enterkeyhint="search" class="inp" id="ib_search" aria-controls="ib_list" placeholder="輸入料號或名稱..." oninput="filterInboundList(this.value)" style="flex:1">
         <select class="inp" id="ib_type" style="width:110px" onchange="filterInboundList(document.getElementById('ib_search').value)">
           <option value="">全部類型</option>
           ${typeOpts}
@@ -7376,7 +7376,7 @@ function openModal(type,data){
     </div>
     <div style="margin-bottom:10px">
       <label class="field-label">蝦皮料號 *</label>
-      <input class="inp" id="co_sku_search" placeholder="搜尋 S- 料號 / 商品名稱..." oninput="filterCorderMatOptions(this.value)" style="margin-bottom:6px">
+      <input data-find-choice enterkeyhint="search" class="inp" id="co_sku_search" aria-controls="co_mat" placeholder="搜尋 S- 料號 / 商品名稱..." oninput="filterCorderMatOptions(this.value)" style="margin-bottom:6px">
       <select class="inp" id="co_mat" onchange="previewCorderMatStock()">
         <option value="">— 選擇蝦皮用料號 —</option>
         ${shopeeMats.map(m=>`<option value="${m.id}" data-code="${(m.code||'').replace(/"/g,'&quot;')}" data-name="${(m.name||'').replace(/"/g,'&quot;')}" data-stock="${m.stock??0}">${m.code||m.name}｜${m.name||''}｜庫存 ${m.stock??0}</option>`).join('')}
@@ -15009,7 +15009,7 @@ function renderStockLog(){
   const dateVal=slState.date||'month';
   const typeVal=slState.type||'all';
   const viewVal=slState.view||'all';
-  const qVal=(slState.q||'').toLowerCase().trim();
+  const qVal=(slState.q||'').normalize('NFKC').toLowerCase().trim();
   const qDraft=slState.draft!==undefined?slState.draft:slState.q||'';
   slState.date=dateVal; slState.type=typeVal; slState.view=viewVal; slState.q=qVal;
 
@@ -15077,12 +15077,12 @@ function renderStockLog(){
       <option value="inventory" ${viewVal==='inventory'?'selected':''}>只看庫存異動</option>
       <option value="operation" ${viewVal==='operation'?'selected':''}>只看操作紀錄</option>
     </select>
-    <input class="inp" id="slSearch" value="${escapeHtml(qDraft)}" placeholder="搜尋料件名稱/單號..." style="flex:1;min-width:140px;padding:5px 10px;font-size:0.75rem" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
+    <input class="inp" id="slSearch" data-find-apply enterkeyhint="search" data-find-total="${data.length}" data-find-history="stocklog" value="${escapeHtml(qDraft)}" placeholder="搜尋料件名稱/單號..." style="flex:1;min-width:140px;padding:5px 10px;font-size:0.75rem" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
       oncompositionstart="this._composing=true;this.dataset.composing='1'"
       oncompositionend="this._composing=false;this.dataset.composing='0';setStockLogSearchDraft(this.value)"
       oninput="setStockLogSearchDraft(this.value)"
       onkeydown="if(event.key==='Enter'&&!this._composing&&this.dataset.composing!=='1'&&!(event&&event.isComposing)){event.preventDefault();applyStockLogSearch(this.value)}">
-    <button class="btn btn-blue btn-xs" onclick="applyStockLogSearch()">搜尋</button>
+    <button data-find-for="slSearch" class="btn btn-blue btn-xs" onclick="applyStockLogSearch()">搜尋</button>
     ${(slState.q||slState.type!=='all'||slState.view!=='all'||slState.date!=='month')?`<button class="btn btn-ghost btn-xs" onclick="window._STOCKLOG_FILTERS={date:'month',type:'all',view:'all',q:'',draft:'',page:1};renderTab('stocklog')">清除</button>`:''}
     <span style="font-size:0.6875rem;color:var(--text3)">符合 <b style="color:var(--text)">${data.length}</b> 筆 · 第 ${slState.page}/${pageCount} 頁</span>
   </div>
@@ -15662,7 +15662,8 @@ function renderProductionQueue(){
   const materialsCurrent=productionQueueMaterialsCurrent(state.inventoryVersions);
   const canViewPicking=ROLES[ROLE]?.tabs.includes('picking');
   const filters=current.filters||{stage:'全部',q:'',draft:''};
-  const matching=state.rows.filter(row=>!filters.q||searchIncludesAll([row.no,row.matCode,row.orderType,...row.pickRows.map(p=>p.pick_number)].join(' '),filters.q));
+  const queueMatch=globalThis.erpSearch?.matcher(filters.q)||(text=>searchIncludesAll(text,filters.q));
+  const matching=state.rows.filter(row=>!filters.q||queueMatch([row.no,row.matCode,row.orderType,...row.pickRows.map(p=>p.pick_number)].join(' ')));
   const stageCounts={'全部':matching.length,'可派工':0,'待安排':0,'待核對':0,'已排今日工作':0,'已全數派工':0};
   for(const row of matching)stageCounts[row.group]++;
   const visible=matching.filter(row=>filters.stage==='全部'||row.group===filters.stage);
@@ -15693,7 +15694,7 @@ function renderProductionQueue(){
   return header+`<div class="panel production-queue-tools">
     <div role="status"><strong>清單共 ${state.rows.length} 筆</strong> · 顯示 ${visible.length} 筆 · ERP 待排程組立單 ${state.total} 筆</div>
     <form class="production-plan-actions" onsubmit="event.preventDefault();filterProductionQueue('全部',this.elements.search.value)">
-      <input id="queueSearch" class="inp" type="search" name="search" placeholder="單號、料號、類型或領料單" aria-label="搜尋待安排生產" style="flex:1 1 210px;min-width:0" value="${escapeHtml(filters.draft)}" oninput="currentProductionQueue().filters.draft=this.value">
+      <input id="queueSearch" data-find-apply enterkeyhint="search" data-find-total="${visible.length}" class="inp" type="search" name="search" placeholder="單號、料號、類型或領料單" aria-label="搜尋待安排生產" style="flex:1 1 210px;min-width:0" value="${escapeHtml(filters.draft)}" oninput="currentProductionQueue().filters.draft=this.value">
       <button type="submit" class="btn btn-blue btn-sm">搜尋</button><button type="button" class="btn btn-ghost btn-sm" onclick="filterProductionQueue('全部','')">清除</button>
     </form>
     <div class="production-plan-actions">${Object.entries(stageCounts).map(([label,count])=>`<button class="btn btn-sm ${filters.stage===label?'btn-blue':'btn-ghost'}" aria-pressed="${filters.stage===label}" data-stage="${label}" onclick="filterProductionQueue(this.dataset.stage)">${label} <b>${count}</b></button>`).join('')}</div>
@@ -15748,7 +15749,7 @@ function renderProgressOrders(){
     return due||created||number;
   });
   return `${!isFresh('core')?'<div class="info-warn" role="status" style="margin-bottom:12px">訂單資料可能不是最新；需要即時數字請先使用右上角同步。</div>':''}<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:16px">${counts.map(([label,value,color,filter])=>`<button type="button" class="panel" style="padding:14px;text-align:left;cursor:pointer;border-color:${progressCenterFilter===filter?color:'var(--border)'}" aria-pressed="${progressCenterFilter===filter}" onclick="setProgressCenterFilter('${filter}')"><div style="color:var(--text2);font-size:.75rem">${label}</div><strong style="display:block;color:${color};font-size:1.6rem;margin-top:5px">${value}</strong></button>`).join('')}</div>
-    <div class="panel" style="padding:12px;display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px"><input class="inp" id="progressOrderSearch" aria-label="搜尋訂單號、客戶或料號" placeholder="搜尋訂單號、客戶或料號" value="${escapeHtml(progressCenterSearchDraft)}" style="flex:1;min-width:180px" oninput="progressCenterSearchDraft=this.value" oncompositionstart="this._composing=true" oncompositionend="this._composing=false;progressCenterSearchDraft=this.value" onkeydown="if(event.key==='Enter'&&!event.isComposing&&!this._composing){event.preventDefault();setProgressCenterSearch(this.value)}"><button type="button" class="btn btn-ghost btn-sm" onclick="setProgressCenterSearch(document.getElementById('progressOrderSearch').value)">搜尋</button><select class="inp" aria-label="訂單類型" style="width:auto;max-width:100%" onchange="setProgressOrderType(this.value)">${[['all',ROLE==='production'?'全部生管訂單':'所有 ERP 訂單'],['domestic','國內訂單'],['overseas','國外訂單'],['sfg','組立單'],['shopee','蝦皮補庫']].filter(([v])=>ROLE!=='production'||v!=='shopee').map(([v,l])=>`<option value="${v}" ${progressOrderType===v?'selected':''}>${l}</option>`).join('')}</select><select class="inp" aria-label="訂單排序" style="width:auto;max-width:100%" onchange="setProgressOrderSort(this.value)">${[['due','交期最早'],['new','最新建立'],['number','單號由小到大'],['quantity','訂購數量最多']].map(([v,l])=>`<option value="${v}" ${progressOrderSort===v?'selected':''}>${l}</option>`).join('')}</select><select class="inp" aria-label="篩選訂單進度" style="width:auto;min-width:130px" onchange="setProgressCenterFilter(this.value)">${[['all','全部未結案'],['shortage','缺料訂單'],['overdue','已逾交期'],['soon','7 天內交期（含今天）'],['today','今天到期'],['later','8 天後'],['missingDue','未填交期'],['invalidDue','交期異常'],['production','待排程／生產中'],['inspection','待檢驗（含異常）'],['qcException','品檢異常'],['shipping','待出貨'],...PROGRESS_ORDER_STAGES.map(stage=>['stage:'+stage,stage]),['stageOther','其他狀態']].map(([v,l])=>`<option value="${v}" ${progressCenterFilter===v?'selected':''}>${l}</option>`).join('')}</select><button type="button" class="btn btn-ghost btn-sm" onclick="progressResetFilters()">清除搜尋與篩選</button><span style="width:100%;font-size:.72rem;color:var(--text3)">搜尋按 Enter 或搜尋鍵套用；輸入文字會保留。已套用：${escapeHtml(progressCenterSearch||'全部')} · 符合 ${filtered.length}／${active.length} 筆未結案訂單。上方統計依類型及搜尋計算。</span></div>
+    <div class="panel" style="padding:12px;display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px"><input class="inp" id="progressOrderSearch" data-find-apply enterkeyhint="search" data-find-total="${filtered.length}" aria-label="搜尋訂單號、客戶或料號" placeholder="搜尋訂單號、客戶或料號" value="${escapeHtml(progressCenterSearchDraft)}" style="flex:1;min-width:180px" oninput="progressCenterSearchDraft=this.value" oncompositionstart="this._composing=true" oncompositionend="this._composing=false;progressCenterSearchDraft=this.value" onkeydown="if(event.key==='Enter'&&!event.isComposing&&!this._composing){event.preventDefault();setProgressCenterSearch(this.value)}"><button data-find-for="progressOrderSearch" type="button" class="btn btn-ghost btn-sm" onclick="setProgressCenterSearch(document.getElementById('progressOrderSearch').value)">搜尋</button><select class="inp" aria-label="訂單類型" style="width:auto;max-width:100%" onchange="setProgressOrderType(this.value)">${[['all',ROLE==='production'?'全部生管訂單':'所有 ERP 訂單'],['domestic','國內訂單'],['overseas','國外訂單'],['sfg','組立單'],['shopee','蝦皮補庫']].filter(([v])=>ROLE!=='production'||v!=='shopee').map(([v,l])=>`<option value="${v}" ${progressOrderType===v?'selected':''}>${l}</option>`).join('')}</select><select class="inp" aria-label="訂單排序" style="width:auto;max-width:100%" onchange="setProgressOrderSort(this.value)">${[['due','交期最早'],['new','最新建立'],['number','單號由小到大'],['quantity','訂購數量最多']].map(([v,l])=>`<option value="${v}" ${progressOrderSort===v?'selected':''}>${l}</option>`).join('')}</select><select class="inp" aria-label="篩選訂單進度" style="width:auto;min-width:130px" onchange="setProgressCenterFilter(this.value)">${[['all','全部未結案'],['shortage','缺料訂單'],['overdue','已逾交期'],['soon','7 天內交期（含今天）'],['today','今天到期'],['later','8 天後'],['missingDue','未填交期'],['invalidDue','交期異常'],['production','待排程／生產中'],['inspection','待檢驗（含異常）'],['qcException','品檢異常'],['shipping','待出貨'],...PROGRESS_ORDER_STAGES.map(stage=>['stage:'+stage,stage]),['stageOther','其他狀態']].map(([v,l])=>`<option value="${v}" ${progressCenterFilter===v?'selected':''}>${l}</option>`).join('')}</select><button type="button" class="btn btn-ghost btn-sm" onclick="progressResetFilters()">清除搜尋與篩選</button><span style="width:100%;font-size:.72rem;color:var(--text3)">搜尋按 Enter 或搜尋鍵套用；輸入文字會保留。已套用：${escapeHtml(progressCenterSearch||'全部')} · 符合 ${filtered.length}／${active.length} 筆未結案訂單。上方統計依類型及搜尋計算。</span></div>
     ${progressCenterFilter==='shortage'?`<div class="source-strip">依原訂單的單筆需求與目前正式庫存核對，未預留庫存。${shortage.unknown?` ${shortage.unknown} 筆有待核對資料。`:''}</div>`:''}
     ${renderProgressOrderCharts(summary)}
     <div class="panel" style="padding:16px;margin-bottom:14px">
@@ -15859,7 +15860,7 @@ function supplyWorkTypeField(prefix,selected=''){
 function supplyStepSearchMatch(row,query){
   if(!query)return null;
   const steps=Array.isArray(row.steps)?row.steps:[];
-  const at=steps.findIndex(step=>[step.type,step.supplier].some(value=>String(value||'').toLocaleLowerCase().includes(query)));
+  const at=steps.findIndex(step=>[step.type,step.supplier].some(value=>String(value||'').normalize('NFKC').toLocaleLowerCase().includes(query)));
   return at<0?null:{at,step:steps[at]};
 }
 function supplySupplierOptions(selected='',type=''){
@@ -16101,10 +16102,10 @@ function renderSupplyChainFoundation(){
   if(supplyError)return top+`<div class="info-warn" role="alert">供應鏈資料載入失敗：${escapeHtml(supplyError)}。目前不顯示舊數字為最新結果。</div>`;
   if(!supplyLoaded)return top+'<div class="info-warn" role="status">供應鏈資料尚未載入，請稍候。</div>';
   const today=todayStr(),soon=taipeiDateKey(new Date(Date.now()+7*86400000));
-  const q=supplySearch.toLocaleLowerCase();
+  const q=supplySearch.normalize('NFKC').trim().toLocaleLowerCase();
   const scope=supplyJobs.filter(row=>{
     if(supplyOrderContext&&!supplyHasOrder(row,supplyOrderContext))return false;
-    return !q||[row.title,row.work_number,row.material_sku,row.notes,row.inbound_number,!/^[0-9a-f-]{32,36}$/i.test(row.related_order||'')?row.related_order:'',...supplyOrderLinks(row).map(link=>supplyRelatedOrderLabel(link.order_id))].some(value=>String(value||'').toLocaleLowerCase().includes(q))||!!supplyStepSearchMatch(row,q);
+    return !q||[row.title,row.work_number,row.material_sku,row.notes,row.inbound_number,!/^[0-9a-f-]{32,36}$/i.test(row.related_order||'')?row.related_order:'',...supplyOrderLinks(row).map(link=>supplyRelatedOrderLabel(link.order_id))].some(value=>String(value||'').normalize('NFKC').toLocaleLowerCase().includes(q))||!!supplyStepSearchMatch(row,q);
   });
   const live=scope.filter(row=>!row.archived_at).map(row=>row.fulfillment?.state==='stocked'?{...row,status:row.fulfillment.label}:row);
   const active=live.filter(row=>['加工中','待送出'].includes(row.status));
@@ -16133,7 +16134,7 @@ function renderSupplyChainFoundation(){
     <div class="sc-board">
     <div class="sc-quick">${quick.map(([key,label,sub])=>`<button type="button" data-focus="${key}" aria-pressed="${supplyFilter===key}" onclick="supplySetFilter('${supplyFilter===key?'all':key}')"><span>${label}${supplyCoverage.activeTruncated?'（已載入）':''}</span><strong>${supplyCoverage.activeTruncated?'≥':''}${groups[key].length}</strong><small>${sub}</small></button>`).join('')}</div>
     <div class="sc-line" style="margin-top:12px"><b>準備收料</b>${options.filter(([key])=>['today','tomorrow','week','unknownDate'].includes(key)).map(([key,label])=>`<button class="btn btn-${supplyFilter===key?'blue':'ghost'} btn-sm" onclick="supplySetFilter('${supplyFilter===key?'all':key}')">${label} ${groups[key].length}</button>`).join('')}</div>
-    <div class="sc-tools"><input class="inp" id="supplySearch" aria-label="搜尋料號、訂單、廠商或回覆" placeholder="搜尋料號、訂單、廠商或回覆" value="${escapeHtml(supplySearchDraft)}"  oninput="supplySearchDraft=this.value" oncompositionstart="this._composing=true" oncompositionend="this._composing=false;supplySearchDraft=this.value" onkeydown="if(event.key==='Enter'&&!event.isComposing&&!this._composing){event.preventDefault();supplySetSearch(this.value)}"><button class="btn btn-ghost btn-sm" onclick="supplySetSearch(document.getElementById('supplySearch').value)">搜尋</button><select class="inp" aria-label="篩選供應鏈工作" onchange="supplySetFilter(this.value)">${options.map(([key,label])=>`<option value="${key}" ${supplyFilter===key?'selected':''}>${supplyStatusLabel(label)} (${groups[key].length})</option>`).join('')}</select><select class="inp" aria-label="排序供應鏈工作"  onchange="supplySetSort(this.value)">${[['due','建議順序'],['stage','本站到期優先'],['updated','最近更新優先']].map(([value,label])=>`<option value="${value}" ${supplySort===value?'selected':''}>${label}</option>`).join('')}</select><button type="button" class="btn btn-ghost" onclick="supplyResetFilters()">清除篩選</button></div>
+    <div class="sc-tools"><input class="inp" id="supplySearch" data-find-apply enterkeyhint="search" data-find-total="${rows.length}" aria-label="搜尋料號、訂單、廠商或回覆" placeholder="搜尋料號、訂單、廠商或回覆" value="${escapeHtml(supplySearchDraft)}"  oninput="supplySearchDraft=this.value" oncompositionstart="this._composing=true" oncompositionend="this._composing=false;supplySearchDraft=this.value" onkeydown="if(event.key==='Enter'&&!event.isComposing&&!this._composing){event.preventDefault();supplySetSearch(this.value)}"><button data-find-for="supplySearch" class="btn btn-ghost btn-sm" onclick="supplySetSearch(document.getElementById('supplySearch').value)">搜尋</button><select class="inp" aria-label="篩選供應鏈工作" onchange="supplySetFilter(this.value)">${options.map(([key,label])=>`<option value="${key}" ${supplyFilter===key?'selected':''}>${supplyStatusLabel(label)} (${groups[key].length})</option>`).join('')}</select><select class="inp" aria-label="排序供應鏈工作"  onchange="supplySetSort(this.value)">${[['due','建議順序'],['stage','本站到期優先'],['updated','最近更新優先']].map(([value,label])=>`<option value="${value}" ${supplySort===value?'selected':''}>${label}</option>`).join('')}</select><button type="button" class="btn btn-ghost" onclick="supplyResetFilters()">清除篩選</button></div>
     <div class="sc-meta"><b>${escapeHtml(supplyStatusLabel(options.find(([key])=>key===supplyFilter)?.[1]||'全部狀態'))} · ${rows.length} 筆${supplySearch?' · 搜尋「'+escapeHtml(supplySearch)+'」':''}</b><small>${supplyFilter==='all'&&supplySort==='due'?'逾期優先，結案排最後。':''}到期看本站及全程，交期提醒可和狀態重疊。</small></div>
     ${rows.length?`<div class="sc-list">${rows.slice(0,supplyVisibleLimit).map(row=>supplyJobCard(row,q,overdue.has(row))).join('')}</div>${rows.length>supplyVisibleLimit?`<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px"><span style="color:var(--text3);font-size:.75rem">已顯示 ${Math.min(supplyVisibleLimit,rows.length)}／${rows.length} 筆已載入工作</span><button type="button" class="btn btn-ghost btn-sm" onclick="supplyShowMoreJobs()">顯示更多工作（下一批 100 筆）</button></div>`:''}`:`<div style="text-align:center;color:var(--text3);padding:30px">${supplyOrderContext?supplyOrderContextEmptyState():supplySearch||supplyFilter!=='all'?'目前沒有符合搜尋／篩選條件的工作。 <button type="button" class="btn btn-ghost btn-xs" onclick="supplyResetFilters()">清除搜尋與篩選</button>':canWriteSupplyChain()?'尚無工作單。第一次交件時，按上方「採購下單」，例如登記一批接頭送去電鍍。':'目前尚無工作。'}</div>`}</div>`;
 }
@@ -16704,10 +16705,18 @@ function scFlows(){
     <p>綁定料號後，採購下單會自動帶入流程。修改不影響已建立的工作單。</p>
     <input class="inp" aria-label="搜尋固定流程" placeholder="搜尋料號、流程或廠商" oninput="scFilterFlows(this.value)">
     <div id="scFlows"></div>`);
+  const input=document.getElementById('scFlows')?.previousElementSibling;
+  if(input&&globalThis.erpSearch){
+    input.oninput=null;
+    globalThis.erpSearch.bind(input,()=>scFilterFlows(input.value));
+  }
   scFilterFlows('');
 }
 function scFilterFlows(q){
-  const matches=supplyTemplates.filter(t=>[t.name,t.material_sku,...t.steps.flatMap(s=>[s.type,s.supplier])].some(v=>supplySkuKey(v).includes(supplySkuKey(q))));
+  const needle=supplySkuKey(q);
+  const matches=supplyTemplates.filter(t=>[t.name,t.material_sku,...t.steps.flatMap(s=>[s.type,s.supplier])].some(v=>supplySkuKey(v).includes(needle)));
+  const field=document.getElementById('scFlows')?.previousElementSibling;
+  if(field?.dataset)field.dataset.findTotal=matches.length;
   document.getElementById('scFlows').innerHTML=matches.map(t=>{
     const days=scFlowDays(t.steps);
     return `<div class="sc-flow"><div class="sc-line"><strong>${escapeHtml(t.name)}</strong><button class="btn btn-ghost btn-sm" onclick="scEditFlow('${t.id}')">編輯</button></div>
@@ -16950,7 +16959,7 @@ function scheduleOrderIndex(data){
 }
 function scheduleWorkRows(data,filters,orderIndex,today){
   const through=scheduleDateShift(today,7);
-  const q=filters.q.toLocaleLowerCase();
+  const q=filters.q.normalize('NFKC').toLocaleLowerCase();
   return data.map(schedule=>{
     const work=schedule.floor;
     const order=work?{id:work.id,no:work.number,matCode:work.sku,qty:work.planned,status:work.erpStatus,deadline:work.due}:orderIndex.get(schedulePageId(schedule.orderRef));
@@ -16971,7 +16980,7 @@ function scheduleWorkRows(data,filters,orderIndex,today){
     (filters.status==='all'||filters.status===schedule.status)&&
     (!filters.person||schedule.person===filters.person)&&
     (!q||[schedule.name,schedule.person,schedule.orderRef,order?.no,order?.matCode,order?.product,schedule.note]
-      .some(value=>String(value||'').toLocaleLowerCase().includes(q)))
+      .some(value=>String(value||'').normalize('NFKC').toLocaleLowerCase().includes(q)))
   ).sort((a,b)=>Number(b.flags.late)-Number(a.flags.late)||Number(b.open)-Number(a.open)||
     Number(b.schedule.priority===SCHEDULE_PRIORITIES[0])-Number(a.schedule.priority===SCHEDULE_PRIORITIES[0])||
     (a.start||a.end||'9999').localeCompare(b.start||b.end||'9999')||a.schedule.name.localeCompare(b.schedule.name,'zh-TW'));
@@ -17070,7 +17079,7 @@ function renderSchedule(){
       <p class="production-plan-source">統計各日期的排程紀錄，同一訂單可有多筆。點選數字查看全部符合明細。</p>
       <div class="production-plan-kpis">${summary.map(([key,label])=>`<button type="button" class="panel production-plan-kpi" aria-pressed="${filters.focus===key}" data-focus="${key}" onclick="updateScheduleFilter('focus',this.getAttribute('aria-pressed')==='true'?'all':this.dataset.focus)"><span>${label}</span><strong>${base.filter(row=>row.flags[key]).length}</strong></button>`).join('')}</div>
       <form class="production-plan-filters panel" onsubmit="event.preventDefault();updateScheduleFilter('q',this.elements.search.value)">
-        <label>搜尋<input class="inp" name="search" type="search" placeholder="單號、料號、工作或人員" value="${escapeHtml(scheduleSearchDraft)}" oninput="scheduleSearchDraft=this.value" oncompositionstart="this._composing=true" oncompositionend="this._composing=false;scheduleSearchDraft=this.value" onkeydown="if(event.key==='Enter'&&(event.isComposing||this._composing))event.preventDefault()"></label>
+        <label>搜尋<input id="scheduleQuery" data-find-apply enterkeyhint="search" data-find-total="${rows.length}" class="inp" name="search" type="search" placeholder="單號、料號、工作或人員" value="${escapeHtml(scheduleSearchDraft)}" oninput="scheduleSearchDraft=this.value" oncompositionstart="this._composing=true" oncompositionend="this._composing=false;scheduleSearchDraft=this.value" onkeydown="if(event.key==='Enter'&&(event.isComposing||this._composing))event.preventDefault()"></label>
         <label>類型<select class="inp" onchange="updateScheduleFilter('type',this.value)">${scheduleOption('all','全部類型',filters.type)}${types.map(type=>scheduleOption(type,type,filters.type)).join('')}</select></label>
         <label>計畫狀態<select class="inp" onchange="updateScheduleFilter('status',this.value)">${scheduleOption('all','全部狀態',filters.status)}${statuses.map(status=>scheduleOption(status,status,filters.status)).join('')}</select></label>
         <label>負責人<select class="inp" onchange="updateScheduleFilter('person',this.value)">${scheduleOption('','全部人員',filters.person)}${people.map(person=>scheduleOption(person,person,filters.person)).join('')}</select></label>
@@ -18426,7 +18435,7 @@ function renderNotes(){
   window._NOTE_SELECTED=window._NOTE_SELECTED||today;
   const noteFilters=getNoteFilters();
   if(noteFilters.draft===''&&noteFilters.q) noteFilters.draft=noteFilters.q;
-  const q=(noteFilters.q||'').trim().toLowerCase();
+  const q=(noteFilters.q||'').normalize('NFKC').trim().toLowerCase();
   const type=noteFilters.type||'all';
   const status=noteFilters.status||'all';
   const visibleNotes=notes.filter(noteVisibleInUi);
@@ -18435,7 +18444,7 @@ function renderNotes(){
       n.title,n.body,n.owner,n.author,n.authorRole,n.priority,n.remindDate,
       n.customerCode,n.linkedCustomer,n.linkedOrder,n.linkedMaterial,
       (n.tags||[]).join(' '),n.replies,n.lastReply,(n.targetRoles||[]).join(' ')
-    ].join(' ').toLowerCase();
+    ].join(' ').normalize('NFKC').toLowerCase();
     return (!q||text.includes(q))&&(type==='all'||n.type===type)&&(status==='all'||n.status===status);
   }).sort((a,b)=>notePriorityRank(a)-notePriorityRank(b)||`${a.remindDate||a.date||'9999'} ${a.time||''}`.localeCompare(`${b.remindDate||b.date||'9999'} ${b.time||''}`));
   const myTodo=data.filter(noteNeedsMyAction);
@@ -18479,13 +18488,13 @@ function renderNotes(){
     </section>
     <div class="note-toolbar">
       <div class="note-search-wrap">
-        <input class="inp" id="noteQ" value="${escapeHtml(noteFilters.draft||'')}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
+        <input class="inp" id="noteQ" data-find-apply enterkeyhint="search" data-find-total="${data.length}" data-find-history="notes" value="${escapeHtml(noteFilters.draft||'')}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
           oncompositionstart="this._composing=true;this.dataset.composing='1'"
           oncompositionend="this._composing=false;this.dataset.composing='0';setNoteSearchDraft(this.value)"
           oninput="setNoteSearchDraft(this.value)"
           onkeydown="if(event.key==='Enter'&&!this._composing&&this.dataset.composing!=='1'&&!(event&&event.isComposing)){event.preventDefault();requestFullDataForSearch('notes',this.value);applyNoteSearch(this.value)}"
           placeholder="搜尋標題、內容、建立者、角色...">
-        <button class="btn btn-blue btn-sm" onclick="requestFullDataForSearch('notes',document.getElementById('noteQ')?.value||'');applyNoteSearch()">搜尋</button>
+        <button data-find-for="noteQ" class="btn btn-blue btn-sm" onclick="requestFullDataForSearch('notes',document.getElementById('noteQ')?.value||'');applyNoteSearch()">搜尋</button>
         ${q?`<button class="btn btn-ghost btn-sm" onclick="clearNoteSearch()">清除</button>`:''}
       </div>
       <select class="inp" id="noteTypeFilter" onchange="updateNoteFilter('type',this.value)"><option value="all">全部類型</option>${NOTE_TYPES.map(x=>`<option value="${x}" ${type===x?'selected':''}>${x}</option>`).join('')}</select>
@@ -19711,9 +19720,9 @@ function inspectionMatLabel(m){
   return [m.code,m.name&&m.name!==m.code?m.name:''].filter(Boolean).join(' — ') || m.name || m.code || '';
 }
 function inspectionMatMatches(q){
-  const needle=String(q||'').trim().toLowerCase();
+  const needle=String(q||'').trim().normalize('NFKC').toLowerCase();
   const list=needle
-    ? mats.filter(m=>(m.code||'').toLowerCase().includes(needle)||(m.name||'').toLowerCase().includes(needle)||(m.type||'').toLowerCase().includes(needle))
+    ? mats.filter(m=>(m.code||'').normalize('NFKC').toLowerCase().includes(needle)||(m.name||'').normalize('NFKC').toLowerCase().includes(needle)||(m.type||'').normalize('NFKC').toLowerCase().includes(needle))
     : mats.slice(0,8);
   return list.sort((a,b)=>inspectionMatLabel(a).localeCompare(inspectionMatLabel(b),'zh-Hant')).slice(0,12);
 }
@@ -19899,7 +19908,7 @@ function openNewInspection(orderId, orderNo, matName, qty){
   </div>
   <div style="background:var(--bg3);border:1px solid var(--border);border-radius:12px;padding:12px;margin-bottom:10px">
     <label style="font-size:0.75rem;color:var(--text2);display:block;margin-bottom:6px">庫存料號搜尋（選填）</label>
-    <input class="inp" id="ins_mat_search" value="" placeholder="輸入料號、品名或類型搜尋；不選也可手寫" oninput="filterInspectionMatOptions(this.value)">
+    <input data-find-choice enterkeyhint="search" class="inp" id="ins_mat_search" value="" placeholder="輸入料號、品名或類型搜尋；不選也可手寫" oninput="filterInspectionMatOptions(this.value)">
     <div id="ins_mat_results" style="margin-top:8px;max-height:190px;overflow:auto"></div>
     <input type="hidden" id="ins_mat_existing_id" value="">
   </div>
@@ -20919,13 +20928,13 @@ function _renderOrdersList(tabs, soonOrders=[]){
     </div>
     <div class="order-toolbar">
       <div class="order-search-wrap">
-      <input class="inp" id="ordSearchQ" name="lematec_order_search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="🔍 搜尋訂單號、客戶、品項..." value="${escapeHtml(_ordDraft)}"
+      <input class="inp" id="ordSearchQ" data-find-apply enterkeyhint="search" data-find-total="${data.length}" name="lematec_order_search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="🔍 搜尋訂單號、客戶、品項..." value="${escapeHtml(_ordDraft)}"
         oncompositionstart="this._composing=true;this.dataset.composing='1'"
         oncompositionend="this._composing=false;this.dataset.composing='0';setOrderSearchDraft(this.value)"
         oninput="setOrderSearchDraft(this.value)"
         onkeydown="if(event.key==='Enter'&&!this._composing&&this.dataset.composing!=='1'&&!(event&&event.isComposing)){event.preventDefault();applyOrderSearch(this.value)}"
         style="min-width:180px">
-      <button class="btn btn-blue btn-sm" onclick="applyOrderSearch()">搜尋</button>
+      <button data-find-for="ordSearchQ" class="btn btn-blue btn-sm" onclick="applyOrderSearch()">搜尋</button>
       <small role="status" id="orderQueryHint">${_ordDraft.trim()!==_ordQ?'按 Enter 或「搜尋」更新結果':_ordQ?'符合篩選 '+data.length+' 筆':''}</small>
       ${_ordQ?`<button class="btn btn-ghost btn-sm" onclick="clearOrderSearch()">清除</button>`:''}
       </div>
@@ -21866,9 +21875,9 @@ function marketingApplySearch(){
 }
 function marketingSetStatusFilter(value){marketingFilters.status=value;renderTab('videos');}
 function renderMarketingSchedule(){
-  const q=marketingFilters.q.toLocaleLowerCase();
+  const q=marketingFilters.q.normalize('NFKC').trim().toLocaleLowerCase();
   const status=marketingFilters.status;
-  const visible=marketingRows.filter(r=>(!q||[r.title,...r.owners].join(' ').toLocaleLowerCase().includes(q))&&(status==='all'||r.status===status));
+  const visible=marketingRows.filter(r=>(!q||[r.title,...r.owners].join(' ').normalize('NFKC').toLocaleLowerCase().includes(q))&&(status==='all'||r.status===status));
   const alerts=marketingRows.filter(marketingRowMismatch).length;
   const statusDifferences=marketingRows.filter(marketingStatusColumnsDiffer).length;
   const canEdit=canEditMarketingSchedule();
@@ -21889,7 +21898,7 @@ function renderMarketingSchedule(){
       <div class="video-stat" data-icon="⚠️"><span>完成標記待核對</span><b>${alerts}</b><small>圖示或標題與主要狀態不一致</small></div></div>
     ${marketingLoadError?`<div class="info-warn" role="alert">Notion 讀取失敗：${escapeHtml(marketingLoadError)}。以下為上次載入資料，請重新載入。</div>`:''}
     ${marketingMore?'<div class="info-warn" role="alert">行程超過 2,000 筆，畫面僅顯示已載入資料；請至 Notion 核對其餘紀錄。</div>':''}
-    <section class="video-control-panel"><div class="video-search-wrap"><input id="marketingSearch" class="inp" value="${escapeHtml(marketingFilters.q)}" placeholder="搜尋行程或指派人" onkeydown="if(event.key==='Enter'&&!event.isComposing)marketingApplySearch()"><button class="btn btn-sm btn-blue" onclick="marketingApplySearch()">搜尋</button><button class="btn btn-sm btn-ghost" onclick="marketingFilters.q='';renderTab('videos')">清除</button></div>
+    <section class="video-control-panel"><div class="video-search-wrap"><input id="marketingSearch" data-find-apply enterkeyhint="search" data-find-total="${visible.length}" class="inp" value="${escapeHtml(marketingFilters.q)}" placeholder="搜尋行程或指派人" onkeydown="if(event.key==='Enter'&&!event.isComposing)marketingApplySearch()"><button data-find-for="marketingSearch" class="btn btn-sm btn-blue" onclick="marketingApplySearch()">搜尋</button><button class="btn btn-sm btn-ghost" onclick="marketingFilters.q='';renderTab('videos')">清除</button></div>
       <div style="display:flex;gap:7px;flex-wrap:wrap;margin-top:10px"><button class="btn btn-sm ${status==='all'?'btn-blue':''}" aria-pressed="${status==='all'}" onclick="marketingSetStatusFilter('all')">全部</button>${MARKETING_STATUSES.map(s=>`<button class="btn btn-sm ${status===s?'btn-blue':''}" aria-pressed="${status===s}" onclick="marketingSetStatusFilter('${s}')">${s}</button>`).join('')}</div>
       <div class="video-help">這裡只以 Notion「狀態」欄統計；另一欄「狀態1」有 ${statusDifferences} 筆不同，僅作來源提示，不逐筆當成異常或自動修改。ERP 的生產排程維持獨立。</div></section>
     ${marketingLoading?'<div class="loading-row"><div class="spin"></div>正在讀取 Notion 行銷行程...</div>':''}
@@ -21961,7 +21970,7 @@ async function saveMarketingSchedule(id=''){
 function renderVideoLibrary(){
   const filters=getVideoLibraryFilters();
   const qDraft=filters.q||'';
-  const q=(filters.appliedQ||'').trim().toLowerCase();
+  const q=(filters.appliedQ||'').trim().normalize('NFKC').toLowerCase();
   const cat=filters.cat||'';
   const type=filters.type||'';
   const source=filters.source||'';
@@ -21970,7 +21979,7 @@ function renderVideoLibrary(){
   const types=[...new Set(library.map(v=>v.type).filter(Boolean))].sort();
   const sources=[...new Set(library.map(v=>v.source).filter(Boolean))].sort();
   const data=library.filter(v=>{
-    const blob=[v.title,v.category,v.model,v.type,v.source,v.keywords].join(' ').toLowerCase();
+    const blob=[v.title,v.category,v.model,v.type,v.source,v.keywords].join(' ').normalize('NFKC').toLowerCase();
     return (!q||blob.includes(q))&&(!cat||v.category===cat)&&(!type||v.type===type)&&(!source||v.source===source);
   });
   window._videoLibraryLast=data;
@@ -22033,8 +22042,8 @@ function renderVideoLibrary(){
     <section class="video-control-panel">
       <div class="video-filter-grid">
         <div class="video-search-wrap">
-          <input id="videoSearch" class="inp" placeholder="搜尋：AS118、DAR、噴砂、胎壓、除鏽、洗車..." value="${escapeHtml(qDraft)}" oninput="window._videoSearchDraft=this.value" onkeydown="if(event.key==='Enter'&&!event.isComposing)videoLibraryApplySearch()">
-          <button class="btn btn-sm btn-blue" onclick="videoLibraryApplySearch()">搜尋</button>
+          <input id="videoSearch" data-find-apply enterkeyhint="search" data-find-total="${data.length}" class="inp" placeholder="搜尋：AS118、DAR、噴砂、胎壓、除鏽、洗車..." value="${escapeHtml(qDraft)}" oninput="window._videoSearchDraft=this.value" onkeydown="if(event.key==='Enter'&&!event.isComposing)videoLibraryApplySearch()">
+          <button data-find-for="videoSearch" class="btn btn-sm btn-blue" onclick="videoLibraryApplySearch()">搜尋</button>
           <button class="btn btn-sm btn-ghost" onclick="videoLibraryClearFilters()">清除</button>
         </div>
         <select id="videoCat" class="inp" onchange="setVideoLibraryFilters({cat:this.value});renderTab('videos')">${videoLibrarySelectOptions(cats,cat,'全部分類')}</select>
@@ -22054,7 +22063,7 @@ function renderCustomers(){
   const _notionBar='<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px;padding:5px 10px;background:rgba(255,255,255,.03);border-radius:7px;border:1px solid var(--border)"><span style="font-size:0.625rem;color:var(--text3)">📌 Notion：</span><a href="https://www.notion.so/19fff6f424bb80feb265c62fa39c814c" target="_blank" style="display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border-radius:6px;font-size:0.6875rem;background:rgba(255,255,255,.07);border:1px solid var(--border);color:var(--text2);text-decoration:none">🌍 國外客戶總檔</a><a href="https://www.notion.so/276ff6f424bb807cbac2e8c68c788a7e" target="_blank" style="display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border-radius:6px;font-size:0.6875rem;background:rgba(255,255,255,.07);border:1px solid var(--border);color:var(--text2);text-decoration:none">🗺️ 115年貿易商</a></div>';;
   const canAdd=!isViewOnly()&&(ROLE==='sales'||isAdminRole());
   const filters=getCustomerFilters();
-  const q=(filters.q||'').toLowerCase();
+  const q=(filters.q||'').normalize('NFKC').trim().toLowerCase();
   const qDraft=filters.draft!==undefined?filters.draft:filters.q||'';
   const tabType=filters.type||'overseas';
   CUST_TYPE=tabType;
@@ -22062,8 +22071,8 @@ function renderCustomers(){
   // 篩選國內/國外
   let pool=customers.filter(c=>tabType==='all'||(c.type||'overseas')===tabType);
   const data=applySort('customers',pool).filter(c=>!q||
-    c.code?.toLowerCase().includes(q)||c.name?.toLowerCase().includes(q)||
-    c.region?.toLowerCase().includes(q));
+    c.code?.normalize('NFKC').toLowerCase().includes(q)||c.name?.normalize('NFKC').toLowerCase().includes(q)||
+    c.region?.normalize('NFKC').toLowerCase().includes(q));
 
   // 統計
   const overseas=customers.filter(c=>(c.type||'overseas')==='overseas').length;
@@ -22076,13 +22085,13 @@ function renderCustomers(){
       <option value="domestic" ${tabType==='domestic'?'selected':''}>🏭 國內客戶（${domestic}）</option>
       <option value="all" ${tabType==='all'?'selected':''}>全部（${customers.length}）</option>
     </select>
-    <input class="inp" id="custSearch" style="flex:1;min-width:160px;padding:6px 10px;font-size:0.75rem"
+    <input class="inp" id="custSearch" data-find-apply enterkeyhint="search" data-find-total="${data.length}" style="flex:1;min-width:160px;padding:6px 10px;font-size:0.75rem"
       placeholder="搜尋代號/名稱/地區..." value="${escapeHtml(qDraft)}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
       oncompositionstart="this._composing=true;this.dataset.composing='1'"
       oncompositionend="this._composing=false;this.dataset.composing='0';setCustomerSearchDraft(this.value)"
       oninput="setCustomerSearchDraft(this.value)"
       onkeydown="if(event.key==='Enter'&&!this._composing&&this.dataset.composing!=='1'&&!(event&&event.isComposing)){event.preventDefault();applyCustomerSearch(this.value)}">
-    <button class="btn btn-blue btn-sm" onclick="applyCustomerSearch()">搜尋</button>
+    <button data-find-for="custSearch" class="btn btn-blue btn-sm" onclick="applyCustomerSearch()">搜尋</button>
     ${q?`<button class="btn btn-ghost btn-sm" onclick="clearCustomerSearch()">清除</button>`:''}
     ${canAdd?`<button class="btn btn-blue btn-sm" onclick="openModal('newCustomer')">＋ 新增${tabType==='domestic'?'國內':'國外'}客戶</button>`:''}
   </div>`;
@@ -22184,7 +22193,8 @@ function inventoryReportTable(rows,actions=true){
 }
 function renderInventoryPeriodReport(){
   const s=inventoryReportState(),d=s.data;
-  const filtered=d?d.rows.filter(r=>[r.sku,r.name,r.warehouse].some(v=>String(v||'').toLowerCase().includes(s.q.toLowerCase()))):[];
+  const term=s.q.normalize('NFKC').trim().toLowerCase();
+  const filtered=d?d.rows.filter(r=>!term||[r.sku,r.name,r.warehouse].some(v=>String(v||'').normalize('NFKC').toLowerCase().includes(term))):[];
   const pages=Math.max(1,Math.ceil(filtered.length/50));s.page=Math.min(s.page,pages);
   return `${inventoryReportTabs('report')}<section class="inv-period-report">
     <div class="module-brief"><div><h2>期間進出總表</h2><p>供倉管核對進出料；只列期間內有異動的料號，按倉庫分列。這是查詢報表，尚未鎖定月結。</p></div></div>
@@ -22196,8 +22206,8 @@ function renderInventoryPeriodReport(){
     ${s.error?`<div class="info-box info-warn" role="alert">${escapeHtml(s.error)}；請重新產生總表。</div>`:''}
     ${d?`<div class="source-strip"><span>已產生：${escapeHtml(d.start)} ～ ${escapeHtml(d.end)}（台灣時間）</span><span>${d.rows.length} 個倉庫／料號 · ${d.transactions.length} 筆交易 · 待核對 ${d.rows.filter(r=>!r.checked).length} 項</span><span>產生時間：${escapeHtml(new Date(d.generated_at).toLocaleString('zh-TW',{timeZone:'Asia/Taipei',hour12:false}))}</span></div>
     ${s.start!==d.start||s.end!==d.end?'<div class="info-box info-warn">日期已修改，請按「產生總表」更新；以下與匯出仍是上次已產生的期間。</div>':''}
-    <div class="inv-report-controls"><input class="inp" placeholder="搜尋料號、名稱或倉庫" value="${escapeHtml(s.draft)}" oninput="inventoryReportState().draft=this.value" onkeydown="if(event.key==='Enter'&&!event.isComposing){inventoryReportState().q=this.value;inventoryReportState().page=1;renderTab('inventory')}">
-    <button class="btn btn-ghost" onclick="inventoryReportState().q=inventoryReportState().draft;inventoryReportState().page=1;renderTab('inventory')">搜尋</button>
+    <div class="inv-report-controls"><input id="periodQuery" data-find-apply enterkeyhint="search" data-find-total="${filtered.length}" class="inp" placeholder="搜尋料號、名稱或倉庫" value="${escapeHtml(s.draft)}" oninput="inventoryReportState().draft=this.value" onkeydown="if(event.key==='Enter'&&!event.isComposing){inventoryReportState().q=this.value;inventoryReportState().page=1;renderTab('inventory')}">
+    <button data-find-for="periodQuery" class="btn btn-ghost" onclick="inventoryReportState().q=inventoryReportState().draft;inventoryReportState().page=1;renderTab('inventory')">搜尋</button>
     <button class="btn btn-ghost" onclick="inventoryReportState().q='';inventoryReportState().draft='';inventoryReportState().page=1;renderTab('inventory')">清除搜尋</button>
     <button class="btn btn-blue" onclick="exportInventoryPeriodReport()">匯出 Excel（完整期間）</button><button class="btn btn-ghost" onclick="previewInventoryPeriodPrint()">列印／另存 PDF（完整期間）</button></div>
     <div class="source-strip">符合 ${filtered.length}／全部 ${d.rows.length} 項；第 ${s.page}／${pages} 頁，每頁 50 項。匯出與列印包含完整期間，不受搜尋或分頁限制；不同單位不混加總量。</div>
@@ -22277,8 +22287,8 @@ function renderInventory(){
   // ── 套用篩選
   let data = invMats;
   if(String(INV.q).trim()){
-    const q=String(INV.q).trim().toLowerCase();
-    data=data.filter(m=>(m.name||'').toLowerCase().includes(q)||(m.code||'').toLowerCase().includes(q));
+    const q=String(INV.q).normalize('NFKC').trim().toLowerCase();
+    data=data.filter(m=>(m.name||'').normalize('NFKC').toLowerCase().includes(q)||(m.code||'').normalize('NFKC').toLowerCase().includes(q));
   }
   if(INV.type!=='all') data=data.filter(m=>m.type===INV.type);
   if(INV.stockMin!=='') data=data.filter(m=>inventoryVisualStatus(m)!=='unknown'&&Number(m.stock)>=Number(INV.stockMin));
@@ -22355,7 +22365,7 @@ function renderInventory(){
       <!-- 關鍵字搜尋 -->
       <div style="flex:1;min-width:160px">
         <div style="font-size:0.625rem;color:var(--text3);text-transform:uppercase;letter-spacing:.8px;margin-bottom:4px">搜尋料件名稱 / 料件編號</div>
-        <input class="inp" id="inv_q" aria-label="搜尋料件名稱或編號" value="${escapeHtml(INV.q)}"
+        <input data-find-live enterkeyhint="search" class="inp" id="inv_q" aria-label="搜尋料件名稱或編號" value="${escapeHtml(INV.q)}"
           placeholder="輸入關鍵字..." style="padding:7px 12px;font-size:0.8125rem"
           oninput="if(!this._composing)_invFilter('q',this.value,this)"
           oncompositionstart="this._composing=true;clearTimeout(window._inventoryInputTimer);inventoryPending(true)"
@@ -22740,7 +22750,7 @@ function openManualPickModal(){
     <div class="field" style="margin-bottom:10px">
       <label class="field-label">搜尋料號</label>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
-        <input class="inp" id="mp_search" placeholder="輸入料號或名稱..." oninput="filterManualPickList(this.value)" style="flex:1;min-width:220px">
+        <input data-find-choice enterkeyhint="search" class="inp" id="mp_search" aria-controls="mp_list" placeholder="輸入料號或名稱..." oninput="filterManualPickList(this.value)" style="flex:1;min-width:220px">
         <select class="inp" id="mp_type" style="width:150px" onchange="filterManualPickList(document.getElementById('mp_search').value)">
           <option value="">全部類型</option>${typeOpts}
         </select>
@@ -22780,8 +22790,8 @@ function openManualPickModal(){
 function filterManualPickList(q){
   const list=document.getElementById('mp_list'); if(!list) return;
   const type=document.getElementById('mp_type')?.value||'';
-  const s=(q||'').toLowerCase().trim();
-  const data=mats.filter(m=>(!type||m.type===type)&&(!s||(m.code||'').toLowerCase().includes(s)||(m.name||'').toLowerCase().includes(s))).slice(0,80);
+  const s=(q||'').normalize('NFKC').toLowerCase().trim();
+  const data=mats.filter(m=>(!type||m.type===type)&&(!s||(m.code||'').normalize('NFKC').toLowerCase().includes(s)||(m.name||'').normalize('NFKC').toLowerCase().includes(s))).slice(0,80);
   if(!data.length){list.innerHTML='<div style="padding:14px;color:var(--text3);font-size:14px">找不到符合料號，可用下方手動新增</div>';return;}
   list.innerHTML=data.map(m=>`<div style="display:flex;align-items:center;gap:10px;padding:10px 12px;border-bottom:1px solid var(--border)">
     <div style="flex:1;min-width:0"><div style="font-weight:800;color:var(--text);font-size:14px">${escapeHtml(m.code||m.name)}</div><div style="font-size:12px;color:var(--text3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(m.name||'')} · ${escapeHtml(m.type||'—')} · 庫存 ${escapeHtml(m.stock??0)}</div></div>
@@ -23052,6 +23062,7 @@ function refreshOperationalListRegions(ids,render){
 }
 function searchFeedback(input,busy){
   if(!input?.isConnected||!input.parentElement||!input.insertAdjacentElement)return;
+  input.setAttribute?.('aria-busy',String(busy));
   let status=document.getElementById(input.id+'Pending');
   if(!busy){status?.remove();return;}
   if(!status){
@@ -23248,7 +23259,7 @@ function renderPicking(){
   </div>`:'';
   const overview=sub==='auto'?`<details class="picking-overview-details" ${window._pickingOverviewOpen?'open':''} ontoggle="window._pickingOverviewOpen=this.open"><summary>回料流程與狀態圖（說明／查閱）</summary>${workflowBoard}${renderPickingStatusVisual(scopedAutoData)}</details>`:'';
   return _notionBar + '<div id="pickingReadNotice">' + renderOperationalReadNotice('picks','領料',readState) + (fallback?'<div class="info-warn" role="status">目前顯示 Notion 唯讀備援；領料、扣庫與回料操作暫停。請使用右上角同步，恢復 Supabase 主資料後再操作。</div>':'') + '</div>' + tabs + '<div id="pickingOverview">'+overview + `</div><div class="filter-bar operational-toolbar">
-    <input class="inp" id="pickingSearch" aria-label="搜尋領料紀錄" style="width:min(310px,85vw)" placeholder="單號、料號、客戶；空白分隔多條件" value="${escapeHtml(window._PICK_Q||'')}" oninput="updatePickingSearch(this)" oncompositionstart="this._composing=true" oncompositionend="this._composing=false;updatePickingSearch(this)">
+    <input data-find-live enterkeyhint="search" class="inp" id="pickingSearch" aria-label="搜尋領料紀錄" style="width:min(310px,85vw)" placeholder="單號、料號、客戶；空白分隔多條件" value="${escapeHtml(window._PICK_Q||'')}" oninput="updatePickingSearch(this)" oncompositionstart="this._composing=true" oncompositionend="this._composing=false;updatePickingSearch(this)">
     <button class="btn btn-ghost btn-xs" onclick="resetPickingFilters()">清除篩選</button>
     <span class="filter-label">時間：</span>
     <select class="inp" id="pickDateFilter" style="width:130px" onchange="updatePickingDate(this.value)"><option value="7d" ${dateVal==='7d'?'selected':''}>近7天</option><option value="month" ${dateVal==='month'?'selected':''}>當月</option><option value="1" ${dateVal==='1'?'selected':''}>近1個月</option><option value="3" ${dateVal==='3'?'selected':''}>近3個月</option><option value="6" ${dateVal==='6'?'selected':''}>近半年</option><option value="0" ${dateVal==='0'?'selected':''}>全部</option></select>
@@ -23496,7 +23507,7 @@ function renderInbound(){
   for(const m of mats)if(!materialIndex.has(m.id))materialIndex.set(m.id,m);
   return _notionBar + '<div id="inboundReadNotice">' + renderOperationalReadNotice('inbounds','入料',readState) + (fallback?'<div class="info-warn" role="status">目前顯示 Notion 唯讀備援；新增及重新提交入料暫停。請使用右上角同步，恢復 Supabase 主資料後再操作。</div>':'') + '</div>' + `<div class="operational-toolbar" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap">
     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-      <input class="inp" id="inboundSearch" aria-label="搜尋入料單" style="width:min(320px,85vw);padding:6px 9px;font-size:.75rem" placeholder="單號、料號、供應商；空白分隔多條件" value="${escapeHtml(filters.q||'')}" oninput="updateInboundSearch(this)" oncompositionstart="this._composing=true" oncompositionend="this._composing=false;updateInboundSearch(this)">
+      <input data-find-live enterkeyhint="search" class="inp" id="inboundSearch" aria-label="搜尋入料單" style="width:min(320px,85vw);padding:6px 9px;font-size:.75rem" placeholder="單號、料號、供應商；空白分隔多條件" value="${escapeHtml(filters.q||'')}" oninput="updateInboundSearch(this)" oncompositionstart="this._composing=true" oncompositionend="this._composing=false;updateInboundSearch(this)">
       <button class="btn btn-ghost btn-xs" onclick="resetInboundFilters()">清除篩選</button>
       <select class="inp" id="inboundStatusFilter" aria-label="入料狀態" style="width:120px;padding:5px 8px;font-size:.6875rem" onchange="inboundListFilters().status=this.value;inboundListFilters().page=1;renderTab('inbound')"><option value="all" ${filters.status==='all'?'selected':''}>全部狀態</option><option value="pending" ${filters.status==='pending'?'selected':''}>待品檢／入庫</option><option value="stocked" ${filters.status==='stocked'?'selected':''}>已入庫</option><option value="returned" ${filters.status==='returned'?'selected':''}>品檢退回</option><option value="cancelled" ${filters.status==='cancelled'?'selected':''}>已取消</option></select>
       <select class="inp" id="inboundDateFilter" aria-label="入料日期" style="width:110px;padding:5px 8px;font-size:0.6875rem" onchange="inboundListFilters().date=this.value;inboundListFilters().page=1;renderTab('inbound')"><option value="7d" ${dateVal==='7d'?'selected':''}>近7天</option><option value="month" ${dateVal==='month'?'selected':''}>當月</option><option value="1" ${dateVal==='1'?'selected':''}>近1個月</option><option value="3" ${dateVal==='3'?'selected':''}>近3個月</option><option value="6" ${dateVal==='6'?'selected':''}>近半年</option><option value="0" ${dateVal==='0'?'selected':''}>全部</option></select>
@@ -24996,7 +25007,7 @@ function renderFullBomAuditDialog(){
     </div>
     ${audit.globalIssues.length?`<div class="info-box info-warn" style="max-height:110px;overflow:auto">${audit.globalIssues.length} 筆 BOM 關聯未對應有效料號：<br>${audit.globalIssues.slice(0,30).map(escapeHtml).join('<br>')}${audit.globalIssues.length>30?'…':''}</div>`:''}
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin:12px 0">
-      <input class="inp" id="fullBomAuditSearch" placeholder="搜尋料號、名稱或 BOM 子件" oninput="if(!this._composing)setFullBomAuditFilter('q',this.value,this)" style="flex:2;min-width:180px">
+      <input data-find-live enterkeyhint="search" class="inp" id="fullBomAuditSearch" placeholder="搜尋料號、名稱或 BOM 子件" oninput="if(!this._composing)setFullBomAuditFilter('q',this.value,this)" style="flex:2;min-width:180px">
       <select class="inp" onchange="setFullBomAuditFilter('status',this.value)" style="flex:1;min-width:110px"><option value="all">全部狀態</option><option value="needs_bom">待確認補 BOM</option><option value="no_bom">所有未設 BOM</option><option value="has_bom">有 BOM</option><option value="direct">C 端直接扣料</option><option value="review">關聯需查驗</option><option value="similar">相近料號候選</option></select>
       <select class="inp" onchange="setFullBomAuditFilter('type',this.value)" style="flex:1;min-width:110px"><option value="all">全部類型</option>${types.map(type=>`<option value="${escapeHtml(type)}">${escapeHtml(type)}</option>`).join('')}</select>
       <select class="inp" onchange="setFullBomAuditFilter('sort',this.value)" style="flex:1;min-width:110px"><option value="sku">料號順序</option><option value="updated">最近更新</option></select>
@@ -25025,7 +25036,7 @@ function renderFullBomAuditResults(typing){
   const audit=window._fullBomAudit,box=document.getElementById('fullBomAuditResults');
   if(!audit||!box)return;
   const input=document.getElementById('fullBomAuditSearch');
-  const q=String(audit.q||'').trim().toLowerCase();
+  const q=String(audit.q||'').normalize('NFKC').trim().toLowerCase();
   // Index the current read-only snapshot only, never use it for writes or exports.
   if(q&&!audit.searchIndex)audit.searchIndex=new WeakMap();
   const filtered=audit.rows.filter(row=>{
@@ -25038,7 +25049,7 @@ function renderFullBomAuditResults(typing){
     if(audit.status==='no_bom'&&row.children.length)return false;
     if(!q)return true;
     if(!audit.searchIndex.has(row)){
-      audit.searchIndex.set(row,[row.sku,row.name,...row.children.map(child=>child.sku)].map(v=>String(v).toLowerCase()));
+      audit.searchIndex.set(row,[row.sku,row.name,...row.children.map(child=>child.sku)].map(v=>String(v).normalize('NFKC').toLowerCase()));
     }
     return audit.searchIndex.get(row).some(value=>value.includes(q));
   });
@@ -25327,10 +25338,10 @@ function corderSavedOutstandingRows(o){
 function filterCorderMatOptions(q){
   const sel=document.getElementById('co_mat');
   if(!sel) return;
-  const v=(q||'').toLowerCase();
+  const v=(q||'').normalize('NFKC').toLowerCase();
   Array.from(sel.options).forEach(opt=>{
     if(!opt.value){opt.style.display='';return;}
-    const text=(opt.textContent||'').toLowerCase();
+    const text=(opt.textContent||'').normalize('NFKC').toLowerCase();
     opt.style.display=(!v||text.includes(v))?'':'none';
   });
 }
@@ -27283,13 +27294,14 @@ function renderCorders(){
   const data=window.corders||[];
   const cutoff=DAYS==='0'?0:Date.now()-parseInt(DAYS)*86400000;
   const normShip=v=>(String(v||'').trim()||'未設定物流');
+  const matchCorder=globalThis.erpSearch?.matcher(Q)||((text)=>searchIncludesAll(text,Q));
   const baseFiltered=data.filter(o=>{
     if(!corderMatchesStatus(o,STATUS)) return false;
     if(cutoff&&o.created&&new Date(o.created).getTime()<cutoff) return false;
-    if(Q&&!searchIncludesAll([
+    if(Q&&!matchCorder([
       o.no,o.shopeeNo,o.buyer,o.customerName,o.matCode,o.matName,
       o.trackingNo,o.shipMethod,o.status,o.note
-    ].filter(Boolean).join(' '),Q)) return false;
+    ].filter(Boolean).join(' '))) return false;
     return true;
   });
   const shipCounts=new Map();
@@ -27354,12 +27366,12 @@ function renderCorders(){
       ${(isAdminRole()||ROLE==='sales')?`<button class="btn btn-yellow btn-xs" onclick="openCorderSequenceAdmin()">設定共享下一號</button>`:''}
     </div>`:''}
     <div class="corder-toolbar">
-      <input class="inp" id="co_search" placeholder="🔍 內部單號/蝦皮單號/客戶/買家/品項/寄件編號..." value="${escapeHtml(qDraft)}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
+      <input class="inp" id="co_search" data-find-apply enterkeyhint="search" data-find-total="${filtered.length}" data-find-history="corders" placeholder="🔍 內部單號/蝦皮單號/客戶/買家/品項/寄件編號..." value="${escapeHtml(qDraft)}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
         oncompositionstart="this._composing=true;this.dataset.composing='1'"
         oncompositionend="this._composing=false;this.dataset.composing='0';setCorderSearchDraft(this.value)"
         oninput="setCorderSearchDraft(this.value)"
         onkeydown="if(event.key==='Enter'&&!this._composing&&this.dataset.composing!=='1'&&!(event&&event.isComposing)){event.preventDefault();applyCorderSearch(this.value)}" style="flex:1;min-width:150px">
-      <button class="btn btn-blue btn-sm" onclick="applyCorderSearch()">搜尋</button>
+      <button data-find-for="co_search" class="btn btn-blue btn-sm" onclick="applyCorderSearch()">搜尋</button>
       ${Q?`<button class="btn btn-ghost btn-sm" onclick="clearCorderSearch()">清除</button>`:''}
       <select class="inp" style="width:140px" onchange="window._CO_STATUS=this.value;renderTab('corders')">${statusOpts}</select>
       <select class="inp" style="width:170px" onchange="window._CO_SHIP=this.value;renderTab('corders')">${shipOpts}</select>
@@ -28017,7 +28029,7 @@ function qcPendingRows(kind,rows){
 }
 function renderQCPendingToolbar(kind,count,total){
   const state=qcPendingSearchState(kind),label=kind==='inbound'?'料號＋供應商等，以空白分隔':'訂單號＋客戶等，以空白分隔';
-  return `<div class="operational-toolbar qc-pending-toolbar"><label for="qcPendingSearch-${kind}">搜尋待檢${kind==='inbound'?'入料':'訂單'}</label><input class="inp" id="qcPendingSearch-${kind}" aria-label="搜尋待檢${kind==='inbound'?'入料':'訂單'}" placeholder="${label}" value="${escapeHtml(state.draft)}" oninput="qcPendingSearchState('${kind}').draft=this.value" oncompositionstart="this._composing=true" oncompositionend="this._composing=false;qcPendingSearchState('${kind}').draft=this.value" onkeydown="if(event.key==='Enter'&&!event.isComposing&&!this._composing){event.preventDefault();applyQCPendingSearch('${kind}')}"><button type="button" class="btn btn-blue btn-sm" onclick="applyQCPendingSearch('${kind}')">搜尋</button><button type="button" class="btn btn-ghost btn-sm" onclick="applyQCPendingSearch('${kind}',true)">清除搜尋</button><span class="qc-pending-scope" aria-live="polite">已套用：${escapeHtml(state.q||'全部')} · 符合 ${count}／已載入待檢 ${total} 筆。${kind==='inbound'?'先查詢再勾選；套用搜尋會清除目前勾選。':''}</span></div>`;
+  return `<div class="operational-toolbar qc-pending-toolbar"><label for="qcPendingSearch-${kind}">搜尋待檢${kind==='inbound'?'入料':'訂單'}</label><input class="inp" id="qcPendingSearch-${kind}" data-find-apply enterkeyhint="search" data-find-total="${count}" aria-label="搜尋待檢${kind==='inbound'?'入料':'訂單'}" placeholder="${label}" value="${escapeHtml(state.draft)}" oninput="qcPendingSearchState('${kind}').draft=this.value" oncompositionstart="this._composing=true" oncompositionend="this._composing=false;qcPendingSearchState('${kind}').draft=this.value" onkeydown="if(event.key==='Enter'&&!event.isComposing&&!this._composing){event.preventDefault();applyQCPendingSearch('${kind}')}"><button data-find-for="qcPendingSearch-${kind}" type="button" class="btn btn-blue btn-sm" onclick="applyQCPendingSearch('${kind}')">搜尋</button><button type="button" class="btn btn-ghost btn-sm" onclick="applyQCPendingSearch('${kind}',true)">清除搜尋</button><span class="qc-pending-scope" aria-live="polite">已套用：${escapeHtml(state.q||'全部')} · 符合 ${count}／已載入待檢 ${total} 筆。${kind==='inbound'?'先查詢再勾選；套用搜尋會清除目前勾選。':''}</span></div>`;
 }
 function qcPendingEmpty(kind){
   return `<div class="loading-row" role="status">目前沒有符合搜尋的待檢${kind==='inbound'?'入料':'訂單'}；不代表沒有其他待辦。<button type="button" class="btn btn-ghost btn-sm" onclick="applyQCPendingSearch('${kind}',true)">清除搜尋並查看全部待檢</button></div>`;
@@ -28244,7 +28256,6 @@ function renderQCTab(){
     const scope=historySearch.report;
     const scopeLabel=scope&&({pass:'通過（含條件通過）',fail:'不通過',review:'異常追查',month:'範圍內本月檢驗',reason:'不良原因 · '+scope.reason})[scope.kind];
     const scopeBar=scopeLabel?`<div class="source-strip" id="qcScopeBar"><b>品管報表 · ${escapeHtml(scopeLabel)}</b>僅列正式檢驗紀錄<button type="button" class="btn btn-ghost btn-sm" onclick="selectQCSub('report')">返回報表</button><button type="button" class="btn btn-ghost btn-sm" onclick="resetQCHistoryFilters()">清除報表條件</button></div>`:'';
-    const searchBar=`<div class="filter-bar" style="margin-bottom:10px"><label for="qcHistorySearch">搜尋檢驗紀錄</label><input class="inp" id="qcHistorySearch" style="flex:1;min-width:150px" placeholder="單號、料號、人員、原因，可用空白組合" value="${escapeHtml(historySearch.draft)}" oninput="qcHistorySearchState().draft=this.value" oncompositionstart="this._composing=true" oncompositionend="this._composing=false;qcHistorySearchState().draft=this.value" onkeydown="if(event.key==='Enter'&&!event.isComposing&&!this._composing){event.preventDefault();applyQCHistorySearch()}"><button class="btn btn-blue btn-sm" onclick="applyQCHistorySearch()">搜尋</button><button class="btn btn-ghost btn-sm" onclick="resetQCHistoryFilters()">清除搜尋與結果／類型篩選</button><span style="width:100%;font-size:.72rem;color:var(--text3)">按 Enter 或搜尋套用；僅搜尋目前已載入的 ${qcRangeLabel} 紀錄，清除篩選會保留時間範圍。</span></div>`;
     const _qcDateOpts=[['30','近30天'],['14','近14天'],['7','近7天'],['90','近3個月'],['0','全部（較慢）']];
     const _qcKindOpts=[
       ['all','全部'],
@@ -28282,6 +28293,7 @@ function renderQCTab(){
 
     // 分成入料、訂單與手動品檢。關聯單號來自舊資料時可能只有單號，避免吃到 undefined 欄位。
     const filteredInspections = inspections.filter(insFilter);
+    const searchBar=`<div class="filter-bar" style="margin-bottom:10px"><label for="qcHistorySearch">搜尋檢驗紀錄</label><input class="inp" id="qcHistorySearch" data-find-apply enterkeyhint="search" data-find-total="${filteredInspections.length}" style="flex:1;min-width:150px" placeholder="單號、料號、人員、原因，可用空白組合" value="${escapeHtml(historySearch.draft)}" oninput="qcHistorySearchState().draft=this.value" oncompositionstart="this._composing=true" oncompositionend="this._composing=false;qcHistorySearchState().draft=this.value" onkeydown="if(event.key==='Enter'&&!event.isComposing&&!this._composing){event.preventDefault();applyQCHistorySearch()}"><button data-find-for="qcHistorySearch" class="btn btn-blue btn-sm" onclick="applyQCHistorySearch()">搜尋</button><button class="btn btn-ghost btn-sm" onclick="resetQCHistoryFilters()">清除搜尋與結果／類型篩選</button><span style="width:100%;font-size:.72rem;color:var(--text3)">按 Enter 或搜尋套用；僅搜尋目前已載入的 ${qcRangeLabel} 紀錄，清除篩選會保留時間範圍。</span></div>`;
     const ibIns  = filteredInspections.filter(i=>qcInspectionKind(i)==='inbound');
     const ordIns = filteredInspections.filter(i=>qcInspectionKind(i)==='order');
     const otherIns = filteredInspections.filter(i=>qcInspectionKind(i)==='manual');
@@ -29185,7 +29197,7 @@ function openEditOrder(orderId){
     <div class="field" style="margin-bottom:10px"><label style="font-size:0.625rem;color:var(--text2);display:block;margin-bottom:4px">客戶名稱</label><input class="inp" id="eo_cust" value="${(o.customer||'').replace(/"/g,'&quot;')}"></div>
     <div class="field" style="margin-bottom:10px">
       <label style="font-size:0.625rem;color:var(--text2);display:block;margin-bottom:4px">品項 / 成品</label>
-      <input class="inp" id="eo_product_search" value="${escapeHtml(productLabel)}" data-selected-value="${escapeHtml(productLabel)}" placeholder="搜尋料號或名稱後點選" oninput="filterEditOrderProductList(this.value)" onfocus="filterEditOrderProductList(this.value)" autocomplete="off">
+      <input data-find-choice enterkeyhint="search" class="inp" id="eo_product_search" value="${escapeHtml(productLabel)}" data-selected-value="${escapeHtml(productLabel)}" placeholder="搜尋料號或名稱後點選" oninput="filterEditOrderProductList(this.value)" onfocus="filterEditOrderProductList(this.value)" autocomplete="off">
       <input type="hidden" id="eo_product" value="${escapeHtml(o.productId||'')}">
       <div id="editOrderProductResults" style="display:none;margin-top:6px;max-height:220px;overflow-y:auto;border:1px solid var(--border2);border-radius:10px;background:var(--bg3);box-shadow:0 12px 30px rgba(0,0,0,.35)"></div>
       <div id="editOrderProductMsg" style="font-size:0.75rem;color:var(--text2);margin-top:4px;min-height:16px">已有領料單時，修改品項或總量前須先核對領料。</div>
@@ -30653,12 +30665,12 @@ function _renderShopeeList(q){
   if(!sel) return;
   const prev = sel.value;
   const rawQ=(q||'').trim();
-  const qKey=rawQ.toLowerCase();
+  const qKey=rawQ.normalize('NFKC').toLowerCase();
   const newCode=normSku(rawQ);
   sel.innerHTML = '<option value="">— 選擇蝦皮商品（S-開頭）—</option>';
   const items = mats
     .filter(m=>/^S-/i.test((m.code||m.name||'').trim()) || isShopeeMat(m))
-    .filter(m=>!qKey || (m.code||'').toLowerCase().includes(qKey) || (m.name||'').toLowerCase().includes(qKey))
+    .filter(m=>!qKey || (m.code||'').normalize('NFKC').toLowerCase().includes(qKey) || (m.name||'').normalize('NFKC').toLowerCase().includes(qKey))
     .sort((a,b)=>(a.code||a.name||'').localeCompare(b.code||b.name||''));
   items.forEach(m=>{
     const opt=document.createElement('option');
@@ -30769,11 +30781,11 @@ function filterInboundList(q){
   const typeFilter = document.getElementById('ib_type')?.value||'';
   const list = document.getElementById('ib_list');
   if(!list) return;
-  const lower = (q||'').toLowerCase();
+  const lower = (q||'').normalize('NFKC').toLowerCase();
   const key=normalizeSku(q);
   let filtered = mats.filter(m=>{
     const matchType = !typeFilter || m.type===typeFilter;
-    const matchQ = !lower || (m.code||'').toLowerCase().includes(lower) || (m.name||'').toLowerCase().includes(lower);
+    const matchQ = !lower || (m.code||'').normalize('NFKC').toLowerCase().includes(lower) || (m.name||'').normalize('NFKC').toLowerCase().includes(lower);
     return matchType && matchQ;
   });
   if(key)filtered.sort((a,b)=>Number(normalizeSku(b.code)===key)-Number(normalizeSku(a.code)===key));
@@ -31909,7 +31921,7 @@ function renderItems(){
   row.innerHTML=`<div style="flex:1">
     <label style="font-size:0.625rem;color:var(--text2);display:block;margin-bottom:4px">訂購料號（成品／半成品／零件）</label>
     <div style="display:flex;gap:6px">
-      <input class="inp" id="m_product_search" placeholder="直接輸入料號/名稱，邊打邊篩選" oninput="filterProductList(this.value)" onfocus="filterProductList(this.value)" autocomplete="off">
+      <input data-find-choice enterkeyhint="search" class="inp" id="m_product_search" aria-controls="productSearchResults" placeholder="直接輸入料號/名稱，邊打邊篩選" oninput="filterProductList(this.value)" onfocus="filterProductList(this.value)" autocomplete="off">
       <button type="button" class="btn btn-cyan btn-sm" onclick="createProductFromInput()">建檔</button>
     </div>
     <input type="hidden" id="m_product" value="">
@@ -32392,7 +32404,7 @@ function allocationEditor(box,productId,planned,existing=null){
       '<input class="inp" style="min-height:44px" type="number" inputmode="numeric" min="0" max="'+open+'" data-sale="'+escapeHtml(o.id)+'" placeholder="不分配" value="'+(prev||suggested||'')+'"></label>';
   });
   const orphan=lines.filter(l=>!rows.some(o=>o.id===l.id));
-  box.innerHTML=(rows.length?'<input class="inp" type="search" placeholder="找訂單號碼或客戶"><div style="max-height:225px;overflow:auto">'+markup.join('')+'</div>':'目前沒有同料號待領料或待排程的客戶單。')+
+  box.innerHTML=(rows.length?'<input data-find-choice enterkeyhint="search" class="inp" type="search" placeholder="找訂單號碼或客戶"><div style="max-height:225px;overflow:auto">'+markup.join('')+'</div>':'目前沒有同料號待領料或待排程的客戶單。')+
     (orphan.length?'<p>原分配單已異動，儲存將解除這些分配 '+escapeHtml(orphan.map(o=>o.number+' × '+o.qty).join('、'))+'</p>':'')+
     '<div role="status" style="font-weight:bold;margin:8px 0"></div>';
   box.dataset.product=productId;
@@ -32411,7 +32423,7 @@ function allocationEditor(box,productId,planned,existing=null){
   };
   box.oninput=e=>{
     if(e.target.type==='search')for(const label of box.querySelectorAll('label'))
-      label.style.display=label.textContent.toLowerCase().includes(e.target.value.toLowerCase())?'grid':'none';
+      label.style.display=label.textContent.normalize('NFKC').toLowerCase().includes(e.target.value.normalize('NFKC').toLowerCase())?'grid':'none';
     box.announce();
   };
   box.announce();

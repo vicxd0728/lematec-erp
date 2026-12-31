@@ -16,7 +16,7 @@ async function fixture(){
   ctx.corderRecoveryNotion=async(token,key,patch)=>{
     if(key!==id||token!=='synthetic')throw Error('wrong order');
     if(patch){
-      if(state.pause)await state.pause;
+      if(state.pause){state.atWrite?.();await state.pause;}
       state.writes++;
       Object.assign(state.page.properties,patch);
       if(state.lost){state.lost=false;state.failRead=true;throw Error('lost');}

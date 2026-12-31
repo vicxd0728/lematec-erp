@@ -1079,8 +1079,10 @@
     function draw(){
       if(!valid())return;
       const term=input.value.trim().toLowerCase(),filter=select.value;
-      const searched=items.filter(m=>(m.code+' '+m.name).toLowerCase().includes(term));
+      const accepts=globalThis.erpSearch?.matcher(term);
+      const searched=items.filter(m=>accepts?accepts(m.code,m.name):(m.code+' '+m.name).toLowerCase().includes(term));
       const matches=searched.filter(m=>match(info(m),filter));
+      input.dataset.findTotal=matches.length;
       const pending=items.filter(m=>!info(m)).length,errors=items.filter(m=>info(m)?.stage==='error').length;
       for(const b of box.querySelectorAll('[data-filter]')){
         const k=b.dataset.filter;
@@ -1133,11 +1135,14 @@
       const n=++version;
       rows.clear();denied=false;draw();
       const term=input.value.trim().toLowerCase();
-      const first=m=>Number((m.code+' '+m.name).toLowerCase().includes(term));
+      const accepts=globalThis.erpSearch?.matcher(term);
+      const first=m=>Number(accepts?accepts(m.code,m.name):(m.code+' '+m.name).toLowerCase().includes(term));
       const ordered=term?[...items].sort((a,b)=>first(b)-first(a)):items;
       for(let i=0;i<ordered.length&&valid()&&n===version&&!denied;i+=size)await load(ordered.slice(i,i+size),n);
     }
-    input.oninput=select.onchange=()=>{page=0;draw();};
+    select.onchange=()=>{page=0;draw();};
+    if(globalThis.erpSearch)globalThis.erpSearch.bind(input,select.onchange);
+    else input.oninput=select.onchange;
     for(const b of box.querySelectorAll('[data-filter]'))b.onclick=()=>{select.value=b.dataset.filter;page=0;draw();};
     get('[data-action=prev]').onclick=()=>{page--;draw();};
     get('[data-action=next]').onclick=()=>{page++;draw();};

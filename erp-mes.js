@@ -43,13 +43,15 @@
     function draw(){
       if(!data)return;
       const rows=data.orders,term=query.trim().toLowerCase();
-      const all=term?rows.filter(r=>[r.number,r.sku,r.workNo].join(' ').toLowerCase().includes(term)):rows;
+      const accepts=globalThis.erpSearch?.matcher(term);
+      const all=term?rows.filter(r=>(accepts?accepts(r.number,r.sku,r.workNo):[r.number,r.sku,r.workNo].join(' ').toLowerCase().includes(term))):rows;
       const customers=rows.filter(r=>r.kind!=='assembly').length;
       $('#totals').textContent='未結客戶單 '+customers+' 筆　·　組立單 '+(rows.length-customers)+' 筆　·　訂單與關聯組立單的件數不合計';
       filter.innerHTML=['','異常','客戶單','組立單','待領料','部分領料','待排程','生產中','待檢驗','待出貨'].map(k=>
         `<option value="${k}">${k||'全部'}（${all.filter(r=>match(r,k)).length}）</option>`).join('');
       filter.value=scope;
       const visible=all.filter(r=>match(r,scope));
+      q.dataset.findTotal=visible.length;
       $('#count').textContent=visible.length+' 筆 · 依交期排序';
       if(selected&&rows.some(r=>r.id===selected)&&!visible.some(r=>r.id===selected)){
         scope=query=q.value='';return draw();
@@ -99,7 +101,9 @@
         if(!data){$('#read').textContent='尚未取得資料';detail.textContent='目前無法判斷單據數量。'}else draw();
       }finally{loading=false;$('#refresh').disabled=false}
     }
-    q.oninput=()=>{selected='';query=q.value;draw()};
+    const searchRows=()=>{selected='';query=q.value;draw()};
+    if(globalThis.erpSearch)globalThis.erpSearch.bind(q,searchRows);
+    else q.oninput=searchRows;
     filter.onchange=()=>{selected='';scope=filter.value;draw()};
     $('.switch').onclick=()=>$('#search').classList.toggle('open');
     $('#refresh').onclick=load;
@@ -108,7 +112,7 @@
       const b=e.target.closest('button');if(!b)return;
       if(b.dataset.id){selected=b.dataset.id;$('#search').classList.remove('open');draw();return}
       const cmd=b.dataset.cmd,r=data?.orders.find(x=>x.id===selected);
-      if(cmd==='clear'){q.value=query=selected=scope='';draw()}
+      if(cmd==='clear'){globalThis.erpSearch?.cancel(q);q.value=query=selected=scope='';draw()}
       if(cmd==='timeline'&&uuid.test(selected)){
         if(!orders.some(o=>o.id===selected))return showToast('目前訂單清單找不到這筆原單，請重新同步 ERP 後再查看。','err');
         openOrderTimeline(selected);

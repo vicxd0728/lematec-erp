@@ -409,9 +409,11 @@
     function draw(){
       if(!rows)return;
       const term=railSearch.trim().toLowerCase();
+      const accepts=globalThis.erpSearch?.matcher(term);
       const orders=rows.filter(o=>productionOrder(o)&&o.id&&
-        [o.number,o.sku,lineList(o.progress?.activeLines)].some(v=>String(v||'').toLowerCase().includes(term)))
+        (accepts?accepts(o.number,o.sku,lineList(o.progress?.activeLines)):[o.number,o.sku,lineList(o.progress?.activeLines)].some(v=>String(v||'').toLowerCase().includes(term))))
         .sort((a,b)=>(a.assignment?.rank??1000)-(b.assignment?.rank??1000)||Number(b.erpStatus==='生產中')-Number(a.erpStatus==='生產中')||(a.due||'9999').localeCompare(b.due||'9999'));
+      search.dataset.findTotal=orders.length;
       status.textContent=failed?'更新失敗，保留上次清單':'生產中與待排程 · '+orders.length+' 筆';
       const buttons=orders.map(o=>{
         const item=button('',()=>{
@@ -433,7 +435,9 @@
       if(!orders.length)list.append(element('p',term?'無符合工單，請調整搜尋。':'目前無生產中或待排程工單。'));
       list.scrollTop=railScroll;
     }
-    search.oninput=()=>{railSearch=search.value;railScroll=0;draw();};
+    const searchRail=()=>{railSearch=search.value;railScroll=0;draw();};
+    if(globalThis.erpSearch)globalThis.erpSearch.bind(search,searchRail);
+    else search.oninput=searchRail;
     list.onscroll=()=>{if(rail.isConnected&&rail.offsetWidth)railScroll=list.scrollTop;};
     rail.refreshOrders=async()=>{
       if(reading||!rail.offsetWidth||!sameSession()||pending)return;
@@ -677,7 +681,7 @@
     }else main.append(count,scope,materialNotice,list);
     function draw(){
       filter=pick.value;query=search.value;boardSort=sort.value;boardKind=kind.value;
-      const terms=query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      const terms=query.normalize('NFKC').trim().toLowerCase().split(/\s+/).filter(Boolean);
       const onQueue=queue==='production';
       const sets=new Map(queues.map(([key,,accept])=>[key,board.filter(accept)]));
       const source=sets.get(queue);
@@ -698,7 +702,7 @@
       const matches=source.filter(order=>{
         if(boardKind!=='all'&&boardKind!==(order.kind||'assembly'))return false;
         if(!terms.length)return true;
-        const fields=[order.number,order.sku,lineList(order.progress?.activeLines)].map(value=>String(value||'').toLowerCase());
+        const fields=[order.number,order.sku,lineList(order.progress?.activeLines)].map(value=>String(value||'').normalize('NFKC').toLowerCase());
         return terms.every(term=>fields.some(value=>value.includes(term)));
       });
       const materialRows=board.filter(order=>order.erpStatus==='待領料'||order.erpStatus==='待排程');
@@ -736,6 +740,7 @@
         }
         return due||byNumber;
       });
+      search.dataset.findTotal=result.length;
       count.textContent=floor?'顯示 '+result.length+' / '+source.length+' 筆':
         '顯示 '+Math.min(embeddedLimit,result.length)+'／'+result.length+' 筆'+(result.length!==matches.length?' · 搜尋與類型共 '+matches.length+' 筆':'');
       if(stageBar){
@@ -846,7 +851,9 @@
     }
     drawBoard=draw;
     const refilter=()=>{embeddedLimit=24;draw();};
-    search.addEventListener('input',refilter);kind.addEventListener('change',refilter);pick.addEventListener('change',refilter);sort.addEventListener('change',refilter);draw();
+    if(globalThis.erpSearch)globalThis.erpSearch.bind(search,refilter);
+    else search.addEventListener('input',refilter);
+    kind.addEventListener('change',refilter);pick.addEventListener('change',refilter);sort.addEventListener('change',refilter);draw();
   }
   function badge(text,tone=''){
     const label=element('span',text,'ws-badge');

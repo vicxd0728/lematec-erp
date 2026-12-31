@@ -172,7 +172,8 @@ function draw(){
       ['partial','部分領料',r=>r.material==='partial','可先計時，補齊後送檢',true]);
   }
   const term=$('query').value.trim().toLowerCase();
-  const searched=!term?scope:scope.filter(r=>[r.number,r.sku,r.workNo,r.orderNumber,r.owner,r.issue,...(r.lines||[]).map(l=>l.code),...(r.supply||[]).map(x=>x.number)].join(' ').toLowerCase().includes(term));
+      const accepts=globalThis.erpSearch?.matcher(term);
+  const searched=!term?scope:scope.filter(r=>(accepts?accepts(r.number,r.sku,r.workNo,r.orderNumber,r.owner,r.issue,...(r.lines||[]).map(l=>l.code),...(r.supply||[]).map(x=>x.number)):[r.number,r.sku,r.workNo,r.orderNumber,r.owner,r.issue,...(r.lines||[]).map(l=>l.code),...(r.supply||[]).map(x=>x.number)].join(' ').toLowerCase().includes(term)));
   const unavailable=k=>planError&&view==='plan'&&['pending','ready'].includes(k);
   if(unavailable(filter))filter='';
   $('stats').innerHTML=task&&taskError?'':metrics.map(([k,label,test,hint,red])=>metric(k,label,unavailable(k)?null:searched.filter(test).length,hint,red)).join('');
@@ -189,6 +190,7 @@ function draw(){
   if(!selected&&rows.length)selected=rows[0].id;
   const row=rows.find(r=>r.id===selected);
   const noData=task&&taskError?'待辦讀取失敗，請重新讀取。':planError&&view==='plan'&&['pending','ready'].includes(filter)?'尚未取得領料與排程資料。':'沒有符合的紀錄。';
+  $('query').dataset.findTotal=task&&taskError?'unknown':rows.length;
   $('count').textContent=task&&taskError?'待辦未取得':rows.length+' / '+scope.length+(task?' 件異常 · 期限近的在前':view==='overview'?' 張原單 · 優先顯示異常':view==='plan'?' 張工單 · 依順位及預計開工時間排列':' 張工單 · 已合併關聯報工');
   const scroll=$('rows').scrollTop;
   $('rows').innerHTML=rows.map(r=>'<button class="row" data-select="'+esc(r.id)+'" aria-pressed="'+(row===r)+'">'+(task?caseRow(r):orderRow(r))+'</button>').join('')||'<p class="empty">'+noData+'</p>';
@@ -657,7 +659,7 @@ function openCase(orderId,id){
 }
 restoreCase();
 function reset(){
-  selected='';filter='';$('query').value='';$('rows').scrollTop=0;
+  globalThis.erpSearch?.cancel($('query'));selected='';filter='';$('query').value='';$('rows').scrollTop=0;
 }
 $('workspace').addEventListener('click',event=>{
   if(!check()){event.preventDefault();return;}
@@ -674,7 +676,9 @@ $('workspace').addEventListener('click',event=>{
   if(!d.select||!selectVisible?.(selected,b))draw();
   if(d.select&&matchMedia('(max-width:760px)').matches){$('detail').focus();$('detail').scrollIntoView({block:'start'});}
 });
-$('query').oninput=()=>{selected='';$('rows').scrollTop=0;draw();};
+  const searchOrders=()=>{selected='';$('rows').scrollTop=0;draw();};
+  if(globalThis.erpSearch)globalThis.erpSearch.bind($('query'),searchOrders);
+  else $('query').oninput=searchOrders;
 $('refresh').onclick=load;
 window.addEventListener('storage',e=>{if(check()&&['erp-work-changed','erp-case-changed'].includes(e.key))load();});
 window.addEventListener('pageshow',e=>{if(e.persisted)load(true);});

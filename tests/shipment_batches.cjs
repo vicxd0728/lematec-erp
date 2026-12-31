@@ -19,7 +19,10 @@ test('concurrent, stale, wrong original ID or role and pending return cannot add
  assert.equal((await run(batch(),'viewer')).status,403);
  state.blocked=true;assert.equal((await run(batch())).status,409);state.blocked=false;
  let release;state.pause=new Promise(r=>release=r);
- const a=run(batch());for(let i=0;i<100&&state.checks<2;i++)await new Promise(r=>setImmediate(r));
+ // Synchronize on the actual paused write, not a CPU-dependent number of event-loop turns.
+ const entered=new Promise(resolve=>{state.atWrite=resolve;});
+ const a=run(batch());
+ await Promise.race([entered,a.then(()=>{throw Error('first shipment never reached write');})]);
  assert.equal(state.checks,2);
  const b=await run(batch());release();assert.equal(b.status,409);assert.ok((await a).ok);
  assert.equal((await run(batch())).status,409);assert.equal(state.writes,1);

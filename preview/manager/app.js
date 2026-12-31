@@ -415,7 +415,7 @@ function showShortages(orderId){
   if(section.hidden)return;
   const index=orderId?shortageRows?.findIndex(row=>orderKey(row.id)===orderKey(orderId)):-1;
   section.querySelector('details').open=true;
-  get('shortage-search').value='';
+  globalThis.erpSearch?.cancel(get('shortage-search'));get('shortage-search').value='';
   shortageLimit=Math.max(10,(index??-1)+1);
   renderShortages();
   jumpTo(get('formal-readiness-items').children[index]||section);
@@ -427,8 +427,9 @@ function renderShortages(){
   const metric=get('metrics').querySelector('[data-shortage] strong');
   if(metric)metric.textContent=shortageRows?.length??'待核';
   if(!shortageRows){items.replaceChildren();count.textContent='';get('more-shortages').hidden=true;return;}
-  const term=get('shortage-search').value.trim().toLowerCase();
-  const visible=!term?shortageRows:shortageRows.filter(row=>[row.number,...row.lines.map(item=>item.code)].some(value=>String(value||'').toLowerCase().includes(term)));
+  const term=get('shortage-search').value.trim().toLowerCase(),accepts=globalThis.erpSearch?.matcher(term);
+  const visible=!term?shortageRows:shortageRows.filter(row=>accepts?accepts(row.number,...row.lines.map(item=>item.code)):[row.number,...row.lines.map(item=>item.code)].some(value=>String(value||'').toLowerCase().includes(term)));
+  get('shortage-search').dataset.findTotal=visible.length;
   count.textContent='符合 '+visible.length+' 筆'+(visible.length>shortageLimit?' · 目前顯示 '+shortageLimit+' 筆':'');
   // Index this supply snapshot only. Preserve original job order across multiple SKUs.
   const jobsBySku=new Map();
@@ -461,7 +462,7 @@ function renderShortages(){
         const results=add(line,'div');
         const search=node('input'),toggle=button('',()=>{
           if(!skuKey(state.query))state.expanded=!state.expanded;
-          state.query='';search.value='';draw();
+          globalThis.erpSearch?.cancel(search);state.query='';search.value='';draw();
         });
         search.dataset.order=key;search.type='search';search.value=state.query;search.placeholder='搜尋工作單、供應商或料號';
         search.setAttribute('aria-label',search.placeholder+' · '+row.number);
@@ -474,6 +475,7 @@ function renderShortages(){
           controls.hidden=matches.length<=3&&!q;
           toggle.textContent=q?'清除搜尋':state.expanded?'收合工作單':'展開全部 '+matches.length+' 筆';
           toggle.setAttribute('aria-expanded',String(!!q||state.expanded));
+          search.dataset.findTotal=hits.length;
           feedback.textContent=q?'符合 '+hits.length+' 筆':'';
           results.replaceChildren();
           for(const job of (q||state.expanded?hits:hits.slice(0,3))){
@@ -484,7 +486,9 @@ function renderShortages(){
             else if(['vic','manager','purchase'].includes(role))results.append(button('確認關聯 '+(job.work_number||'工作單'),()=>confirmShortageLink(row,job)));
           }
         }
-        search.addEventListener('input',()=>{state.query=search.value;draw();});
+        const findJobs=()=>{state.query=search.value;draw();};
+        if(globalThis.erpSearch)globalThis.erpSearch.bind(search,findJobs);
+        else search.addEventListener('input',findJobs);
         draw();
         const link=add(line,'a','查看供應鏈','button');link.href='/?supply=1';
         if(route.searchParams.get('embed')==='1')link.target='_top';
@@ -553,7 +557,7 @@ async function load(day=current?.day,ordersOnly=false){
     if(hosted&&(data.synthetic!==false||data.source!=='erp'))throw Error('正式資料尚未接通。');
     current=data;
 
-    if(previous!==current.day){filter='all';orderLimit=25;get('order-search').value='';get('order-status-filter').value='';}
+    if(previous!==current.day){filter='all';orderLimit=25;globalThis.erpSearch?.cancel(get('order-search'));get('order-search').value='';get('order-status-filter').value='';}
     if(taskMode)renderTasks();
     else render();
     say(pending?'有一筆送出尚待確認，請續接原紀錄。':(role==='vic'?'Vic · ':'')+'資料更新 '+timestamp(current.updatedAt));
@@ -604,7 +608,7 @@ function render(){
 
 function selectOrders(value){
   filter=value;orderLimit=25;
-  get('order-search').value='';
+  globalThis.erpSearch?.cancel(get('order-search'));get('order-search').value='';
   get('order-status-filter').value='';
   for(const tile of get('metrics').querySelectorAll('[aria-pressed]')){
     tile.setAttribute('aria-pressed',String(tile.dataset.filter===value));
@@ -617,14 +621,15 @@ function isOverdue(order){
 }
 
 function renderOrders(){
-  const term=get('order-search').value.trim().toLowerCase();
+  const term=get('order-search').value.trim().toLowerCase(),accepts=globalThis.erpSearch?.matcher(term);
   const status=get('order-status-filter').value;
   get('clear-filter').hidden=filter==='all'&&!status&&!term;
   const visible=current.orders.filter(order=>(filter==='all'||filter==='priority'&&order.assignment&&order.workId===order.id||filter==='running'&&order.erpStatus==='生產中'||
-    filter==='attention'&&order.safety||filter==='overdue'&&isOverdue(order))&&(!status||order.erpStatus===status)&&(!term||[order.number,order.sku].some(value=>value?.toLowerCase().includes(term))));
+    filter==='attention'&&order.safety||filter==='overdue'&&isOverdue(order))&&(!status||order.erpStatus===status)&&(!term||(accepts?accepts(order.number,order.sku):[order.number,order.sku].some(value=>value?.toLowerCase().includes(term)))));
   visible.sort((a,b)=>(a.assignment?.rank??1000)-(b.assignment?.rank??1000)||(a.startAt||'9999').localeCompare(b.startAt||'9999')||
     (a.due||'9999').localeCompare(b.due||'9999')||(a.number||'').localeCompare(b.number||''));
   get('order-find').hidden=!hosted;
+  get('order-search').dataset.findTotal=visible.length;
   get('order-result-count').textContent=(filter==='overdue'?'逾期訂單':filter==='attention'?'待確認工單':filter==='running'?'生產中':'工單')+(status?' · '+status:'')+' · 符合 '+visible.length+' 筆';
   get('more-orders').hidden=!hosted||visible.length<=orderLimit;
   get('orders').replaceChildren(...(hosted?visible.slice(0,orderLimit):visible).map(orderRow));
@@ -1161,9 +1166,13 @@ async function send(payload,form){
   }
 }
 
-get('order-search').addEventListener('input',()=>{orderLimit=25;renderOrders();});
+const findOrders=()=>{orderLimit=25;renderOrders();};
+if(globalThis.erpSearch)globalThis.erpSearch.bind(get('order-search'),findOrders);
+else get('order-search').addEventListener('input',findOrders);
 get('order-status-filter').addEventListener('change',()=>{orderLimit=25;renderOrders();});
-get('shortage-search').addEventListener('input',()=>{shortageLimit=10;renderShortages();});
+const findShortages=()=>{shortageLimit=10;renderShortages();};
+if(globalThis.erpSearch)globalThis.erpSearch.bind(get('shortage-search'),findShortages);
+else get('shortage-search').addEventListener('input',findShortages);
 get('more-shortages').addEventListener('click',()=>{shortageLimit+=10;renderShortages();});
 get('more-orders').addEventListener('click',()=>{orderLimit+=25;renderOrders();});
 document.querySelector('.section-nav a[href="#main"]').addEventListener('click',()=>{

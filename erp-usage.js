@@ -131,7 +131,20 @@ function leave(){
   flush().catch(noop);
   epoch++;batch.clear();queue=[];owner=null;feature=null;entered=false;draft=null;waits=0;touched=0;
 }
-window.erpUsage={start,begin,click,open,close,leave};
+// Keep the existing search wire key grouped by feature. Never store a search term.
+// Sampling live input must not create requests for superseded keystrokes.
+function searchTimer(){
+  const serial=epoch,area=feature,started=Date.now();
+  if(!owner||!entered||area==='ess')return noop;
+  return ()=>safe(()=>{
+    if(serial!==epoch||feature!==area||!focus())return;
+    const elapsed=Math.min(120000,Math.max(0,Date.now()-started));
+    const r=row(Date.now(),'orderSearch',area);
+    r.attempts++;r.successes++;r.wait_ms+=elapsed;
+    if(elapsed>=3000)r.slow++;
+  });
+}
+window.erpUsage={start,begin,click,open,close,leave,searchTimer};
 
 // Report is mounted only inside the Vic analytics view. No raw response string is rendered.
 const accumulate=(total,row)=>{for(const k of fields)total[k]+=Number(row[k])||0;return total;};
@@ -247,8 +260,8 @@ class UsageReport extends HTMLElement{
     const show=v=>by.endsWith('_ms')?duration(v):v+' 次';
     const stats=v=>'確認 '+v.successes+' · 重取回執 '+v.retries+' · 拒絕 '+v.rejected+' · 未確認 '+v.unknown;
     const card=(name,n)=>'<article>'+name+'<b>'+n+'</b></article>';
-    const detail=(k,v)=>'<div><div class="line"><b>'+tasks[k]+'</b><span>'+v.clicks+' 次操作 · '+v.attempts+' 次請求</span></div>'+
-      (v.attempts?'<small>'+stats(v)+'<br>平均等候 '+duration(v.wait_ms/v.attempts)+' · 達 3 秒 '+v.slow+' 次</small>':'')+
+    const detail=(k,v)=>'<div><div class="line"><b>'+(k==='orderSearch'&&choice!=='orders'?'搜尋 · '+pages[choice]:tasks[k])+'</b><span>'+v.clicks+' 次操作 · '+v.attempts+' 次請求</span></div>'+
+      (v.attempts?'<small>'+stats(v)+'<br>平均等候 '+(k==='orderSearch'&&v.wait_ms<v.attempts*1000?Math.round(v.wait_ms/v.attempts)+' 毫秒':duration(v.wait_ms/v.attempts))+' · 達 3 秒 '+v.slow+' 次</small>':'')+
       (v.exits?'<p>送出前關閉 '+v.exits+' 次</p>':'')+'</div>';
     const splits=(k,map)=>group(sub,k).sort((a,b)=>b[1].active_ms-a[1].active_ms).map(([v,r])=>'<div class="line"><span>'+(map?.[v]||'V.'+v)+'</span><span>'+r.visits+' 次 · '+duration(r.active_ms)+' · 慢請求 '+r.slow+'</span></div>').join('');
     const missing=Object.keys(pages).filter(v=>!list.some(([k])=>v===k));
@@ -256,7 +269,7 @@ class UsageReport extends HTMLElement{
     const peak=Math.max(...days.map(([,v])=>v.active_ms));
     const actions=group(sub.filter(x=>Object.hasOwn(tasks,x.task)),'task').sort((a,b)=>b[1].attempts+b[1].clicks-a[1].attempts-a[1].clicks);
     out.innerHTML='<div class="cards">'+card('有效操作',duration(all.active_ms))+card('進入功能',all.visits+' 次')+card('請求等待',duration(all.wait_ms))+card('等候達 3 秒',all.slow+' / '+all.attempts)+'</div>'+
-      '<details><summary>怎麼看這些數字？</summary>按功能看明細。切到背景或閒置 60 秒即停計，重新操作會再次計入進入次數。共用帳號無法推算實際人數。等待按請求加總，並行時可能重疊。關閉表單只統計新增訂單和出貨。</details>'+
+      '<details><summary>怎麼看這些數字？</summary>按功能看明細。切到背景或閒置 60 秒即停計，重新操作會再次計入進入次數。共用帳號無法推算實際人數。搜尋計至清單更新，另行載入歷史的時間不計。等待按請求加總，並行時可能重疊。關閉表單只統計新增訂單和出貨。</details>'+
       '<div class="body"><section><h3>功能排行 · '+$('sort').selectedOptions[0].textContent+'</h3>'+list.map(([k,v])=>'<button class="rank" data-id="'+k+'" aria-pressed="'+(k===choice)+'"><span class="line"><b>'+pages[k]+'</b><span>'+show(v[by])+'</span></span>'+bar(v[by],list[0][1][by])+'<small>'+coverage[k]+(by==='active_ms'?'':' · '+duration(v.active_ms))+' · 進入 '+v.visits+' 次 · 等候 '+duration(v.wait_ms)+'</small></button>').join('')+
       '<details><summary>尚無回報的功能（'+missing.length+'）</summary>'+missing.map(k=>pages[k]).join('、')+'<p>先核對角色權限、作業頻率與版本覆蓋，再訪談使用者。</p></details></section>'+
       '<section id="detail"><button id="go-list">↑ 回功能排行</button><h3>'+pages[choice]+' · 使用明細</h3><p>'+s.visits+' 次進入 · '+s.clicks+' 次點擊與操作事件</p>'+
@@ -274,4 +287,148 @@ class UsageReport extends HTMLElement{
   }
 }
 customElements.define('erp-usage-report',UsageReport);
+})();
+
+// Shared UI behaviour, delivered in the common browser bundle. No query text is sent to analytics.
+(()=>{
+'use strict';
+const fold=v=>String(v??'').normalize('NFKC').trim().toLowerCase();
+function matcher(value){
+  const terms=fold(value).split(/\s+/).filter(Boolean);
+  return (...fields)=>{
+    if(!terms.length)return true;
+    const text=fold(fields.join(' '));
+    return terms.every(t=>text.includes(t));
+  };
+}
+const states=new WeakMap();
+let banner,hide,notice=0;
+function message(text){
+  clearTimeout(hide);
+  if(!banner?.isConnected){
+    banner=document.createElement('div');
+    banner.setAttribute('role','status');
+    banner.setAttribute('aria-live','polite');
+    banner.dataset.searchNotice='';
+    banner.style.cssText='position:fixed;z-index:2147483646;left:50%;transform:translateX(-50%);bottom:max(12px,env(safe-area-inset-bottom));padding:7px 14px;border:1px solid #8fdfe4;border-radius:12px;color:white;background:#103949;max-width:92vw;box-sizing:border-box;font:600 14px/1.45 system-ui;pointer-events:none';
+    document.body.append(banner);
+  }
+  banner.textContent=text;
+  hide=setTimeout(()=>banner.remove(),1500);
+}
+function result(n){
+  return n===0?'目前範圍查無結果，請調整關鍵字或篩選':Number.isInteger(n)?'符合 '+n+' 筆':'搜尋結果已更新';
+}
+// A single completed search per burst. The first keystroke, Enter and clear stay immediate.
+function bind(input,draw){
+  if(states.has(input))return;
+  const s={last:-Infinity};
+  states.set(input,s);
+  input.enterKeyHint='search';
+  function cancel(){
+    clearTimeout(s.timer);
+    s.timer=null;
+    input.removeAttribute('aria-busy');
+  }
+  function flush(){
+    cancel();
+    if(!input.isConnected||s.composing)return;
+    s.last=performance.now();
+    const mark=++notice;
+    const finish=window.erpUsage?.begin('orderSearch');
+    try{
+      draw();
+      if(mark===notice&&input.isConnected)message(result(Number(input.dataset.findTotal)));
+      requestAnimationFrame(()=>finish?.('successes'));
+    }catch(error){
+      finish?.('rejected');
+      message('未能更新清單，請重新搜尋');
+      throw error;
+    }
+  }
+  input.addEventListener('compositionstart',()=>{s.composing=true;cancel();++notice;message('輸入中…');});
+  input.addEventListener('compositionend',()=>{s.composing=false;s.last=performance.now();queue();});
+  function queue(event){
+    if(event?.isComposing||s.composing)return;
+    if(!input.value||(!s.timer&&performance.now()-s.last>110))return flush();
+    cancel();++notice;message('搜尋中…');
+    input.setAttribute('aria-busy','true');
+    s.timer=setTimeout(flush,85);
+  }
+  input.addEventListener('input',queue);
+  input.addEventListener('keydown',event=>{
+    if(event.key!=='Enter'||event.isComposing||s.composing||event.keyCode===229)return;
+    event.preventDefault();
+    if(s.timer)flush();
+  });
+  s.cancel=cancel;
+}
+window.erpSearch={fold,matcher,bind,cancel:input=>states.get(input)?.cancel()};
+// Explicit forms keep their own submit, paging, role and history logic.
+// Observe only declared search controls; never dispatch synthetic form events.
+const composing=new WeakSet();
+const target=e=>e.composedPath?.()[0]||e.target;
+const declared=input=>input?.matches?.('input[data-find-total],input[data-find-apply],input[data-find-live],input[data-find-choice]');
+const blocked=(input,e)=>e.isComposing||e.keyCode===229||composing.has(input)||input._composing;
+function submitted(input){
+  const id=input.id,mark=++notice,finish=window.erpUsage?.begin('orderSearch');
+  message('搜尋中…');
+  requestAnimationFrame(()=>requestAnimationFrame(()=>{
+    const next=document.getElementById(id);
+    // A rejected edit can leave the original form mounted.
+    const applied=next&&next!==input;
+    finish?.(applied?'successes':'unknown');
+    if(mark!==notice)return;
+    if(!applied){banner?.remove();return;}
+    if(next.dataset.findHistory&&document.getElementById('history-search-'+next.dataset.findHistory)?.textContent){
+      banner?.remove();return;
+    }
+    message(result(Number(next.dataset.findTotal)));
+  }));
+}
+document.addEventListener('compositionstart',e=>{
+  const el=target(e);
+  if(declared(el))composing.add(el);
+},true);
+document.addEventListener('compositionend',e=>composing.delete(target(e)),true);
+document.addEventListener('keydown',e=>{
+  const input=target(e);
+  if(e.key!=='Enter'||!declared(input))return;
+  if(blocked(input,e)){e.stopImmediatePropagation();if(input.form)e.preventDefault();return;}
+  if(input.hasAttribute('data-find-apply')&&!input.form)submitted(input);
+},true);
+document.addEventListener('submit',e=>{
+  const input=e.target.querySelector?.('input[data-find-apply]');
+  if(!input)return;
+  if(blocked(input,e)){e.preventDefault();e.stopImmediatePropagation();return;}
+  submitted(input);
+},true);
+document.addEventListener('click',e=>{
+  const button=target(e)?.closest?.('button[data-find-for]');
+  if(!button)return;
+  const input=document.getElementById(button.dataset.findFor);
+  if(!input)return;
+  if(blocked(input,e)){e.preventDefault();e.stopImmediatePropagation();return;}
+  submitted(input);
+},true);
+document.addEventListener('input',e=>{
+  const input=target(e);
+  if(!declared(input)||blocked(input,e))return;
+  if(input.hasAttribute('data-find-apply')){
+    ++notice;
+    if(input.id==='ordSearchQ')banner?.remove();else message('按 Enter 或「搜尋」更新結果');
+    return;
+  }
+  if(!input.hasAttribute('data-find-live')&&!input.hasAttribute('data-find-choice'))return;
+  // Time only the last completed update. Local material selectors still invalidate stale IDs synchronously.
+  const mark=++notice,started=performance.now(),record=window.erpUsage?.searchTimer?.();
+  requestAnimationFrame(function painted(){
+    if(mark!==notice||!input.isConnected||composing.has(input))return;
+    if(input.getAttribute('aria-busy')==='true'){
+      if(performance.now()-started<2000)requestAnimationFrame(painted);
+      return;
+    }
+    record?.();
+  });
+},true);
 })();
