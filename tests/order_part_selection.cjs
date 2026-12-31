@@ -1,3 +1,4 @@
+const buyerD='a59f6b9a-8024-42c7-abbe-90a638624b9c',buyerF='077aa635-d695-4203-99c3-2b2aa78d91f8';
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const assert=require('node:assert/strict');
 const {test}=require('node:test');
@@ -44,12 +45,12 @@ for(const domestic of [false,true]){
     const {ctx,fields,mats}=setup();
     const writes=[];
     Object.assign(fields,{
-      m_dom_cust:{value:'customer',options:[],selectedIndex:0},m_dom_manual:{value:''},
-      m_cust:{value:'customer'},m_newcust_name:{value:''},m_code:{value:''},
-      m_qty:{value:'2'},m_unit_price:{value:''},m_date:{value:'2026-10-10'},
+      m_dom_cust:{value:buyerD,options:[],selectedIndex:0},m_dom_manual:{value:''},
+      m_cust:{value:buyerF},m_newcust_name:{value:''},m_code:{value:''},
+      m_qty:{value:'2'},m_unit_price:{value:''},m_order_date:{value:'2026-09-12'},m_date:{value:'2026-10-10'},
       m_note:{value:''},m_order_no:{value:'ORDER-PART-QA'},piMultiList:{dataset:{}},
     });
-    ctx.customers=[{id:'customer',code:'C01',name:'Customer'}];
+    ctx.customers=[{type:'domestic',id:buyerD,code:'K0001',name:'Customer'},{type:'overseas',id:buyerF,code:'2602QA001',name:'QA'}];
     ctx.DB={orders:'orders'};
     ctx.ROLE='sales';
     ctx.getSelectedPIItems=()=>[];
@@ -79,12 +80,12 @@ for(const domestic of [false,true]){
 function setupOrderFailure({writeResult,refreshError}={}){
   const {ctx,fields}=setup();
   Object.assign(fields,{
-    m_dom_cust:{value:'customer',options:[],selectedIndex:0},m_dom_manual:{value:''},
-    m_cust:{value:'customer'},m_newcust_name:{value:''},m_code:{value:''},
-    m_qty:{value:'2'},m_unit_price:{value:''},m_date:{value:'2026-10-10'},
+    m_dom_cust:{value:buyerD,options:[],selectedIndex:0},m_dom_manual:{value:''},
+    m_cust:{value:buyerF},m_newcust_name:{value:''},m_code:{value:''},
+    m_qty:{value:'2'},m_unit_price:{value:''},m_order_date:{value:'2026-09-12'},m_date:{value:'2026-10-10'},
     m_note:{value:''},m_order_no:{value:'ORDER-PART-QA'},piMultiList:{dataset:{}},
   });
-  ctx.customers=[{id:'customer',code:'C01',name:'Customer'}];
+  ctx.customers=[{type:'domestic',id:buyerD,code:'K0001',name:'Customer'},{type:'overseas',id:buyerF,code:'2602QA001',name:'QA'}];
   ctx.DB={orders:'orders'};
   ctx.ROLE='sales';
   ctx.getSelectedPIItems=()=>[];
@@ -237,6 +238,11 @@ for(const domestic of [true,false])test(`${domestic?'domestic':'foreign'} manual
   ctx.updateNormalOrderItem(1,'qty','4');
   await ctx.submitNormalOrder(domestic);
   assert.equal(writes.length,2);
+  for(const {properties:p} of writes){
+    assert.equal(p['下單日期'].date.start,'2026-09-12');
+    assert.equal(p['客戶編號'].rich_text[0].text.content,domestic?'K0001':'2602QA001');
+    assert.equal(p['客戶主檔ID'].rich_text[0].text.content,domestic?buyerD:buyerF);
+  }
   assert.deepEqual(writes.map(w=>w.properties['訂單號'].title[0].text.content),['ORDER-PART-QA','ORDER-PART-QA']);
   assert.deepEqual(writes.map(w=>w.properties['成品'].relation[0].id),[ctx.mats[0].id,ctx.mats[2].id]);
   assert.deepEqual(writes.map(w=>w.properties['訂購數量'].number),[2,4]);
@@ -280,4 +286,70 @@ test('domestic selector collapses spacing-only duplicate labels and keeps distin
   assert.match(select.innerHTML,/value="formal"/);
   assert.doesNotMatch(select.innerHTML,/value="legacy"/);
   assert.match(select.innerHTML,/value="other-code"/);
+});
+
+test('date, placeholder, unverified and ambiguous master are rejected before write',async()=>{
+  const {ctx,fields,messages}=setupOrderFailure();
+  let writes=0;ctx.notionAPI=ctx.ensureOrderProduct=async()=>{writes++;};
+  fields.m_dom_cust={value:'',selectedIndex:0,options:[{text:'— 選擇國內客戶 —'}]};
+  await ctx.submitNormalOrder(true);assert.match(messages.at(-1),/選擇客戶/);
+  for(const date of ['','2026-02-29']){
+    fields.m_order_date.value=date;
+    await ctx.submitNormalOrder(false);assert.match(messages.at(-1),/下單日期/);
+  }
+  fields.m_order_date.value='2026-09-12';
+  ctx.customers[1].temp=true;
+  await ctx.submitNormalOrder(false);assert.match(messages.at(-1),/主檔/);
+  ctx.customers[1].temp=false;
+  ctx.customers.push({...ctx.customers[1],id:buyerD});
+  await ctx.submitNormalOrder(false);assert.match(messages.at(-1),/主檔/);
+  assert.equal(writes,0);
+});
+test('PI does not guess a partial, provisional or duplicate customer',()=>{
+  const ctx=vm.createContext({customers:[{id:buyerF,type:'overseas',code:'2602QA001'}]});
+  vm.runInContext(html.slice(html.indexOf('function findPICustomer('),html.indexOf('async function ensurePICustomer(')),ctx);
+  assert.equal(ctx.findPICustomer(['2602QA']),null);
+  assert.equal(ctx.findPICustomer(['2602QA001']).id,buyerF);
+  ctx.customers.push({...ctx.customers[0],id:buyerD});
+  assert.equal(ctx.findPICustomer(['2602QA001']),null);
+});
+
+test('a pre-write rejection lets the operator correct the same draft, without an uncertain receipt',async()=>{
+ const {ctx,fields,messages}=setupOrderFailure();
+ const states=[];let writes=0;
+ ctx.window.erpActionReceipts={start:()=>String(writes+1),mark:(k,s)=>states.push(k+s),dismiss:k=>states.push(k+'dismissed')};
+ ctx.notionAPI=async()=>++writes===1?{object:'error',code:'order_rejected_before_write',message:'主檔待核'}:{id:'ok'};
+ await ctx.submitNormalOrder(false);
+ assert.match(messages.at(-1),/主檔待核/);
+ assert.doesNotMatch(messages.at(-1),/結果未確認/);
+ assert.ok(!ctx.window._normalOrderCreateBlocked);
+ await ctx.submitNormalOrder(false);
+ assert.equal(writes,2);assert.deepEqual(states,['1dismissed','2accepted']);
+});
+test('PI requires a single explicit customer code, never derives one from a PI number',async()=>{
+ let selected='stale';
+ const ctx=vm.createContext({customers:[{id:buyerF,type:'overseas',code:'2602QA001'}],
+   showToast:()=>{},clearCustSelect:()=>selected=null,selectCust:id=>selected=id});
+ vm.runInContext(html.slice(html.indexOf('function findPICustomer('),html.indexOf('function getSelectedPIItems(')),ctx);
+ for(const explicitBuyerCodes of [undefined,[],['2602QA001','unconfirmed']]){
+   await ctx.ensurePICustomer({explicitBuyerCodes,customerCodes:['2602QA001']});
+   assert.equal(selected,null);
+ }
+ await ctx.ensurePICustomer({explicitBuyerCodes:['2602QA001']});assert.equal(selected,buyerF);
+});
+
+test('only explicit pending domestic orders may keep a manual label without a master',async()=>{
+ const {ctx,fields,messages}=setupOrderFailure();
+ const calls=[];ctx.notionAPI=async(...args)=>{calls.push(args);return {id:'ok'};};
+ fields.m_dom_cust.value='';fields.m_dom_manual.value='QA (A0001)';
+ await ctx.submitNormalOrder(true);assert.equal(calls.length,0);
+ fields.m_dom_pending={checked:true};fields.m_dom_manual.value='— 選擇國內客戶 —';
+ await ctx.submitNormalOrder(true);assert.equal(calls.length,0);
+ fields.m_dom_manual.value='QA (A0001)';
+ await ctx.submitNormalOrder(true);assert.equal(calls.length,1);
+ const p=calls[0][2].properties;
+ assert.equal(calls[0][3],'domestic_customer_pending');
+ assert.equal(p['客戶主檔ID'],undefined);assert.equal(p['客戶編號'],undefined);
+ assert.equal(p['客戶名稱'].select.name,'QA (A0001)');assert.equal(p['下單日期'].date.start,'2026-09-12');
+ assert.match(messages.at(-1),/待核/);
 });

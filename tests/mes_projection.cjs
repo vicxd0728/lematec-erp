@@ -98,10 +98,14 @@ if(require.main===module)require('node:test').test('MES distinct cases on one wo
 });
 if(require.main===module)require('node:test').test('CRM confirmed draft -> ERP pending issue -> MES and floor planning; reconcile lost receipt',async t=>{
  const f=await fixture();t.after(f.close);
- const read=global.fetch, pages=[], order={orderNo:'QA-MES-001',customerName:'QA',quantity:100,deadline:'2027-01-15',productPageId:f.source.productId};
+ const read=global.fetch, pages=[], order={orderNo:'QA-MES-001',customerName:'QA',customerId:id(),customerNumber:'2602QA001',orderDate:'2025-12-31',quantity:100,deadline:'2027-01-15',productPageId:f.source.productId};
  global.fetch=async(url,opt={})=>{
    const u=new URL(url);
    if(u.pathname==='/rest/v1/erp_supply_jobs'){assert.equal(opt.method||'GET','GET');return Response.json([]);}
+   if(u.pathname==='/v1/databases/19fff6f4-24bb-80fe-b265-c62fa39c814c/query'){
+     const properties={Name:{title:[{plain_text:'QA'}]},'客戶編號':{rich_text:[{plain_text:'2602QA001'}]}};
+     return Response.json({results:[{object:'page',id:order.customerId,parent:{database_id:u.pathname.split('/')[3]},properties}],has_more:false});
+   }
    if(u.pathname.endsWith('/query'))return Response.json({results:pages,has_more:false});
    if(u.pathname==='/v1/pages'&&opt.method==='POST'){
      const page={...JSON.parse(opt.body),object:'page',id:id()};

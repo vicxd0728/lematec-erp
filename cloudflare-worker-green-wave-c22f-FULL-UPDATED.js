@@ -429,7 +429,15 @@ export default {
           return new Response(JSON.stringify({object:'error',message:'請從 ERP 原訂單使用刪除或取消，先核對領料與回料。'}),{status:409,headers:jh(cors)});
         }
       }
-      const orderFields=['狀態','訂購數量','成品','訂單類型','出貨批次','實際出貨日','訂單號','客戶名稱'];
+      if(normalizedMethod==='POST'&&/^\/?pages\/?$/.test(endpointPath)&&
+        [canonicalNotionId(BOARD_DB.orders),'bf774ae7f7a84748978f2b3da11bd8b1'].includes(canonicalNotionId(body?.parent?.database_id||body?.parent?.data_source_id))){
+        const props=body.properties||{},kind=props['訂單類型']?.select?.name;
+        if(!['半成品','蝦皮','組立單'].includes(kind)){
+          const problem=await verifySaleEvidence(props,token,scope==='domestic_customer_pending');
+          if(problem)return Response.json({object:'error',code:'order_rejected_before_write',message:problem},{status:400,headers:cors});
+        }
+      }
+      const orderFields=['下單日期','客戶編號','客戶主檔ID','狀態','訂購數量','成品','訂單類型','出貨批次','實際出貨日','訂單號','客戶名稱'];
       if(normalizedMethod==='PATCH'&&/^(?:pages|blocks)\/(?:[0-9a-f]{32}|[0-9a-f-]{36})$/i.test(endpointPath)&&
         (body?.archived===true||body?.in_trash===true||orderFields.some(field=>Object.hasOwn(body?.properties||{},field)))){
         const rawId=endpointPath.split('/')[1],hex=canonicalNotionId(rawId);
@@ -856,6 +864,11 @@ async function guardedOrderProxy(input,env,cors){
   if(canonicalNotionId(page.parent?.database_id)!==canonicalNotionId(BOARD_DB.orders))return Response.json({object:'error',code:'order_rejected_before_write',message:'原訂單來源已變更，請重新讀取。'},{status:409,headers:cors});
   const next=body?.properties?.['狀態']?.select?.name;
   const fields=body?.properties||{};
+  const original=page.properties;
+  if(['下單日期','客戶編號','客戶主檔ID'].some(k=>Object.hasOwn(fields,k))||
+     ((saleText(original,'客戶主檔ID')||original['下單日期']?.date?.start)&&['客戶名稱','訂單類型'].some(k=>Object.hasOwn(fields,k)&&fields[k]?.select?.name!==original[k]?.select?.name))){
+    return Response.json({object:'error',code:'order_rejected_before_write',message:'請保留原單的下單日期和客戶關聯。如需更正，請交管理員核對原始憑證。'},{status:409,headers:cors});
+  }
   if(Object.hasOwn(fields,'出貨批次')||(page.properties?.['出貨批次']?.rich_text?.length&&(
     body.archived||body.in_trash||['狀態','實際出貨日','訂單類型'].some(k=>Object.hasOwn(fields,k))||
     fields['訂購數量']&&fields['訂購數量'].number!==page.properties['訂購數量']?.number||
@@ -2251,6 +2264,15 @@ async function erpB2bOrderCreate(request, env, cors) {
       note:cleanText(order.note||order.notes),unitPrice:price==null||price===''?null:Number(price)};
     if(!['國內','國外'].includes(item.orderType)||item.note.length>2000||item.unitPrice!==null&&(!Number.isFinite(item.unitPrice)||item.unitPrice<0))
       return resp400(cors,'請核對訂單類型、單價及備註長度。');
+    // Keep the legacy signature for receipt recovery only. New creates require all three fields.
+    if(['orderDate','customerNumber','customerId'].some(k=>Object.hasOwn(order,k))){
+      const customerId=cleanText(order.customerId).toLowerCase().replace(/^([a-f0-9]{8})([a-f0-9]{4})([a-f0-9]{4})([a-f0-9]{4})([a-f0-9]{12})$/,'$1-$2-$3-$4-$5');
+      if(typeof order.orderDate!=='string'||typeof order.customerNumber!=='string'||!isUuid(customerId)||
+        order.customerNumber.trim()!==order.customerNumber||!order.customerNumber||!order.orderDate){
+        return Response.json({code:'order_rejected_before_write',error:'請提供完整的下單日期、原客編與客戶主檔 ID。'},{status:400,headers:cors});
+      }
+      Object.assign(item,{orderDate:order.orderDate,customerNumber:order.customerNumber,customerId});
+    }
     const signature=await sha256Short(JSON.stringify(item)),draft=cleanText(body.artifactId);
     const key=draft?await sha256Short('draft:'+draft):signature;
     const guard=env.PRODUCTION_SCHEDULE_GUARD;
@@ -2282,16 +2304,30 @@ async function guardedCrmCreate(owner,{item:order,key,signature,token,claim,appe
     const same=pages.filter(p=>txt(p.properties?.['訂單號']?.title)===orderNo);
     const group=p=>!p.archived&&!p.in_trash&&!['取消','已取消','作廢'].includes(propSelect(p.properties,'狀態'))&&
       cleanText(p.properties['客戶名稱']?.select?.name)===customerName&&propSelect(p.properties,'訂單類型')===order.orderType&&
-      txt(p.properties['PI單號']?.rich_text)===order.piNo;
+      txt(p.properties['PI單號']?.rich_text)===order.piNo&&
+      (p.properties['下單日期']?.date?.start||'')===(order.orderDate||'')&&
+      saleText(p.properties,'客戶編號')===(order.customerNumber||'')&&
+      saleText(p.properties,'客戶主檔ID').toLowerCase()===(order.customerId||'');
     const product=p=>p.properties['成品']?.relation?.length===1&&!p.properties['成品'].has_more&&
       canonicalNotionId(p.properties['成品'].relation[0].id)===canonicalNotionId(productPageId);
     const matches=same.filter(p=>group(p)&&product(p)&&p.properties['訂購數量']?.number===quantity&&
       p.properties['交期']?.date?.start===deadline&&(p.properties['產品單價']?.number??null)===order.unitPrice&&
       txt(p.properties['業務備註']?.rich_text)===order.note);
-    const confirm=async(id,idempotent)=>{
+    const confirm=async(page,idempotent)=>{
+      const id=page.id,props=page.properties;
+      // A successful HTTP response alone does not prove the expected order or its fields persisted.
+      if(!props||txt(props['訂單號']?.title)!==orderNo||!group(page)||!product(page)||
+         props['訂購數量']?.number!==quantity||props['交期']?.date?.start!==deadline||
+         props['下單日期']?.date?.end||props['客戶主檔ID']?.has_more||props['客戶編號']?.has_more||
+         (page.parent?.database_id&&canonicalNotionId(page.parent.database_id)!==canonicalNotionId(BOARD_DB.orders))){
+        return error(pending,502);
+      }
       await storage.put('ok:'+key,{signature,id});
       await storage.delete('pending');
-      return Response.json({ok:true,idempotent,formalOrderCreated:true,orderId:id,orderNo});
+      return Response.json({ok:true,idempotent,formalOrderCreated:true,orderId:id,orderNo,
+        orderEvidenceVersion:1,legacyReceipt:!order.orderDate,
+        orderDate:props['下單日期']?.date?.start||null,customerId:saleText(props,'客戶主檔ID').toLowerCase()||null,
+        customerNumber:saleText(props,'客戶編號')||null});
     };
     const conflict='同號訂單資料不同或無法唯一核對，未新增。請查原單、單價與備註；不同產品請明確勾選追加。';
     if(saved&&matches[0]?.id!==saved.id)return error(conflict);
@@ -2301,16 +2337,26 @@ async function guardedCrmCreate(owner,{item:order,key,signature,token,claim,appe
       if(same.length&&(!append||same.some(p=>!group(p)||product(p)||p.properties['成品']?.relation?.length!==1||p.properties['成品'].has_more)))return error(conflict);
       if(!same.length&&append)return error('找不到相同單號的原單，未追加。');
     }
+    const evidence={
+      '下單日期':{date:{start:order.orderDate}},
+      '客戶編號':{rich_text:[{text:{content:order.customerNumber}}]},
+      '客戶主檔ID':{rich_text:[{text:{content:order.customerId}}]}
+    };
+    if(!matches.length){
+      const problem=await verifySaleEvidence({...evidence,'訂單類型':{select:{name:order.orderType}},'客戶名稱':{select:{name:customerName}}},token);
+      if(problem)return Response.json({code:'order_rejected_before_write',error:problem},{status:400});
+    }
     if(claim){
       const guard=owner.env.PRODUCTION_SCHEDULE_GUARD;
       const lock=guard.get(guard.idFromName('crm-draft:v1:'+key));
       const result=await lock.fetch('https://erp-internal/crm-claim',{method:'POST',body:signature});
       if(!result.ok)return error('此草稿已用於其他訂單或內容，請先核對原單。');
     }
-    if(matches.length)return await confirm(matches[0].id,true);
+    if(matches.length)return await confirm(matches[0],true);
     await storage.put('pending',{key,signature});
     const properties = {
       '訂單號': { title: [{ text: { content: orderNo } }] },
+      ...evidence,
       '客戶名稱': { select: { name: customerName } },
       '訂購數量': { number: quantity },
       '狀態': { select: { name: '待領料' } },
@@ -2341,13 +2387,55 @@ async function guardedCrmCreate(owner,{item:order,key,signature,token,claim,appe
       if([400,401,403,404,422,429].includes(response.status))await storage.delete('pending');
       return error(response.ok||response.status>=500?pending:'ERP 未接受建立，請核對原資料與權限。',response.ok?502:response.status);
     }
-    return await confirm(payload.id,false);
+    return await confirm(payload,false);
   }catch{return error(pending,500);}
   finally{owner.creating=false;}
 }
 
 // Customer scope only. Keep reference dates, UI labels and Notion select-option
 // IDs out of the CRM order-date and customer-page identities.
+const saleClaim=Symbol('verified customer lookup request');
+const saleMasters={
+  overseas:{db:'19fff6f4-24bb-80fe-b265-c62fa39c814c',field:'%5DciP',title:'Name'},
+  domestic:{db:'987033cc-2ce6-48d3-9557-ed936dd42904',field:'~%7B%5D~',title:'客戶名稱'}
+};
+function saleText(props,key){
+  const chunks=props?.[key]?.rich_text;
+  return Array.isArray(chunks)?chunks.map(x=>x.plain_text??x.text?.content??'').join(''):'';
+}
+async function verifySaleEvidence(props,token,pending=false){
+  const type=props['訂單類型']?.select?.name,kind=type==='國內'?'domestic':type==='國外'?'overseas':null;
+  const label=cleanText(props['客戶名稱']?.select?.name);
+  const day=props['下單日期']?.date;
+  if(!kind||!label||/選擇(?:國內|國外)?客戶/.test(label))return '請重新選擇國內或國外客戶。';
+  if(!day||day.end||!/^\d{4}-\d\d-\d\d$/.test(day.start)||!Number.isFinite(Date.parse(day.start))||
+    new Date(day.start).toISOString().slice(0,10)!==day.start)return '請依客戶原單填寫有效的下單日期。';
+  if(/^999TTT$/i.test(label))return '請核對客戶主檔，999TTT 不可作為客戶身分。';
+  if(pending){
+    if(kind!=='domestic'||['客戶主檔ID','客戶編號'].some(key=>Object.hasOwn(props,key)))return '僅國內未歸戶訂單可暫列客戶待核。';
+    return null;
+  }
+  const number=saleText(props,'客戶編號'),id=saleText(props,'客戶主檔ID');
+  if(!number||number.trim()!==number||/^999TTT$/i.test(number)||!isUuid(id)||
+    ['客戶主檔ID','客戶編號'].some(k=>{
+      const chunks=props[k]?.rich_text;
+      return chunks?.length!==1||typeof chunks[0]?.text?.content!=='string'||chunks[0].text.content!==saleText(props,k);
+    }))return '請選擇有正式客編與主檔 ID 的客戶，未建立訂單。';
+  const {db,title}=saleMasters[kind];
+  try{
+    const res=await fetch('https://api.notion.com/v1/databases/'+db+'/query',{
+      method:'POST',signal:AbortSignal.timeout(4000),headers:{Authorization:'Bearer '+token,'Notion-Version':'2022-06-28','Content-Type':'application/json'},
+      body:JSON.stringify({filter:{property:'客戶編號',rich_text:{equals:number}},page_size:2})
+    });
+    if(!res.ok)throw Error('master');
+    const data=await res.json(),page=data.results?.[0];
+    const name=page?.properties?.[title]?.title?.map(x=>x.plain_text).join('').trim();
+    if(data.has_more===false&&!data.next_cursor&&data.results?.length===1&&page?.object==='page'&&!page.archived&&!page.in_trash&&
+      canonicalNotionId(page.parent?.database_id)===canonicalNotionId(db)&&isUuid(page.id)&&page.id.toLowerCase()===id.toLowerCase()&&
+      saleText(page.properties,'客戶編號')===number&&(label===number||label===name))return null;
+    return '客戶名稱、編號與主檔無法唯一核對，請重新選擇客戶。';
+  }catch{return '目前無法查驗客戶主檔，尚未建單，請稍後再試。';}
+}
 function customerOrderEvidence(props) {
   const dateKeys=['下單日期','下單日','訂單日期','訂購日期'];
   const dates=dateKeys.filter(key=>props[key]?.date?.start);
@@ -2363,29 +2451,34 @@ function customerOrderEvidence(props) {
   // Taiwan trade labels may contain an unverified parenthesised legacy code.
   const isNumber=(overseas&&/^\d{2}0[12][A-Z]{2,3}\d{3}$/.test(label)) ||
     (domestic&&/^[A-Z]\d{4}$/.test(label));
-  const number=isNumber?label:null;
+  const entered=saleText(props,'客戶編號'),id=saleText(props,'客戶主檔ID');
+  const explicit=!!(entered||id);
+  const kind=overseas?'overseas':domestic?'domestic':null;
+  // A dated domestic order with no stored identity stays out of CRM attribution.
+  const pending=domestic&&!explicit&&!!props['下單日期']?.date?.start;
+  const mismatch=/^999TTT$/i.test(label)||explicit&&(!kind||!label||!isUuid(id)||!entered||entered.trim()!==entered||/^999TTT$/i.test(entered)||
+    (isNumber&&label!==entered)||/選擇(?:國內|國外)?客戶/.test(label));
+  const number=pending||mismatch?null:entered||(isNumber?label:null);
   const possible=domestic?label.match(/^(?:[^()（）]+)(?:\(([A-Z]\d{4})\)|（([A-Z]\d{4})）)$/):null;
   return {
     orderDate:valid?date:null,orderDateSource:valid?dates[0]:null,
     orderDateGap:valid?null:dates.length?'invalid_or_conflicting_date':'missing_order_date',
     customerId:null,customerIdSource:null,
-    customerNumber:number,customerNumberSource:number?'客戶名稱.select.name':null,
-    customerNumberCandidate:possible?.[1]||possible?.[2]||null,
-    customerIdGap:number?'master_unavailable':possible?'unverified_label':'missing_customer_number'
+    ...(explicit?{[saleClaim]:{kind,id:id.toLowerCase()}}:{}),
+    customerNumber:number,customerNumberSource:number?(explicit?'客戶編號':'客戶名稱.select.name'):null,
+    customerNumberCandidate:pending||mismatch?null:possible?.[1]||possible?.[2]||null,
+    customerIdGap:pending?'domestic_master_pending':mismatch?'conflicting_customer_fields':number?'master_unavailable':possible?'unverified_label':'missing_customer_number'
   };
 }
 
 // One bounded projected lookup per master, concurrent with the MES read. Never
 // reuse a directory across callers. Incomplete responses cannot prove uniqueness.
 async function enrichCustomerOrders(rows,token) {
-  const sources=[
-    {kind:'overseas',db:'19fff6f4-24bb-80fe-b265-c62fa39c814c',field:'%5DciP'},
-    {kind:'domestic',db:'987033cc-2ce6-48d3-9557-ed936dd42904',field:'~%7B%5D~'}
-  ];
+  const sources=Object.entries(saleMasters).map(([kind,master])=>({kind,...master}));
   const signal=AbortSignal.timeout(4000);
   await Promise.all(sources.map(async ({kind,db,field})=>{
     const target=rows.filter(row=>row.customerNumber&&
-      (kind==='overseas'?/^\d/.test(row.customerNumber):/^[A-Z]/.test(row.customerNumber)));
+      (row[saleClaim]?row[saleClaim].kind===kind:kind==='overseas'?/^\d/.test(row.customerNumber):/^[A-Z]/.test(row.customerNumber)));
     const numbers=[...new Set(target.map(row=>row.customerNumber))];
     try{
       for(let i=0;i<numbers.length;i+=80){
@@ -2412,6 +2505,9 @@ async function enrichCustomerOrders(rows,token) {
           const ids=matches.get(row.customerNumber);
           if(!ids)continue;
           if(ids.size!==1){row.customerIdGap=ids.size?'ambiguous_customer_number':'customer_not_found';continue;}
+          if(row[saleClaim]&&row[saleClaim].id!==ids.values().next().value){
+            row.customerIdGap='customer_master_mismatch';continue;
+          }
           row.customerId=ids.values().next().value;
           row.customerIdSource=kind+'.客戶編號';
           row.customerIdGap=null;
@@ -2419,6 +2515,12 @@ async function enrichCustomerOrders(rows,token) {
       }
     }catch{/* preserve original rows and the explicit lookup gap */}
   }));
+  for(const row of rows){
+    if(row[saleClaim]&&!row.customerId){
+      row.customerNumber=null;row.customerNumberSource=null;row.customerNumberCandidate=null;
+    }
+    delete row[saleClaim];
+  }
 }
 
 async function erpB2bOrderList(request, env, cors) {
@@ -2427,6 +2529,10 @@ async function erpB2bOrderList(request, env, cors) {
     const url = new URL(request.url);
     const authHeader = request.headers.get('Authorization') || '';
     const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+    if(url.searchParams.get('contract')==='1'){
+      if(url.searchParams.get('scope')!=='customer')return resp400(cors,'請指定客戶訂單範圍。');
+      return Response.json({orderEvidenceVersion:1,customerFeed:true},{headers:{...cors,'Cache-Control':'no-store'}});
+    }
     const orderNoFilter = cleanText(url.searchParams.get('orderNo'));
     const customerFilter = cleanText(url.searchParams.get('customerName')).toLowerCase();
     const limit = Math.min(500, Math.max(1, Number(url.searchParams.get('limit') || 200)));
@@ -2478,7 +2584,7 @@ async function erpB2bOrderList(request, env, cors) {
     if(identities)await identities;
     const mesPartial=pageRows.some(o=>workstationOpenStatuses.includes(o.status)&&(!o.mes||o.mes.material==='unknown'));
     return respOK(cors, { ok: true, source: 'notion', fetchedAt: taipeiISOString(), count: pageRows.length, orders: pageRows,
-      customerFeed,mesPartial,sourceCount:rows.length,truncated:!customerFeed&&rows.length>pageRows.length });
+      customerFeed,...(customerFeed?{orderEvidenceVersion:1}:{}),mesPartial,sourceCount:rows.length,truncated:!customerFeed&&rows.length>pageRows.length });
   } catch (error) {
     return resp500(cors, error.message);
   }

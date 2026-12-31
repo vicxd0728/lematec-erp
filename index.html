@@ -7152,8 +7152,9 @@ function openModal(type,data){
       <div style="margin-bottom:10px">
         <label style="font-size:0.625rem;color:var(--text2);display:block;margin-bottom:4px">國內客戶</label>
         <select class="inp" id="m_dom_cust"><option value="">— 選擇客戶 —</option>${domOpts}</select>
-        <div style="font-size:0.625rem;color:var(--text3);margin:6px 0;text-align:center">或</div>
-        <input class="inp" id="m_dom_manual" placeholder="手動輸入國內客戶名稱，例如：福桑、晶元、齊萌">
+        <input class="inp" id="m_dom_manual" style="margin-top:6px" placeholder="清單找不到時，填寫原單上的客戶全名" aria-label="原單上的國內客戶全名">
+        <label style="display:flex;align-items:center;gap:8px;min-height:44px"><input id="m_dom_pending" type="checkbox">客戶待核（尚無正式客編）</label>
+        <small>舊貿易商或手填名稱請勾選待核。訂單會保留，確認前不計入客戶回購。</small>
       </div>
     </div>
 
@@ -7231,6 +7232,9 @@ function openModal(type,data){
     <div id="orderNoRow" style="margin-bottom:10px">
       <label style="font-size:0.625rem;color:var(--text2);display:block;margin-bottom:5px">訂單號</label>
       <input class="inp" id="m_order_no" placeholder="國外 PI 會自動帶入；國內請輸入訂單號">
+      <label for="m_order_date" style="display:block;margin:10px 0 5px">客戶下單日期（必填）</label>
+      <input class="inp" id="m_order_date" type="date" required aria-describedby="orderDateHint">
+      <small id="orderDateHint">請依客戶原單填寫，請勿用 PI 日期或交期代填。</small>
     </div>
     <div id="dateRow" style="display:flex;gap:8px;margin-bottom:10px">
       <div style="flex:1"><label style="font-size:0.625rem;color:var(--text2);display:block;margin-bottom:5px">交期／預出貨日</label><input class="inp" type="date" id="m_date"></div>
@@ -9411,7 +9415,7 @@ async function loadCustomersOnly(){
     type:'overseas',
   })).filter(c=>c.name);
   let domesticCustomers=[];
-  const seenDom=new Map();
+  const seenDom=new Map(),formalNames=new Set();
   try{
     if(domestic.status==='rejected')throw domestic.reason;
     const domR=domestic.value;
@@ -9425,14 +9429,14 @@ async function loadCustomersOnly(){
       area:p.properties?.['地區']?.select?.name||'',
       type:'domestic',
       source:'custDomestic',
-    })).filter(c=>c.name).forEach(c=>{if(!seenDom.has(c.name))seenDom.set(c.name,c);});
+    })).filter(c=>c.name).forEach(c=>{formalNames.add(c.name);seenDom.set(c.id,c);});
   }catch(e){console.warn('國內客戶主檔載入失敗:',e);}
   try{
     if(trade.status==='rejected')throw trade.reason;
     const tradeR=trade.value;
     tradeR.forEach(p=>{
       const name=p.properties?.['客戶']?.select?.name||'';
-      if(!name||seenDom.has(name))return;
+      if(!name||formalNames.has(name)||seenDom.has(name))return;
       const code=p.properties?.['客編']?.select?.name||p.properties?.['客戶編號']?.select?.name||getRichText(p.properties,'客編','客戶編號')||'';
       seenDom.set(name,{
         id:'domtrade-'+name,
@@ -30464,6 +30468,11 @@ function extractPIResult(rows,piName){
   const allText=rows.flat().map(normText).filter(Boolean).join(' ');
   const piNo=getPIValueNearLabel(rows,/^(No\.?|PI\s*No\.?)[:：]?$/i) || extractPICodeCandidates(piName)[0] || '';
   const orderNo=extractPIOrderNo(piName,piNo);
+  // PI filenames, product codes and the PI number are search hints only.
+  const explicitBuyerCodes=[...new Set(rows.flatMap(row=>row.map((cell,i)=>{
+    const match=normText(cell).match(/^(?:客戶編號|客編|customer\s*(?:no\.?|code|number))\s*(?:[:：]\s*(.+))?$/i);
+    return match?normText(match[1]||row[i+1]||'').trim().toUpperCase():'';
+  })).filter(Boolean))];
   const codeCandidates=[...extractPICodeCandidates(piNo),...extractPICodeCandidates(piName),...extractPICodeCandidates(allText)];
   const dateRaw=getPIValueNearLabel(rows,/^Date[:：]?$/i);
   const piDate=dateRaw?dateRaw.replace(/Date[:：]?/i,'').trim().replace(/[./]/g,'-'):'';
@@ -30523,7 +30532,7 @@ function extractPIResult(rows,piName){
     const k=item.model+'|'+item.qty;
     if(!seen.has(k)){seen.add(k);dedup.push(item);}
   }
-  return {piNo:piNo||piName||'',orderNo,piDate,customerCodes:codeCandidates,customerCode:codeCandidates[0]||'',company,country,items:dedup};
+  return {piNo:piNo||piName||'',orderNo,piDate,explicitBuyerCodes,customerCodes:codeCandidates,customerCode:codeCandidates[0]||'',company,country,items:dedup};
 }
 
 function extractPIOrderNo(piName,piNo){
@@ -30537,28 +30546,17 @@ function extractPIOrderNo(piName,piNo){
 }
 
 function findPICustomer(codes){
-  const variants=(codes||[]).map(c=>String(c||'').toUpperCase()).filter(Boolean);
-  return customers.find(c=>(c.type==='overseas'||!c.type)&&variants.includes(String(c.code||'').toUpperCase()))||
-         customers.find(c=>(c.type==='overseas'||!c.type)&&variants.some(v=>String(c.code||'').toUpperCase().includes(v)||v.includes(String(c.code||'').toUpperCase())))||null;
+  const variants=new Set((codes||[]).map(c=>String(c||'').trim().toUpperCase()).filter(Boolean));
+  const hits=customers.filter(c=>c.type==='overseas'&&!c.temp&&variants.has(String(c.code||'').trim().toUpperCase()));
+  return hits.length===1?hits[0]:null;
 }
 
 async function ensurePICustomer(result){
-  const found=findPICustomer(result.customerCodes);
-  if(found){selectCust(found.id,found.code||'',found.name||'',found.type||'overseas');return found;}
-  const code=result.customerCode||result.piNo||'NEW-'+Date.now().toString().slice(-6);
-  const name=result.company||code;
-  const customer={
-    id:`pi-temp-${code}-${Date.now()}`,
-    name,
-    code,
-    region:result.country||countryFromPICode(code),
-    type:'overseas',
-    temp:true
-  };
-  customers.push(customer);
-  selectCust(customer.id,customer.code,customer.name,'overseas');
-  showToast(`✅ 已套用 PI 客戶 ${customer.code}，不寫入客戶總檔`,'ok');
-  return customer;
+  clearCustSelect();
+  const found=result.explicitBuyerCodes?.length===1?findPICustomer(result.explicitBuyerCodes):null;
+  if(found){selectCust(found.id,found.code,found.name,'overseas');return found;}
+  showToast('PI 客編未唯一對應，請核對原單，再從客戶清單選擇。','warn');
+  return null;
 }
 
 function getSelectedPIItems(){
@@ -30616,80 +30614,8 @@ function showMultiItems(items,piNo){
 // 批次建立 — 完全修正版，不用 inline JSON
 // ═══════════════════════════════════════════════
 async function submitMultiOrders(){
-  const cust=document.getElementById('m_cust')?.value;
-  const date=document.getElementById('m_date')?.value;
-  if(!cust){alert('請選擇客戶');return;}
-  if(!date){alert('請填入交期');return;}
-
-  // 從 data attribute 還原品項資料（避免 onclick 引號問題）
-  const div=document.getElementById('piMultiList');
-  if(!div||!div.dataset.items){alert('品項資料遺失，請重新讀取 PI');return;}
-  let items;
-  try{items=JSON.parse(decodeURIComponent(atob(div.dataset.items)));}
-  catch(e){alert('品項資料解析失敗：'+e.message);return;}
-  const piNo=div.dataset.pino||'';
-
-  const selected=[];
-  for(let i=0;i<items.length;i++){
-    const chk=document.getElementById('chk_'+i);const qtyEl=document.getElementById('qty_'+i);
-    if(chk?.checked&&qtyEl)selected.push({model:items[i].model,qty:parseInt(qtyEl.value)||items[i].qty});
-  }
-  if(!selected.length){alert('請至少勾選一個品項');return;}
-
-  // 顯示進度（不 closeModal）
-  const batchBtn=document.getElementById('batchBtn');
-  if(batchBtn){batchBtn.disabled=true;batchBtn.textContent='建立中，請勿關閉...';}
-  div.insertAdjacentHTML('afterend',`<div id="batchProgress" style="background:var(--bg3);border-radius:8px;padding:10px;margin-top:8px;font-size:0.75rem;color:var(--cyan)"><div class="spin" style="margin-right:6px"></div>正在建立 ${selected.length} 筆訂單...</div>`);
-
-  const prefix=`ORD-${todayStr().slice(2,7).replace('-','')}`;
-  let ok=0,fail=0,failList=[];
-
-  for(let i=0;i<selected.length;i++){
-    const item=selected[i];
-    const prog=document.getElementById('batchProgress');
-    if(prog)prog.innerHTML=`<div class="spin" style="margin-right:6px"></div>建立第 ${i+1}/${selected.length} 筆：${item.model}...`;
-    try{
-      let prodId='';
-      const ex=findMaterialByReference(item.model);
-      if(ex){prodId=ex.id;}
-      else{
-        const nm=await createPage(DB.materials,{
-          '料件名稱':{title:[{text:{content:item.model}}]},
-          '料件編號':{rich_text:[{text:{content:item.model}}]},
-          '類型':{select:{name:'成品'}},
-          '目前庫存':{number:100},
-          '安全庫存':{number:0}
-        });
-        prodId=nm.id;
-      }
-      const no=`${prefix}-${String(i+1).padStart(3,'0')}`;
-      await createPage(DB.orders,{
-        '訂單號':{title:[{text:{content:no}}]},
-        '客戶名稱':{select:{name:cust}},
-        '成品':{relation:[{id:prodId}]},
-        '訂購數量':{number:item.qty},
-        '交期':{date:{start:date}},
-        '狀態':{select:{name:'待領料'}},
-        '訂單類型':{select:{name:orderType}},
-        '業務備註':{rich_text:[{text:{content:note||(piNo?'PI: '+piNo:'')}}]},
-        ...(piNo?{'PI單號':{rich_text:[{text:{content:piNo}}]}}:{}),
-        ...(shipMethod?{'出貨方式':{select:{name:shipMethod}}}:{}),
-        ...(packageType?{'包裝方式':{select:{name:packageType}}}:{}),
-        ...(deliverAddr?{'送貨地':{rich_text:[{text:{content:deliverAddr}}]}}:{}),
-      });
-      ok++;
-    }catch(e){fail++;failList.push(item.model);console.error(item.model,e);}
-  }
-
-  await refreshAffectedData({core:true,label:'訂單資料已更新'});
-
-  const prog=document.getElementById('batchProgress');
-  if(prog)prog.innerHTML=`<span style="color:${ok===selected.length?'var(--green)':'var(--yellow)'}">
-    ✅ 成功 ${ok} 筆${fail?`，失敗 ${fail} 筆（${failList.join('、')}）`:''}
-  </span>
-  <br><button class="btn btn-ghost btn-sm" onclick="closeModal()" style="margin-top:8px">關閉</button>`;
-
-  showToast(`${ok===selected.length?'✅':'⚠'} 建立 ${ok}/${selected.length} 筆訂單`,ok===selected.length?'ok':'warn');
+  if(!getSelectedPIItems().length){showToast('請先勾選 PI 品項','warn');return;}
+  return submitNormalOrder(false);
 }
 
 // ═══════════════════════════════════════════════
@@ -31863,6 +31789,8 @@ function onCustCodeInput(v){
   const suggest=document.getElementById('custSuggest');
   const match=document.getElementById('custMatch');
   const hidden=document.getElementById('m_cust');
+  if(hidden)hidden.value='';
+  if(match)match.style.display='none';
   const codeMsg=document.getElementById('codeMsg');
   if(suggest) suggest.style.display='none';
   if(!v){if(codeMsg)codeMsg.textContent='';return;}
@@ -31870,7 +31798,7 @@ function onCustCodeInput(v){
     (c.code||'').toLowerCase().includes(v.toLowerCase())||
     ((c.type==='overseas'||!c.type)&&(c.name||'').toLowerCase().includes(v.toLowerCase()))
   ).slice(0,8);
-  if(!results.length){if(codeMsg)codeMsg.innerHTML='<span style="color:var(--amber)">⚠ 無符合客戶，可直接用於本訂單，不會寫入客戶總檔</span>';return;}
+  if(!results.length){if(codeMsg)codeMsg.innerHTML='<span style="color:var(--amber)">⚠ 無符合客戶，請先確認正式客編</span>';return;}
   if(suggest){
     suggest.style.display='';
     suggest.innerHTML=results.map(c=>`<div onclick="selectCust('${c.id}','${(c.code||'').replace(/'/g,"\\'")}','${(c.name||'').replace(/'/g,"\\'")}','${c.type||'overseas'}')"
@@ -31966,7 +31894,7 @@ function renderItems(){
   // 國外訂單品項區域初始化
   const row=document.getElementById('itemAddRow');
   if(!row) return;
-  row.innerHTML=`<div style="flex:1">
+  row.innerHTML=`<div style="flex:1 1 248px;min-width:0">
     <label style="font-size:0.625rem;color:var(--text2);display:block;margin-bottom:4px">訂購料號（成品／半成品／零件）</label>
     <div style="display:flex;gap:6px">
       <input data-find-choice enterkeyhint="search" class="inp" id="m_product_search" aria-controls="productSearchResults" placeholder="直接輸入料號/名稱，邊打邊篩選" oninput="filterProductList(this.value)" onfocus="filterProductList(this.value)" autocomplete="off">
@@ -32116,10 +32044,7 @@ async function fetchPIFromNotion(){
   btn.disabled=true; btn.textContent='⏳ 載入中...';
   list.style.display=''; list.innerHTML='<div style="padding:8px;font-size:0.75rem;color:var(--text3)">搜尋中...</div>';
   try{
-    let customer=selected||findPICustomer(codeCandidates);
-    if(!customer){
-      customer=customers.find(c=>(c.type==='overseas'||!c.type)&&String(c.code||'').toUpperCase().includes(queryCode.toUpperCase()));
-    }
+    const customer=selected||findPICustomer(codeCandidates);
     let files=[];
     if(customer?.id){
       files=await collectPIFilesFromPage(customer.id,0,customer.code||queryCode);
@@ -32297,10 +32222,12 @@ async function parsePIRows(rows, piName){
   try{
     const result=extractPIResult(rows,piName);
     if(!result.items.length) throw new Error('找不到品項料號與數量');
-    await ensurePICustomer(result);
-    if(result.orderNo&&document.getElementById('m_order_no')) document.getElementById('m_order_no').value=result.orderNo;
+    const orderDateInput=document.getElementById('m_order_date');
+    if(orderDateInput)orderDateInput.value='';
+    const buyer=await ensurePICustomer(result);
+    if(document.getElementById('m_order_no'))document.getElementById('m_order_no').value=result.orderNo||'';
     if(result.piNo&&document.getElementById('m_note')) document.getElementById('m_note').value='PI No: '+result.piNo;
-    // PI 日期是開單日，不當成交期；交期保留給使用者確認填寫。
+    // 客戶下單日期依原始訂單確認，與 PI 日期、出貨交期分開。
     result.items=result.items.map(item=>{
       const mat=findMaterialByReference(item.model);
       return mat?{...item,matId:mat.id,matchedCode:mat.code||mat.name||item.model}:item;
@@ -32313,7 +32240,7 @@ async function parsePIRows(rows, piName){
       if(mat) prodSel.value=mat.id;
       if(document.getElementById('m_qty')) document.getElementById('m_qty').value=first.qty||1;
     }
-    if(info) info.innerHTML=`✅ PI 解析完成：訂單 <b>${escapeHtml(result.orderNo||result.piNo||piName)}</b>，客戶 <b>${escapeHtml(result.customerCode||'已比對')}</b>，共 <b>${result.items.length}</b> 種品項。請確認交期後建立訂單。`;
+    if(info) info.innerHTML=`✅ PI 解析完成：訂單 <b>${escapeHtml(result.orderNo||result.piNo||piName)}</b>，客戶 <b>${escapeHtml(buyer?.code||'請從主檔選擇')}</b>，共 <b>${result.items.length}</b> 種品項。請確認客戶、下單日期與交期。`;
     return result.items;
   }catch(e){
     if(info) info.textContent='❌ PI 解析失敗：'+e.message;
@@ -32332,13 +32259,14 @@ async function submitNormalOrder(isDomestic){
   if(window._normalOrderCreateBlocked){showToast('上次訂單有已建立或結果未確認的品項；請先核對訂單清單，避免重複建單','warn',8000);return;}
   const btn=document.getElementById('orderSubmitBtn');
   const domSel=document.getElementById('m_dom_cust');
-  const domManual=(document.getElementById('m_dom_manual')?.value||'').trim();
   const custId = isDomestic ? domSel?.value : document.getElementById('m_cust')?.value;
   const selectedCust = customers.find(c=>c.id===custId);
-  const custName = isDomestic
-    ? (domManual || selectedCust?.name || domSel?.options[domSel?.selectedIndex]?.dataset?.name || domSel?.options[domSel?.selectedIndex]?.text?.replace(/\s*\([^)]*\)\s*$/,'') || '')
-    : (selectedCust?.name || (document.getElementById('m_newcust_name')?.value||'').trim() || '');
-  const custCode = selectedCust?.code || '';
+  const manualName=isDomestic?String(document.getElementById('m_dom_manual')?.value||'').trim():'';
+  const pendingBuyer=isDomestic&&document.getElementById('m_dom_pending')?.checked===true;
+  if(manualName&&custId){showToast('清單和手填名稱請擇一，避免選錯客戶。','warn');return;}
+  const custName=manualName||String(selectedCust?.name||'').trim();
+  const custCode=String(selectedCust?.code||'').trim();
+  const orderDate=document.getElementById('m_order_date')?.value||'';
   const productId=document.getElementById('m_product')?.value;
   const productInput=(document.getElementById('m_product_search')?.value||'').trim();
   const qty=Number(document.getElementById('m_qty')?.value);
@@ -32349,9 +32277,22 @@ async function submitNormalOrder(isDomestic){
   const manualOrderNo=(document.getElementById('m_order_no')?.value||'').trim();
   const piItems=!isDomestic?getSelectedPIItems():[];
   const manualItems=[...(window._normalOrderItems||[])];
-  const piNo=document.getElementById('piMultiList')?.dataset?.pino||'';
+  const piNo=isDomestic?'':document.getElementById('piMultiList')?.dataset?.pino||'';
 
-  if(!custName){showToast(isDomestic?'請選擇或手動輸入國內客戶':'請選擇或輸入國外客戶','warn');return;}
+  if(!custName||/選擇(?:國內|國外)?客戶/.test(custName)){showToast('請從清單選擇客戶','warn');return;}
+  const kind=isDomestic?'domestic':'overseas';
+  if(/^999TTT$/i.test(custName)){showToast('999TTT 尚未確認歸屬，請核對正式客戶。','warn');return;}
+  if(pendingBuyer&&(selectedCust&&selectedCust.source!=='domesticTrade'||customers.some(c=>c.type==='domestic'&&c.source==='custDomestic'&&c.code&&c.name===custName))){
+    showToast('已有正式客戶，請取消待核並選取正確主檔。','warn');return;
+  }
+  if(!pendingBuyer&&(!selectedCust||selectedCust.type!==kind||selectedCust.temp||selectedCust.source==='domesticTrade'||
+     !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(custId)||!custCode||custCode.toUpperCase()==='999TTT'||
+     customers.filter(c=>c.type===kind&&!c.temp&&c.source!=='domesticTrade'&&c.code===custCode).length!==1)){
+    showToast(isDomestic?'請選擇正式客戶。舊貿易商或手填名稱請勾選「客戶待核」。':'客編尚未唯一對應正式客戶，請先核對客戶主檔再建單。','warn');return;
+  }
+  if(!/^\d{4}-\d\d-\d\d$/.test(orderDate)||!Number.isFinite(Date.parse(orderDate))||new Date(orderDate).toISOString().slice(0,10)!==orderDate){
+    showToast('請依客戶原單填寫有效的下單日期','warn');return;
+  }
   if(!deadline){showToast('請填入交期','warn');return;}
   if(!manualOrderNo){showToast('請輸入訂單號，或先讀取 PI 自動帶入','warn');return;}
   if(manualItems.length&&(productId||productInput)){showToast('目前輸入的料號尚未加入清單，請先按「＋ 加入品項」或清空該欄','warn');return;}
@@ -32378,7 +32319,7 @@ async function submitNormalOrder(isDomestic){
     let ok=0,fail=0,failList=[],unknown=false,unattempted=0;
     for(let i=0;i<buildItems.length;i++){
       const item=buildItems[i];
-      let writeAttempted=false;
+      let writeAttempted=false,rejected=false;
       let actionReceiptId='';
       try{
         const mat=item.matId?mats.find(m=>m.id===item.matId):await ensureOrderProduct(item.model);
@@ -32386,7 +32327,12 @@ async function submitNormalOrder(isDomestic){
         const orderNo=manualOrderNo;
         const props={
           '訂單號':    {title:[{text:{content:orderNo}}]},
-          '客戶名稱':  {select:{name:(!isDomestic&&(custCode||selectedCust?.code))||custName||'未知'}},
+          '客戶名稱':  {select:{name:isDomestic?custName:custCode}},
+        '下單日期':  {date:{start:orderDate}},
+        ...(!pendingBuyer?{
+          '客戶編號':  {rich_text:[{text:{content:custCode}}]},
+          '客戶主檔ID':{rich_text:[{text:{content:custId}}]}
+        }:{}),
           '訂購數量':  {number:Number(item.qty)},
           '狀態':      {select:{name:'待領料'}},
           '訂單類型':  {select:{name:orderType}},
@@ -32402,19 +32348,21 @@ async function submitNormalOrder(isDomestic){
         const measureOrder=globalThis.erpUsage?.begin('orderCreate');
         let created;
         try{
-          created=await notionAPI('POST','pages',{parent:{database_id:DB.orders},properties:props});
+          created=await notionAPI('POST','pages',{parent:{database_id:DB.orders},properties:props},pendingBuyer?'domestic_customer_pending':'');
           measureOrder?.(created?.id&&created.object!=='error'?'successes':'unknown');
         }catch(e){measureOrder?.('unknown');throw e;}
+        rejected=created?.object==='error'&&created.code==='order_rejected_before_write';
         if(created?.object==='error'||!created?.id)throw new Error(created?.message||'訂單資料庫未確認建立成功');
         if(actionReceiptId)window.erpActionReceipts.mark(actionReceiptId,'accepted');
         ok++;
         try{logUserAction('建立訂單',orderNo,`${custName||'未知'} ${mat?.code||mat?.name||''} x ${Number(item.qty)||1}`,ROLE);}catch(e){console.warn('訂單操作紀錄待補：',e);}
       }catch(itemErr){
-        if(writeAttempted&&actionReceiptId)window.erpActionReceipts.mark(actionReceiptId,'uncertain');
+        if(rejected&&actionReceiptId)window.erpActionReceipts.dismiss(actionReceiptId);
+        else if(writeAttempted&&actionReceiptId)window.erpActionReceipts.mark(actionReceiptId,'uncertain');
         fail++;
         failList.push(`${item.model||product?.code||'未知料號'}（${itemErr.message||'建立失敗'}）`);
         console.error('建立訂單品項失敗:',item,itemErr);
-        if(writeAttempted){unknown=true;unattempted=buildItems.length-i-1;break;}
+        if(writeAttempted){unknown=!rejected;unattempted=buildItems.length-i-1;break;}
       }
     }
     if(unknown||(ok>0&&ok<buildItems.length))window._normalOrderCreateBlocked=true;
@@ -32427,7 +32375,7 @@ async function submitNormalOrder(isDomestic){
     else{
       if(status&&document.getElementById('normalOrderCreateStatus')===status){status.style.display='block';status.textContent=`訂單 ${manualOrderNo} 已確認建立 ${ok}/${buildItems.length} 筆。${unknown?'有一筆建立結果未確認；':'有品項未建立；'}${unattempted?`後續 ${unattempted} 筆未送出。`:''}\n${failList.join('\n')}\n${window._normalOrderCreateBlocked?'請先核對訂單清單；此表單已停止重複送出。':'表單已保留，可修正後重試。'}`;}
     }
-    showToast(`${fail||refreshError?'⚠':'✅'} 建立 ${ok}/${buildItems.length} 筆訂單${fail?'，未完成：'+failList.join('、'):''}${unknown?'；建立結果未確認，後續品項已停止送出，請先核對':''}${refreshError?'；訂單已建立，但列表更新失敗，請重新整理確認：'+refreshError:''}`,fail||refreshError?'warn':'ok',9000);
+    showToast(`${pendingBuyer&&ok?'國內客戶待核，暫不計入回購。':''}${fail||refreshError?'⚠':'✅'} 建立 ${ok}/${buildItems.length} 筆訂單${fail?'，未完成：'+failList.join('、'):''}${unknown?'；建立結果未確認，後續品項已停止送出，請先核對':''}${refreshError?'；訂單已建立，但列表更新失敗，請重新整理確認：'+refreshError:''}`,fail||refreshError?'warn':'ok',9000);
   }catch(e){showToast('❌ 尚未建立訂單：'+e.message,'err'); if(btn){btn.disabled=false;btn.textContent='📋 建立訂單';}}
   finally{window._normalOrderCreateRunning=false;if(cancel)cancel.disabled=false;}
 }
@@ -32741,6 +32689,12 @@ function switchOrderTab(type){
   const itemAddRow = document.getElementById('itemAddRow');
   const dateRow    = document.getElementById('dateRow');
   const orderNoRow = document.getElementById('orderNoRow');
+  const day=document.getElementById('m_order_date');
+  if(day){
+    if(day.dataset.kind!==type)day.value='';
+    day.dataset.kind=type;
+    day.disabled=type==='sfg'||type==='shopee';
+  }
   if(itemAddRow) itemAddRow.style.display = (type==='sfg'||type==='shopee')?'none':'flex';
   if(dateRow)    dateRow.style.display    = (type==='sfg'||type==='shopee')?'none':'';
   if(orderNoRow) orderNoRow.style.display = (type==='sfg'||type==='shopee')?'none':'';

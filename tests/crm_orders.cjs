@@ -6,6 +6,10 @@ async function setup(t){
  let patches=0;
  global.fetch=async(url,opts={})=>{
    const u=new URL(url);
+   if(u.pathname==='/v1/databases/19fff6f4-24bb-80fe-b265-c62fa39c814c/query'){
+     const properties={Name:{title:[{plain_text:'QA'}]},'客戶編號':{rich_text:[{plain_text:'2602QA001'}]}};
+     return Response.json({results:[{object:'page',id:order.customerId,parent:{database_id:u.pathname.split('/')[3]},properties}],has_more:false});
+   }
    if(u.pathname.endsWith('/query'))return Response.json({results:pages,has_more:false});
    if(u.pathname==='/v1/pages'&&opts.method==='POST'){
      await new Promise(resolve=>setTimeout(resolve,10));
@@ -26,20 +30,100 @@ async function setup(t){
     const res=await f.send(new Request('https://erp.invalid/api/orders/'+path,{method:'POST',headers:{Authorization:'Bearer fixture','X-ERP-Role':role,'Content-Type':'application/json'},body:JSON.stringify(body)}));
     return {status:res.status,data:await res.json()};
  };
- const order={orderNo:'QA-SYNC',productPageId:f.source.productId,quantity:10,customerName:'QA',deadline:'2026-01-02',unitPrice:10,note:'A'};
+ const order={orderNo:'QA-SYNC',productPageId:f.source.productId,quantity:10,customerName:'QA',customerId:id(),customerNumber:'2602QA001',orderDate:'2025-12-31',deadline:'2026-01-02',unitPrice:10,note:'A'};
  const create=(changes={},artifactId='X',appendLine=false)=>post('create',{order:{...order,...changes},artifactId,appendLine});
  const ship=(row)=>({operation:'update-status',operationId:id(),orderId:row.id,orderNo:order.orderNo,
    humanConfirmed:true,expectedStatus:'待出貨',status:'已完成',expectedUpdatedAt:row.last_edited_time,shipDate:'2026-01-02'});
- return {f,post,pages,create,ship,patches:()=>patches};
+ return {f,post,pages,create,ship,order,patches:()=>patches};
 }
 module.exports=setup;
 if(require.main===module){
+ test('ERP proxy checks both Notion parent IDs, rejects ambiguous and mismatched buyers, excludes assembly and Shopee',async t=>{
+   const {order,f,pages}=await setup(t);
+   const previous=global.fetch;
+   const domestic='987033cc-2ce6-48d3-9557-ed936dd42904';
+   let duplicates=false;
+   global.fetch=async(url,opt)=>{
+     if(new URL(url).pathname==='/v1/databases/'+domestic+'/query'){
+       const page={object:'page',id:order.customerId,parent:{database_id:domestic},
+         properties:{'客戶名稱':{title:[{plain_text:'QA'}]},'客戶編號':{rich_text:[{plain_text:'K0001'}]}}};
+       return Response.json({results:duplicates?[page,{...page,id:id()}]:[page],has_more:false});
+     }
+     return previous(url,opt);
+   };
+   const rich=content=>({rich_text:[{text:{content}}]});
+   const fields={'訂單類型':{select:{name:'國內'}},'客戶名稱':{select:{name:'QA'}},'客戶主檔ID':rich(order.customerId),'客戶編號':rich('K0001'),'下單日期':{date:{start:'2024-02-29'}}};
+   const send=async(properties,parent={database_id:'50b7ce68-437e-431f-9a4f-a0d0d65a7b25'},scope='')=>{
+     const res=await f.send(new Request('https://erp.invalid/api/notion',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
+       token:'fixture',role:'sales',method:'POST',endpoint:'pages',scope,body:{parent,properties}
+     })}));
+     return res.status;
+   };
+   assert.equal(await send({...fields,'下單日期':undefined}),400);
+   assert.equal(await send({...fields,'客戶主檔ID':rich(id())},{data_source_id:'bf774ae7-f7a8-4748-978f-2b3da11bd8b1'}),400);
+   assert.equal(await send({...fields,'客戶名稱':{select:{name:'— 選擇國內客戶 —'}}}),400);
+   duplicates=true;assert.equal(await send(fields),400);assert.equal(pages.length,0);
+   duplicates=false;assert.equal(await send(fields),200);
+   for(const name of ['半成品','蝦皮'])assert.equal(await send({'訂單類型':{select:{name}}}),200);
+   assert.equal(pages.length,3);
+   const pending='domestic_customer_pending';
+   const noId={'訂單類型':{select:{name:'國內'}},'客戶名稱':{select:{name:'原單名稱 (A0001)'}},'下單日期':fields['下單日期']};
+   assert.equal(await send(noId),400);
+   assert.equal(await send(fields,undefined,pending),400);
+   assert.equal(await send({...noId,'訂單類型':{select:{name:'國外'}}},undefined,pending),400);
+   assert.equal(await send(noId,undefined,pending),200);assert.equal(pages.length,4);
+   assert.ok(!('客戶主檔ID' in pages[3].properties));
+
+ });
+ test('CRM new orders require a valid original day, number and verified master before claim',async t=>{
+  const {pages,create}=await setup(t);
+  for(const change of [{orderDate:''},{orderDate:'2026-02-29'},{customerId:id()},{customerName:'Other'},{customerNumber:'999TTT'},{customerNumber:'2602QA002'},
+    {customerId:undefined,customerNumber:undefined,orderDate:undefined}]){
+    const response=await create(change);
+    assert.equal(response.status,400);assert.equal(response.data.code,'order_rejected_before_write');assert.equal(pages.length,0);
+  }
+  assert.equal((await create()).status,200);
+  assert.equal(pages.length,1);assert.equal(pages[0].properties['下單日期'].date.start,'2025-12-31');
+ });
+ test('a 200 with missing evidence is not a receipt, retry only reconciles the existing line',async t=>{
+   const {pages,create,order}=await setup(t);
+   const read=global.fetch;
+   global.fetch=async(url,opt)=>{
+     const res=await read(url,opt);
+     if(new URL(url).pathname!=='/v1/pages')return res;
+     const body=await res.json();delete body.properties['下單日期'];return Response.json(body);
+   };
+   assert.equal((await create()).status,502);
+   assert.equal(pages.length,1);
+   const recovered=await create();
+   assert.equal(recovered.status,200);assert.equal(recovered.data.idempotent,true);
+   assert.equal(recovered.data.orderDate,order.orderDate);assert.equal(pages.length,1);
+ });
+ test('same ID with or without dashes is one request, legacy receipt recovery never creates',async t=>{
+  const {pages,order,create}=await setup(t);
+  const receipt=await create({customerId:order.customerId.replaceAll('-','').toUpperCase()});
+  assert.equal(receipt.status,200);assert.equal(receipt.data.orderEvidenceVersion,1);
+  assert.equal(receipt.data.legacyReceipt,false);
+  for(const key of ['customerId','customerNumber','orderDate'])assert.equal(receipt.data[key],order[key]);
+  assert.equal(pages[0].properties['客戶主檔ID'].rich_text[0].text.content,order.customerId);
+  assert.equal((await create()).data.idempotent,true);
+  const old={customerId:undefined,customerNumber:undefined,orderDate:undefined};
+  assert.equal((await create(old,'legacy')).status,409);
+  for(const key of ['客戶主檔ID','客戶編號','下單日期'])delete pages[0].properties[key];
+  const replay=await create(old,'legacy');
+  assert.equal(replay.status,200);assert.equal(replay.data.orderId,pages[0].id);
+  assert.equal(replay.data.idempotent,true);assert.equal(replay.data.legacyReceipt,true);
+  for(const key of ['customerId','customerNumber','orderDate'])assert.equal(replay.data[key],null);
+  assert.equal((await create({},'legacy')).status,409);
+  assert.equal(pages.length,1);
+ });
  test('concurrent duplicate, lost receipt, changed contents and explicit sibling',async t=>{
   const {pages,create}=await setup(t);
   const pair=await Promise.all([create(),create()]);
   assert.equal(pages.length,1);assert.ok(pair.some(r=>r.status===200));
   assert.equal((await create()).data.orderId,pages[0].id);
   for(const change of [{unitPrice:29},{note:'B'},{orderNo:'changed'},{quantity:1}])assert.equal((await create(change)).status,409);
+  assert.equal((await create({orderDate:'2025-12-30',productPageId:id()},'other',true)).status,409);
   const sibling={productPageId:id()};
   assert.equal((await create(sibling,'Y')).status,409);
   assert.equal((await create(sibling,'Y',true)).status,200);
