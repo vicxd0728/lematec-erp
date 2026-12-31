@@ -45,7 +45,13 @@ for(const [name,width,height] of [['desktop',1440,960],['phone',390,844],['table
    setAnalyticsView('usage');
  });
  assert.equal(await p.locator('#analytics-tab-usage,erp-usage-report').count(),0);
- await p.evaluate(()=>{ROLE='vic';document.getElementById('mainContent').innerHTML=renderAnalytics();});
+ // The business report may resolve after Vic has started filtering usage.
+ await p.evaluate(()=>{
+   ROLE='vic';
+   loadCoreEssentials=loadCorders=loadStockLog=async()=>{};
+   loadAnalyticsFormalMovements=()=>new Promise(done=>window.finishBusiness=done);
+   renderTab('analytics');
+ });
  await p.locator('#analytics-tab-usage').click();
  const node=sel=>p.locator('erp-usage-report').locator(sel);
  await node('.rank').first().waitFor();
@@ -54,6 +60,13 @@ for(const [name,width,height] of [['desktop',1440,960],['phone',390,844],['table
  const excess=await node('#out').evaluate(e=>e.scrollWidth-e.clientWidth);
  assert.ok(excess<3,'overflow '+excess);
  if(out)await p.screenshot({path:path.join(out,name+'.png')});
+ await p.evaluate(async()=>{
+   const el=document.querySelector('erp-usage-report');
+   window.finishBusiness([]);
+   await new Promise(resolve=>setTimeout(resolve,0));
+   renderTab('analytics');
+   if(el!==document.querySelector('erp-usage-report'))throw Error('report replaced');
+ });
  await node('#more').click();await node('#sort').selectOption('slow');
  assert.match(await node('.rank').first().innerText(),/現場報工/);
  await node('[data-id="orders"]').click();assert.match(await node('#detail').innerText(),/重取回執 1/);

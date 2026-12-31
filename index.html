@@ -14706,7 +14706,7 @@ function setAnalyticsView(view){
   if(view==='usage'?typeof ROLE==='undefined'||ROLE!=='vic':!ANALYTICS_VIEWS.includes(view))return;
   window._analyticsView=view;
   if(CURRENT_TAB==='analytics'){
-    if(view!=='usage'&&(window._analyticsLoading||!window._analyticsLoadAttempted)){
+    if(view!=='usage'&&window._analyticsLoading){
       renderTab('analytics');
       return;
     }
