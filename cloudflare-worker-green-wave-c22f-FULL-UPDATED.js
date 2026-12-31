@@ -2346,6 +2346,81 @@ async function guardedCrmCreate(owner,{item:order,key,signature,token,claim,appe
   finally{owner.creating=false;}
 }
 
+// Customer scope only. Keep reference dates, UI labels and Notion select-option
+// IDs out of the CRM order-date and customer-page identities.
+function customerOrderEvidence(props) {
+  const dateKeys=['下單日期','下單日','訂單日期','訂購日期'];
+  const dates=dateKeys.filter(key=>props[key]?.date?.start);
+  const date=dates.length?props[dates[0]].date.start:null;
+  const valid=date&&/^\d{4}-\d{2}-\d{2}$/.test(date)&&Number.isFinite(Date.parse(date))&&
+    new Date(date).toISOString().slice(0,10)===date&&dates.every(key=>
+      props[key].type==='date'&&!props[key].date.end&&props[key].date.start===date);
+  const type=cleanText(props['訂單類型']?.select?.name).toLowerCase();
+  const label=cleanText(props['客戶名稱']?.select?.name);
+  const overseas=['國外','overseas'].includes(type);
+  const domestic=['國內','domestic'].includes(type);
+  // The foreign create form persists the original number in the select label.
+  // Taiwan trade labels may contain an unverified parenthesised legacy code.
+  const isNumber=(overseas&&/^\d{2}0[12][A-Z]{2,3}\d{3}$/.test(label)) ||
+    (domestic&&/^[A-Z]\d{4}$/.test(label));
+  const number=isNumber?label:null;
+  const possible=domestic?label.match(/^(?:[^()（）]+)(?:\(([A-Z]\d{4})\)|（([A-Z]\d{4})）)$/):null;
+  return {
+    orderDate:valid?date:null,orderDateSource:valid?dates[0]:null,
+    orderDateGap:valid?null:dates.length?'invalid_or_conflicting_date':'missing_order_date',
+    customerId:null,customerIdSource:null,
+    customerNumber:number,customerNumberSource:number?'客戶名稱.select.name':null,
+    customerNumberCandidate:possible?.[1]||possible?.[2]||null,
+    customerIdGap:number?'master_unavailable':possible?'unverified_label':'missing_customer_number'
+  };
+}
+
+// One bounded projected lookup per master, concurrent with the MES read. Never
+// reuse a directory across callers. Incomplete responses cannot prove uniqueness.
+async function enrichCustomerOrders(rows,token) {
+  const sources=[
+    {kind:'overseas',db:'19fff6f4-24bb-80fe-b265-c62fa39c814c',field:'%5DciP'},
+    {kind:'domestic',db:'987033cc-2ce6-48d3-9557-ed936dd42904',field:'~%7B%5D~'}
+  ];
+  const signal=AbortSignal.timeout(4000);
+  await Promise.all(sources.map(async ({kind,db,field})=>{
+    const target=rows.filter(row=>row.customerNumber&&
+      (kind==='overseas'?/^\d/.test(row.customerNumber):/^[A-Z]/.test(row.customerNumber)));
+    const numbers=[...new Set(target.map(row=>row.customerNumber))];
+    try{
+      for(let i=0;i<numbers.length;i+=80){
+        const chunk=numbers.slice(i,i+80);
+        const matches=new Map(chunk.map(n=>[n,new Set()]));
+        const filter={or:chunk.map(equals=>({property:'客戶編號',rich_text:{equals}}))};
+        const response=await fetch('https://api.notion.com/v1/databases/'+db+'/query?filter_properties='+field,{
+          method:'POST',signal,headers:{Authorization:'Bearer '+token,'Notion-Version':'2022-06-28','Content-Type':'application/json'},
+          body:JSON.stringify({filter,page_size:100})
+        });
+        if(!response.ok)return;
+        const data=await response.json();
+        if(!Array.isArray(data.results)||data.has_more!==false||data.next_cursor)return;
+        for(const page of data.results){
+          const code=page?.properties?.['客戶編號'];
+          if(page?.object!=='page'||page.archived||page.in_trash||!isUuid(page.id)||
+             canonicalNotionId(page.parent?.database_id)!==canonicalNotionId(db)||
+             code?.type!=='rich_text'||!Array.isArray(code.rich_text))return;
+          const raw=code.rich_text.map(r=>r.plain_text).join('');
+          if(!matches.has(raw))return;
+          matches.get(raw).add(page.id.toLowerCase());
+        }
+        for(const row of target){
+          const ids=matches.get(row.customerNumber);
+          if(!ids)continue;
+          if(ids.size!==1){row.customerIdGap=ids.size?'ambiguous_customer_number':'customer_not_found';continue;}
+          row.customerId=ids.values().next().value;
+          row.customerIdSource=kind+'.客戶編號';
+          row.customerIdGap=null;
+        }
+      }
+    }catch{/* preserve original rows and the explicit lookup gap */}
+  }));
+}
+
 async function erpB2bOrderList(request, env, cors) {
   try {
     if (!(await erpClientAuthorized(request))) return unauthorizedErpClient(cors);
@@ -2367,6 +2442,7 @@ async function erpB2bOrderList(request, env, cors) {
         id: page.id,
         orderNo: cleanText(props['訂單號']?.title?.map(x=>x.plain_text??x.text?.content).join('')),
         customerName: cleanText(props['客戶名稱']?.select?.name),
+        ...(customerFeed?customerOrderEvidence(props):{}),
         quantity: Number(props['訂購數量']?.number || 0),
         unitPrice: props['產品單價']?.number ?? null,
         deadline: cleanText(props['交期']?.date?.start),
@@ -2384,6 +2460,7 @@ async function erpB2bOrderList(request, env, cors) {
     const ids=new Set(candidates.filter(o=>o&&['overseas','domestic'].includes(o.kind)).map(o=>o.id));
     // CRM already renders progressively. Do not truncate open orders or their history before classification.
     const pageRows=customerFeed?rows.filter(r=>ids.has(r.id.toLowerCase())):rows.slice(0,limit);
+    const identities=customerFeed?enrichCustomerOrders(pageRows,token):null;
     // Do not delay the existing customer feed indefinitely if the optional projection is offline.
     let timer;
     try{
@@ -2398,6 +2475,7 @@ async function erpB2bOrderList(request, env, cors) {
       }
     }catch{/* ERP order data stays available without MES. */}
     finally{clearTimeout(timer);}
+    if(identities)await identities;
     const mesPartial=pageRows.some(o=>workstationOpenStatuses.includes(o.status)&&(!o.mes||o.mes.material==='unknown'));
     return respOK(cors, { ok: true, source: 'notion', fetchedAt: taipeiISOString(), count: pageRows.length, orders: pageRows,
       customerFeed,mesPartial,sourceCount:rows.length,truncated:!customerFeed&&rows.length>pageRows.length });

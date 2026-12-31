@@ -27,10 +27,10 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
     main.innerHTML=renderOrders();
     const input=document.querySelector('#ordSearchQ');
     input.value='ｑＡ-１２３';input.dispatchEvent(new Event('input',{bubbles:true}));
-    document.querySelector('[data-find-for=ordSearchQ]').click();
+    document.querySelector('#orderSubmitSearch').click();
     const start=performance.now();
-    while(input.isConnected&&performance.now()-start<2000)await new Promise(requestAnimationFrame);
-    if(document.querySelector('#ordSearchQ').dataset.findTotal!=='1')throw Error('real submit count');
+    while(input.getAttribute('aria-busy')==='true'&&performance.now()-start<2000)await new Promise(requestAnimationFrame);
+    if(input!==document.querySelector('#ordSearchQ')||input.getAttribute('aria-busy')!=='false'||input.dataset.findTotal!=='1')throw Error('real submit count');
     await new Promise(requestAnimationFrame);
     const el=document.createElement('input');main.replaceChildren(el);
     const data=Array.from({length:20000},(_,i)=>'SKU-'+i);

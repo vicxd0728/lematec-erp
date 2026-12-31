@@ -1205,7 +1205,12 @@ td{font-size:16px;padding:16px 17px;}
 .order-nav-link{flex:none;align-self:center;min-height:38px;}
 .order-action-head{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:15px 17px;border-bottom:1px solid rgba(148,163,184,.16);background:var(--bg2);}
 .order-toolbar{display:grid;grid-template-columns:minmax(220px,1fr) auto auto auto auto;gap:9px;padding:14px 16px;align-items:center;}
-.order-search-wrap{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;}
+.order-search-wrap{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:6px;align-items:center;}
+.order-search-wrap .btn{min-height:44px}
+#orderClearSearch[hidden]{display:none}
+.order-search-wrap #ordSearchQ{min-height:44px;min-width:0;width:100%;font-size:16px}
+.order-search-wrap #orderQueryHint{grid-column:1/-1;min-height:1.35em;color:var(--text2);font-size:.8rem}
+#orderResults{display:flex;flex-direction:column;gap:14px;min-width:0}
 .order-status-chips{display:flex;gap:8px;flex-wrap:wrap;padding:0 16px 14px;}
 .order-status-chip{min-height:38px;border-radius:999px;border:1px solid rgba(170,194,180,.16);background:var(--bg2);color:var(--text2);font-size:14px;font-weight:800;padding:7px 13px;cursor:pointer;}
 .order-status-chip.active{background:rgba(45,212,191,.16);border-color:rgba(94,234,212,.45);color:var(--cyan2);}
@@ -2040,7 +2045,6 @@ html[data-theme="warm"] #themePanel{
   .note-actions .btn-sm{width:100%;min-width:0}
   .note-action-bar-label{display:block;grid-column:1/-1;color:var(--text3);font-size:.72rem;font-weight:800;letter-spacing:.08em;text-transform:uppercase}
   .order-toolbar{grid-template-columns:1fr;padding:12px}
-  .order-search-wrap{grid-template-columns:1fr}
   .order-nav-bar{gap:3px;padding:3px}
   .order-nav-tabs{gap:0}
   .order-nav-tabs button{min-height:44px;padding:6px 2px!important;font-size:.69rem!important;line-height:1.2}
@@ -8802,6 +8806,15 @@ function shouldDelayAutoSync(){
 for(const type of ['compositionstart','compositionend','keydown']){
   document.addEventListener(type,event=>{
     const input=event.target;
+    if(input?.id==='ordSearchQ'){
+      if(type==='compositionstart')orderCompositionStart(input);
+      if(type==='compositionend'){
+        input._composing=false;
+        input.dataset.composing='0';
+        queueOrderSearch(input);
+      }
+      return;
+    }
     if(!['pickingSearch','inboundSearch','fullBomAuditSearch'].includes(input?.id))return;
     if(type==='compositionstart'){
       input._composing=true;
@@ -10330,16 +10343,30 @@ function getOrderSearchDraft(){
 }
 function setOrderSearchDraft(value){
   window._ORDER_SEARCH_DRAFT=String(value||'');
-  const hint=typeof document!=='undefined'&&document.getElementById?.('orderQueryHint');
-  if(hint)hint.textContent=window._ORDER_SEARCH_DRAFT.trim()!==getOrderFilters().q?'按 Enter 或「搜尋」更新結果':'';
+}
+function orderCompositionStart(input){
+  input._composing=true;
+  input.dataset.composing='1';
+  clearTimeout(window._orderFilterTimer);
+  if(window._orderFilterFrame)cancelAnimationFrame(window._orderFilterFrame);
+  setOrderSearchBusy(input,'輸入中…');
+}
+function queueOrderSearch(input,event){
+  if(input._composing||event?.isComposing)return;
+  setOrderSearchDraft(input.value);
+  updateOrderFilter('q',input.value.trim(),'ordSearchQ',input.value.trim()?110:0);
 }
 function applyOrderSearch(value){
-  globalThis.erpUsage?.click('orderSearch');
-  const v=value!==undefined?value:(document.getElementById('ordSearchQ')?.value||'');
+  const input=document.getElementById('ordSearchQ');
+  if(input?._composing)return;
+  globalThis.erpUsage?.click?.('orderSearch');
+  const v=value!==undefined?value:(input?.value||'');
   setOrderSearchDraft(v);
   updateOrderFilter('q',String(v||'').trim(),'ordSearchQ');
 }
 function clearOrderSearch(){
+  const input=document.getElementById('ordSearchQ');
+  if(input){input.value='';input.focus({preventScroll:true});}
   setOrderSearchDraft('');
   updateOrderFilter('q','','ordSearchQ');
 }
@@ -10443,39 +10470,59 @@ function clearStockLogSearch(){
   f.page=1;
   renderTab('stocklog');
 }
-function updateOrderFilter(key,value,focusId=''){
+function updateOrderFilter(key,value,focusId='',delay=0){
   const f=getOrderFilters();
   if(key==='q')delete f.sourceOrderId;
   f[key]=value;
+  if(window._orderFilterFrame)cancelAnimationFrame(window._orderFilterFrame);
+  clearTimeout(window._orderFilterTimer);
+  if(!focusId){if(CURRENT_TAB==='orders')renderTab('orders');return;}
+  const input=document.getElementById(focusId);
+  const owner=typeof TOKEN==='undefined'?null:TOKEN,role=typeof ROLE==='undefined'?null:ROLE;
+  const record=globalThis.erpUsage?.searchTimer?.();
   const render=()=>{
-    if(CURRENT_TAB!=='orders')return;
-    renderTab('orders');
-    if(focusId){
-      setTimeout(()=>{
-        if(CURRENT_TAB!=='orders')return;
-        const el=document.getElementById(focusId);
-        if(!el) return;
-        el.focus();
-        try{
-          const pos=el.value.length;
-          el.setSelectionRange(pos,pos);
-        }catch(_){}
-      },0);
+    if(CURRENT_TAB!=='orders'||getOrderFilters()!==f||f.q!==value)return;
+    if((typeof TOKEN!=='undefined'&&owner!==TOKEN)||(typeof ROLE!=='undefined'&&role!==ROLE))return;
+    if(!input?.isConnected||input._composing||document.getElementById(focusId)!==input)return;
+    // Keep the native field, keyboard and caret in place. Recompute all dependent
+    // counts and rows from one snapshot, without triggering a history fetch.
+    try{
+      if(!refreshOperationalListRegions(['orderSummary','orderResults'],()=>_renderOrdersList(''))){
+        renderTab('orders');
+        return;
+      }
+      const root=input.closest('[data-order-overdue-list]');
+      if(root&&orderOverdueView?.token===owner&&orderOverdueView.role===role){
+        paintOrderOverdueList(root,orderOverdueView);
+      }
+      const count=document.getElementById('orderResults').querySelector('[data-order-list-count]');
+      input.dataset.findTotal=count.dataset.matches;
+      setOrderSearchBusy(input,'');
+      requestAnimationFrame(()=>record?.());
+    }catch(error){
+      setOrderSearchBusy(input,'搜尋未完成，請按搜尋重試。',true);
+      console.error('Order list refresh failed',error);
     }
   };
-  if(focusId){
-    const hint=document.getElementById('orderQueryHint');
-    if(hint)hint.textContent='搜尋中…';
-    if(window._orderFilterFrame)cancelAnimationFrame(window._orderFilterFrame);
-    clearTimeout(window._orderFilterTimer);
-    // Paint the pending label first. A later query or reset cancels this render.
-    const schedule=()=>{window._orderFilterTimer=setTimeout(render,0);};
-    if(typeof requestAnimationFrame==='function'){
-      window._orderFilterFrame=requestAnimationFrame(schedule);
-    }else schedule();
-  }else{
-    render();
+  setOrderSearchBusy(input,'搜尋中…');
+  if(delay)window._orderFilterTimer=setTimeout(render,delay);
+  else window._orderFilterFrame=requestAnimationFrame(()=>{window._orderFilterTimer=setTimeout(render,0);});
+}
+function setOrderSearchBusy(input,text,failed=false){
+  const busy=!!text&&!failed;
+  input?.setAttribute('aria-busy',String(busy));
+  const clear=document.getElementById('orderClearSearch');
+  if(clear)clear.hidden=!input?.value;
+  for(const id of ['orderSummary','orderResults']){
+    const area=document.getElementById(id);
+    if(area)area.inert=busy||failed;
   }
+  const hint=document.getElementById('orderQueryHint');
+  if(hint)hint.textContent=text||orderSearchCountLabel(input.dataset.findTotal);
+}
+function orderSearchCountLabel(total){
+  if(!window._coreLoaded&&!orders.length)return '訂單尚未載入，請先同步。';
+  return Number(total)?'符合篩選 '+total+' 筆':'符合 0 筆，請調整關鍵字或篩選條件。';
 }
 function normalizeSearchText(value){
   return String(value??'')
@@ -20926,21 +20973,18 @@ function _renderOrdersList(tabs, soonOrders=[]){
     <div class="order-action-head">
       <div>
         <div class="panel-title">訂單作業</div>
-        <div style="color:var(--text3);font-size:.78rem;margin-top:4px">搜尋按 Enter 或按搜尋套用；狀態與日期會即時切換。</div>
+        <div style="color:var(--text3);font-size:.78rem;margin-top:4px">輸入訂單號、客戶或品項就會自動篩選，可用空格組合關鍵字。</div>
       </div>
       ${canAdd?`<button class="btn btn-blue btn-sm" onclick="openModal('newOrder')">＋ 新增訂單</button>`:''}
     </div>
     <div class="order-toolbar">
       <div class="order-search-wrap">
-      <input class="inp" id="ordSearchQ" data-find-apply enterkeyhint="search" data-find-total="${data.length}" name="lematec_order_search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="🔍 搜尋訂單號、客戶、品項..." value="${escapeHtml(_ordDraft)}"
-        oncompositionstart="this._composing=true;this.dataset.composing='1'"
-        oncompositionend="this._composing=false;this.dataset.composing='0';setOrderSearchDraft(this.value)"
-        oninput="setOrderSearchDraft(this.value)"
-        onkeydown="if(event.key==='Enter'&&!this._composing&&this.dataset.composing!=='1'&&!(event&&event.isComposing)){event.preventDefault();applyOrderSearch(this.value)}"
-        style="min-width:180px">
-      <button data-find-for="ordSearchQ" class="btn btn-blue btn-sm" onclick="applyOrderSearch()">搜尋</button>
-      <small role="status" id="orderQueryHint">${_ordDraft.trim()!==_ordQ?'按 Enter 或「搜尋」更新結果':_ordQ?'符合篩選 '+data.length+' 筆':''}</small>
-      ${_ordQ?`<button class="btn btn-ghost btn-sm" onclick="clearOrderSearch()">清除</button>`:''}
+      <input class="inp" id="ordSearchQ" aria-label="搜尋訂單號、客戶或品項" aria-controls="orderResults" aria-describedby="orderQueryHint" enterkeyhint="search" data-find-total="${page.total}" name="lematec_order_search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="🔍 搜尋訂單號、客戶、品項..." value="${escapeHtml(_ordDraft)}"
+        oninput="queueOrderSearch(this,event)"
+        onkeydown="if(event.key==='Enter'&&!this._composing&&!event.isComposing&&event.keyCode!==229){event.preventDefault();applyOrderSearch(this.value)}">
+      <button type="button" id="orderSubmitSearch" class="btn btn-blue btn-sm" onclick="applyOrderSearch()">搜尋</button>
+      <button type="button" id="orderClearSearch" class="btn btn-ghost btn-sm" onclick="clearOrderSearch()" ${_ordDraft?'':'hidden'}>清除</button>
+      <small role="status" id="orderQueryHint">${orderSearchCountLabel(page.total)}</small>
       </div>
       <select class="inp" id="ordTypeFilter" onchange="updateOrderFilter('type',this.value)">
         <option value="all" ${_ordType==='all'?'selected':''}>全部類型</option>
@@ -20965,16 +21009,16 @@ function _renderOrdersList(tabs, soonOrders=[]){
       </label>
     </div>
     <div style="color:var(--text3);font-size:.76rem;margin-bottom:6px">狀態數字依目前搜尋、類型、日期與隱藏條件計算；切換狀態保留這些條件。</div>
-    <div class="order-status-chips">${statusChips}</div>
+    <div id="orderSummary"><div class="order-status-chips">${statusChips}</div>
     <div class="source-strip">
       <button type="button" class="btn btn-red btn-sm" aria-pressed="${_ordStatus==='shortage'}" onclick="updateOrderFilter('status','shortage')">缺料訂單 ${shortage.ready?shortage.short:'—'} 筆</button>
       <span>依目前篩選與單筆庫存需求計算，未預留。${shortage.unknown?` ${shortage.unknown} 筆有待核對資料。`:''}</span>
     </div>
     ${_ordQ||_ordType!=='all'||_ordStatus!=='all'||dateVal!=='0'||hideComp||filters.deadline?`<div class="source-strip"><span>已套用：${escapeHtml([_ordQ?'搜尋「'+_ordQ+'」':'',_ordType!=='all'?'類型 '+({overseas:'國外',domestic:'國內',sfg:'半成品',shopee:'蝦皮'}[_ordType]||_ordType):'',_ordStatus!=='all'?'狀態 '+({'production-active':'待排程／生產中','needs-picking':'待領料（含舊單）',shortage:'缺料訂單'}[_ordStatus]||_ordStatus):'',dateVal!=='0'?'日期限制':'',hideComp?'隱藏完成／取消':'',filters.deadline?'逾期未完成':''].filter(Boolean).join(' · '))}</span><button class="btn btn-ghost btn-sm" onclick="resetOrderListFilters()">重設全部篩選</button></div>`:''}
-    <div class="order-action-note">資料來源仍是 Notion 訂單；領料扣庫與庫存交易維持既有 Supabase 正式流程。</div>
+    </div><div class="order-action-note">資料來源仍是 Notion 訂單；領料扣庫與庫存交易維持既有 Supabase 正式流程。</div>
   </div>
-  ${sourceNotice}
-  <div class="panel"><div class="panel-hdr"><span class="panel-title">訂單列表 <span class="badge" data-order-list-count data-total="${orders.length}">${data.length}/${orders.length}</span></span>
+  <div id="orderResults">${sourceNotice}
+  <div class="panel"><div class="panel-hdr"><span class="panel-title">訂單列表 <span class="badge" data-order-list-count data-total="${orders.length}" data-matches="${page.total}">${page.total}/${orders.length}</span></span>
   <div class="order-overdue-tools"><span class="work-caption" role="status" data-overdue-status></span><label class="order-overdue-date" data-overdue-date-label hidden>報工日期 <select class="inp" data-overdue-date></select></label><button type="button" class="btn btn-ghost btn-sm" data-overdue-filter aria-pressed="false" hidden></button><button type="button" class="btn btn-ghost btn-sm" data-overdue-retry onclick="refreshOrderOverdueList(true)" hidden>重試核對</button></div></div>
   <div class="order-mobile-sort"><label for="orderMobileSort">排序</label><select class="inp" id="orderMobileSort" onchange="setOrderMobileSort(this.value)">${[['created','建立日'],['no','訂單號'],['customer','客戶'],['product','品項'],['deadline','交期'],['status','狀態']].map(([key,label])=>['desc','asc'].map(dir=>`<option value="${key}:${dir}" ${(SORT.orders?.col||'created')===key&&(SORT.orders?.dir||'desc')===dir?'selected':''}>${label} ${dir==='desc'?'降冪 ↓':'升冪 ↑'}</option>`).join('')).join('')}</select></div>${pager}<div class="table-wrap">
   <table class="order-list-table"><tr>${TH('orders','created','建立日','str')}${TH('orders','no','訂單號')}${TH('orders','customer','客戶','str')}${TH('orders','product','品項')}<th class="hide-m">數量</th><th class="hide-m">單價</th>${TH('orders','deadline','交期','str')}<th class="hide-m">實際出貨</th>${TH('orders','status','狀態')}${canOperate?'<th>操作</th>':''}</tr>
@@ -20999,7 +21043,7 @@ function _renderOrdersList(tabs, soonOrders=[]){
     </div></td>`:''}
   </tr>`;}).join('')}
   <tr data-report-empty hidden><td colspan="${canOperate?10:9}">目前條件沒有報工逾期的訂單。</td></tr>
-  </table></div>${pager}</div></div>`;
+  </table></div>${pager}</div></div></div>`;
 }
 function orderReportKey(o){
   return erpOrderInProductionScope(o)&&!['已完成','取消'].includes(o.status)?o.id||'':'';

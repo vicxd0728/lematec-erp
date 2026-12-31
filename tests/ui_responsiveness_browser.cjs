@@ -89,10 +89,30 @@ const baseline=process.env.ERP_QA_BASELINE==='1';
     await page.locator('[data-overdue-filter]').click();
     await page.locator('[data-overdue-date]').selectOption('');
     await select.selectOption('14');
-    await page.locator('#ordSearchQ').fill('qa-699');
-    await page.locator('#ordSearchQ').press('Enter');
+    const live=await page.locator('#ordSearchQ').evaluate(async el=>{
+     let draws=0;
+     const observer=new MutationObserver(()=>draws++);
+     observer.observe(document.querySelector('#orderResults'),{childList:true});
+     el.focus();
+     for(const key of 'qa-699'){
+      el.value+=key;el.dispatchEvent(new Event('input',{bubbles:true}));
+     }
+     const start=performance.now();
+     while(el.getAttribute('aria-busy')==='true'&&performance.now()-start<2500)await new Promise(requestAnimationFrame);
+     observer.disconnect();
+     return {draws,ms:Math.round(performance.now()-start),focused:document.activeElement===el,
+      overdue:document.querySelector('[data-overdue-filter]').innerText,
+      fits:el.getBoundingClientRect().width>=100&&document.querySelector('#orderClearSearch').getBoundingClientRect().right<=innerWidth};
+    });
+    console.log(width,'live orders',live);
+    assert.equal(live.draws,1);assert.ok(live.focused&&live.fits&&live.ms<2000);assert.match(live.overdue,/1 張/);
     await page.waitForFunction(()=>document.querySelectorAll('[data-order-list-row]').length===1);
     assert.deepEqual(await keys(),[all[699]]);
+    await page.locator('[data-overdue-filter]').click();
+    assert.deepEqual(await keys(),[all[699]]);
+    await page.locator('#orderClearSearch').click();
+    await page.waitForFunction(()=>document.querySelectorAll('[data-order-list-row]').length===2);
+    assert.deepEqual(await keys(),[all[0],all[699]]);
     await page.evaluate(()=>{resetOrderListFilters();updateOrderFilter('status','生產中')});
     assert.equal(await page.locator('[data-order-list-count]').innerText(),'141/700');
     await select.selectOption('3');assert.equal(await rows.count(),41);

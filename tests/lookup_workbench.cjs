@@ -26,9 +26,14 @@ test('clear range preserves SKU/type/selection context and never calls any inven
 });
 test('delayed order search never replaces another tab or steals focus after navigation',()=>{
  const {c}=setup();const timers=[];let renders=0,focused=0;
- Object.assign(c,{CURRENT_TAB:'orders',setTimeout:fn=>{timers.push(fn);return timers.length},clearTimeout:()=>{},renderTab:()=>renders++,document:{getElementById:()=>({value:'Y-A',focus:()=>focused++,setSelectionRange(){}})}});
+ const input={isConnected:true,setAttribute(){},dataset:{},focus:()=>focused++};
+ Object.assign(c,{CURRENT_TAB:'orders',setTimeout:fn=>{timers.push(fn);return timers.length},clearTimeout:()=>{},
+  requestAnimationFrame:fn=>{fn();return 1},cancelAnimationFrame(){},refreshOperationalListRegions:()=>false,
+  renderTab:()=>renders++,document:{getElementById:id=>id==='ordSearchQ'?input:null}});
  vm.runInContext(cut('function updateOrderFilter(','function normalizeSearchText('),c);
  c.updateOrderFilter('q','Y-A','ordSearchQ');c.CURRENT_TAB='inventory';timers.shift()();assert.equal(renders,0);assert.equal(c.getOrderFilters().q,'Y-A');
  c.CURRENT_TAB='orders';c.updateOrderFilter('q','Y-B','ordSearchQ');timers.shift()();assert.equal(renders,1);
- c.CURRENT_TAB='inventory';timers.shift()();assert.equal(focused,0);
+ c.updateOrderFilter('q','Y-C','ordSearchQ',110);input.isConnected=false;timers.shift()();assert.equal(renders,1);
+ input.isConnected=true;c.ROLE='warehouse';c.updateOrderFilter('q','Y-D','ordSearchQ',110);
+ c.ROLE='production';timers.shift()();assert.equal(renders,1);assert.equal(focused,0);
 });

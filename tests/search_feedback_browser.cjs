@@ -6,6 +6,7 @@ const fs=require('node:fs'),path=require('node:path'),assert=require('node:asser
  for(const [width,height] of [[1440,960],[390,844],[1024,768],[768,1024]]){
  const p=await browser.newPage({viewport:{width,height},hasTouch:width<1300,serviceWorkers:'block'});
  const errors=[],writes=[];
+ p.on('pageerror',error=>errors.push(error.message));
  p.setDefaultTimeout(3000);
  await p.route('**/*',route=>{
   const req=route.request(),url=new URL(req.url());
@@ -22,11 +23,20 @@ const fs=require('node:fs'),path=require('node:path'),assert=require('node:asser
   sessionStorage.setItem('usage-notice-v1','1');
   ROLE='warehouse';TOKEN='qa';CURRENT_TAB='orders';
   mats=[{id:'a',code:'QA-ONE',name:'QA品項',type:'成品',stock:10}];
-  picks=[{id:'p',no:'QA-PICK',orderId:'b',date:'2026-12-31'}];inbounds=[{id:'i',no:'QA-IN',date:'2026-12-31'}];customers=[];orders=[{id:'b',no:'QA-123',productId:'a',qty:2,status:'待領料',customer:'公司',date:'2026-12-31'}];
+  picks=[{id:'p',no:'QA-PICK',orderId:'b',date:'2026-12-31'}];inbounds=[{id:'i',no:'QA-IN',date:'2026-12-31'}];customers=[];orders=[{id:'b',no:'QA-123',productId:'a',qty:2,status:'待領料',customer:'公司',date:'2026-12-31'},
+   {id:'c',no:'QA-789',product:'OTHER',qty:3,status:'生產中',customer:'客戶乙',date:'2026-12-31'}];
   document.getElementById('mainContent').innerHTML=renderOrders();
  });
- const input=p.locator('#ordSearchQ'),hint=p.locator('#orderQueryHint');
+ const input=p.locator('#ordSearchQ');
+ const waitCount=async n=>{
+  await p.waitForFunction(n=>document.querySelector('#orderQueryHint')?.textContent.includes(n+' 筆')&&document.querySelector('#ordSearchQ').getAttribute('aria-busy')==='false',n);
+  assert.equal(await p.locator('[data-order-list-row]').count(),n);
+  assert.equal(await p.locator('[data-order-list-count]').textContent(),n+'/2');
+  assert.equal(await p.locator('#orderSummary .order-status-chip b').first().textContent(),String(n));
+ };
+ await input.focus();
  await input.evaluate(el=>{
+  window.beforeSearch=el;
   el.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}));
   el.value='品項';
   el.dispatchEvent(new Event('input',{bubbles:true}));
@@ -34,12 +44,27 @@ const fs=require('node:fs'),path=require('node:path'),assert=require('node:asser
   if(getOrderFilters().q||document.querySelector('#orderQueryHint').textContent.includes('搜尋中'))throw Error('IME submitted early');
   el.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true}));
  });
- await input.fill('qa-one');
- assert.match(await hint.textContent(),/Enter/);
- await input.evaluate(el=>{el.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));if(!document.querySelector('#orderQueryHint').textContent.includes('搜尋中'))throw Error('missing busy')});
- await p.waitForFunction(()=>document.querySelector('#orderQueryHint')?.textContent.includes('1 筆'));
- await input.fill('qa-missing');await input.press('Enter');
- await p.waitForFunction(()=>document.querySelector('#orderQueryHint')?.textContent.includes('0 筆'));
+ await waitCount(1);
+ assert.match(await p.locator('[data-order-list-row]').innerText(),/QA-123/);
+ await input.fill('qa-missing');
+ await waitCount(0);
+ await input.evaluate(el=>{
+  for(const q of ['q','qa','qa-1','ｑＡ-７８９']){
+   el.value=q;el.dispatchEvent(new Event('input',{bubbles:true}));
+  }
+  el.setSelectionRange(2,2);
+  if(!document.querySelector('#orderQueryHint').textContent.includes('搜尋中'))throw Error('missing busy');
+ });
+ await waitCount(1);
+ assert.match(await p.locator('[data-order-list-row]').innerText(),/QA-789/);
+ assert.ok(await input.evaluate(el=>el===window.beforeSearch&&el===document.activeElement&&el.selectionStart===2));
+ await input.fill('');await waitCount(2);
+ assert.equal(await p.locator('#orderClearSearch').isVisible(),false);
+ await input.fill('qa-one');await input.press('Enter');await waitCount(1);
+ await p.locator('#orderClearSearch').click();await waitCount(2);
+ assert.ok(await input.evaluate(el=>el===window.beforeSearch&&el===document.activeElement));
+ await input.fill('客戶乙');await waitCount(1);
+ assert.match(await p.locator('[data-order-list-row]').innerText(),/QA-789/);
  for(const id of ['inv_q','pickingSearch','inboundSearch','fullBomAuditSearch']){
   await p.evaluate(id=>{
    const target=document.getElementById('mainContent');
@@ -70,7 +95,7 @@ const fs=require('node:fs'),path=require('node:path'),assert=require('node:asser
   if(!document.getElementById('history-search-corders')?.textContent.includes('重試')||window.corders[0]?.no!=='QA-1')throw Error('history failure');
  });
  assert.deepEqual(errors,[]);assert.deepEqual(writes,[]);
- console.log('PASS',width,height,'orders draft/busy/1/0, inventory, picking, inbound, BOM, history failure, no business posts');
+ console.log('PASS',width,height,'orders live/IME/caret/clear/Enter/1/0, inventory, picking, inbound, BOM, history failure, no business posts');
  await p.close();
  }
  }finally{await browser.close()}
