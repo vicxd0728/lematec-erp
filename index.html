@@ -7227,6 +7227,15 @@ function openModal(type,data){
       <div id="shopeeCreateStatus" role="status" style="display:none;padding:8px 12px;margin-bottom:10px;background:var(--bg3);border:1px solid var(--border);border-radius:8px;font-size:.75rem;white-space:pre-line"></div>
     </div>
 
+    <div id="salePricePanel" style="margin-bottom:12px;padding:12px;border:1px solid var(--border2);border-radius:10px;background:var(--bg3)">
+      <label for="m_currency" style="font-weight:700">交易幣別（整張訂單）</label>
+      <select class="inp" id="m_currency" required style="margin:6px 0;min-height:42px">
+        <option value="">請選擇成交幣別</option><option value="TWD">TWD 新台幣</option><option value="USD">USD 美元</option>
+        <option>EUR</option><option>JPY</option><option>CNY</option><option>HKD</option><option>GBP</option><option>AUD</option><option>CAD</option><option>SGD</option>
+      </select>
+      <div style="font-size:.8rem;color:var(--text2)">請逐項填寫成交單價。免費樣品或補寄請填 0，再選原因。</div>
+      <div id="salePriceNotice" role="alert" tabindex="-1" hidden style="font-weight:700;padding:10px;margin-top:8px;background:#fff0ce;color:#743300;border-radius:8px;overflow-wrap:anywhere"></div>
+    </div>
     <div id="itemAddRow" style="display:flex;gap:8px;margin-bottom:10px;align-items:flex-end;flex-wrap:wrap"></div>
     <div id="normalOrderItems" style="display:none;margin-bottom:12px"></div>
     <div id="orderNoRow" style="margin-bottom:10px">
@@ -9379,6 +9388,8 @@ async function loadCoreEssentials({force=false,initialInventory=false}={}){
       product:matCode||productMat?.name||productMat?.code||'',
       qty:p.properties?.['訂購數量']?.number??0,
       unitPrice:p.properties?.['產品單價']?.number??null,
+      currency:p.properties?.['交易幣別']?.rich_text?.[0]?.plain_text||'',
+      zeroPriceReason:p.properties?.['零價原因']?.rich_text?.[0]?.plain_text||'',
       deadline:p.properties?.['交期']?.date?.start||'',
       shipDate:p.properties?.['實際出貨日']?.date?.start||p.properties?.['出貨日']?.date?.start||'',
       shipments:p.properties?.['出貨批次']?readShipmentRows(p.properties):[],
@@ -10581,6 +10592,11 @@ function orderSearchBlob(o,index){
     o.product,o.matCode,prod?.name,prod?.code,
     o.orderType,o.status,o.deadline,o.shipDate,o.note
   ].filter(Boolean).join(' ');
+}
+function formatSaleUnit(o){
+  if(!o.currency)return formatOptionalMoney(o.unitPrice);
+  const reason=o.zeroPriceReason==='sample'?'（樣品）':o.zeroPriceReason==='replacement'?'（補寄）':'';
+  return escapeHtml(o.currency)+' '+(o.unitPrice==null?'—':String(Number(o.unitPrice)))+reason;
 }
 function formatOptionalMoney(n){
   if(n===null||n===undefined||n==='') return '—';
@@ -21031,9 +21047,9 @@ function _renderOrdersList(tabs, soonOrders=[]){
     <td data-label="建立日" style="font-family:monospace;font-size:0.625rem;color:var(--text3)">${o.created||'—'}</td>
     <td data-label="訂單號" style="font-family:monospace;color:var(--text);font-size:0.6875rem;font-weight:600">${escapeHtml(o.no||'—')}<div><button class="btn btn-ghost btn-xs" onclick="openOrderTimeline('${o.id}')" aria-label="查看訂單完整進度" title="查看完整時間軸與原始紀錄">完整進度</button>${floorWorkOrderLink(o)}${floorProductionHistoryLink(o)}${isSfgProductionOrder(o)?shortageSourceOrderLink(o.note):''}${['vic','manager','production','warehouse','purchase','sales'].includes(ROLE)&&!isShopeeProductionOrder(o)?`<button class="btn btn-ghost btn-xs" onclick="viewAssemblyAllocation('${o.id}')">${isSfgProductionOrder(o)?'關聯訂單':'組立來源'}</button>`:''}</div><div class="order-overdue-links" data-overdue-links></div></td>
     <td data-label="客戶" style="font-size:0.6875rem;font-family:${(o.orderType==='國外'||o.orderType==='overseas'||!o.orderType)?'var(--f-mono)':'var(--f-ui)'}">${escapeHtml(orderCustomerLabel(o,info.customer))}</td>
-    <td data-label="品項" style="font-size:0.75rem;font-weight:600">${renderOrderProduct(o,info.product)}<div class="m-only order-mobile-detail">數量：${o.qty||0}${o.unitPrice!==null&&o.unitPrice!==undefined?'｜單價：'+formatOptionalMoney(o.unitPrice):''}｜交期：${o.deadline||'—'}${o.shipDate?'｜出貨：'+o.shipDate:''}</div></td>
+    <td data-label="品項" style="font-size:0.75rem;font-weight:600">${renderOrderProduct(o,info.product)}<div class="m-only order-mobile-detail">數量：${o.qty||0}${o.unitPrice!==null&&o.unitPrice!==undefined?'｜單價：'+formatSaleUnit(o):''}｜交期：${o.deadline||'—'}${o.shipDate?'｜出貨：'+o.shipDate:''}</div></td>
     <td class="hide-m" style="font-family:monospace">${o.qty}</td>
-    <td class="hide-m" style="font-family:monospace">${formatOptionalMoney(o.unitPrice)}</td>
+    <td class="hide-m" style="font-family:monospace">${formatSaleUnit(o)}</td>
     <td data-label="交期" style="font-family:monospace;font-size:0.6875rem">${o.deadline||'—'}</td>
     <td class="hide-m" style="font-family:monospace;font-size:0.6875rem;color:${o.shipDate?'var(--green2)':'var(--text3)'}">${o.shipDate||'—'}</td>
     <td data-label="狀態與作業摘要">${pill(o.status)}${o.shipments?.length||o.shipments===null?shipmentHistory(o):''}${isSfgProductionOrder(o)&&stagedPick(o)?'<div class="work-caption">部分已領 · 待補領</div>':''}${renderPendingOrderShortage(shortage.checks.get(o.id))}${o.status==='待領料'&&shortage.checks.has(o.id)?'':renderOrderWorkHint(o)}</td>
@@ -29257,7 +29273,7 @@ function openEditOrder(orderId){
     </div>
     <div class="form-row" style="margin-bottom:10px">
       <div><label style="font-size:0.625rem;color:var(--text2);display:block;margin-bottom:4px">訂購數量</label><input class="inp" type="number" id="eo_qty" value="${o.qty}" min="1"></div>
-      <div><label style="font-size:0.625rem;color:var(--text2);display:block;margin-bottom:4px">產品單價</label><input class="inp" type="number" id="eo_unit_price" value="${o.unitPrice??''}" min="0" step="0.01" placeholder="選填"></div>
+      <div><label style="font-size:0.75rem;color:var(--text2);display:block;margin-bottom:4px">產品單價 ${escapeHtml(o.currency||'')}${o.zeroPriceReason==='sample'?'（樣品）':o.zeroPriceReason==='replacement'?'（補寄）':''}</label><input class="inp" type="number" id="eo_unit_price" value="${o.unitPrice??''}" min="0" step="any" placeholder="${o.currency?'必填':'選填'}"></div>
       <div><label style="font-size:0.625rem;color:var(--text2);display:block;margin-bottom:4px">交期</label><input class="inp" type="date" id="eo_date" value="${o.deadline||''}"></div>
     </div>
     <div class="field" style="margin-bottom:10px"><label style="font-size:0.625rem;color:var(--text2);display:block;margin-bottom:4px">備註</label><input class="inp" id="eo_note" value="${(o.note||'').replace(/"/g,'&quot;')}"></div>
@@ -29314,6 +29330,10 @@ async function doEditOrder(orderId){
   if(!productId){showToast('請從清單選擇品項 / 成品','warn');document.getElementById('eo_product_search')?.focus();return;}
   try{
     const oldOrder=orders.find(o=>o.id===orderId);
+    if(oldOrder?.currency&&(!unitPriceRaw||!Number.isFinite(Number(unitPriceRaw))||Number(unitPriceRaw)<0||(Number(unitPriceRaw)===0)!==!!oldOrder.zeroPriceReason)){
+      alert('本單須保留原交易幣別和零價原因。請填有效單價，免費樣品或補寄須保留 0 元。');
+      return;
+    }
     const productChanged=canonicalPageId(oldOrder?.productId)!==canonicalPageId(productId);
     const qtyChanged=Number(oldOrder?.qty||0)!==Number(qty);
     if(productChanged||qtyChanged){
@@ -29337,7 +29357,7 @@ async function doEditOrder(orderId){
     };
     if(unitPriceRaw){
       await ensureDatabaseNumberProperty(DB.orders,'產品單價');
-      props['產品單價']={number:parseMoneyNumber(unitPriceRaw)};
+      props['產品單價']={number:oldOrder?.currency?Number(unitPriceRaw):parseMoneyNumber(unitPriceRaw)};
     }else if((orders.find(o=>o.id===orderId)?.unitPrice??null)!==null){
       await ensureDatabaseNumberProperty(DB.orders,'產品單價');
       props['產品單價']={number:null};
@@ -30518,21 +30538,24 @@ function extractPIResult(rows,piName){
     const desc=normText(row.slice(itemCol+1).find(v=>normText(v)&&!isSku(v)&&!/^USD$/i.test(normText(v)))||'');
     let model='';
     for(let rr=r;rr<Math.min(rows.length,r+4)&&!model;rr++){
+      const next=rows[rr]||[];
+      if(rr!==r&&rowQtyInfo(next,-1))break;
       if(isCustomerInfoRow(rows[rr]||[])) continue;
       for(const cell of rows[rr]||[]){
         const v=normText(cell).toUpperCase();
         if(isSku(v)){model=v;break;}
       }
     }
-    if(model) items.push({model,qty:qtyInfo.qty,desc});
+    // Only an explicit currency + unit price + matching extended total can prefill a PI line.
+    const tail=row.slice(qtyInfo.col+2).map(normText).join(' ').trim();
+    const money=tail.match(/^(USD|TWD|EUR|JPY|CNY|HKD|GBP|AUD|CAD|SGD)\s*\$?\s*(\d+(?:\.\d+)?)\s*\$?\s*\1\s*\$?\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?\s*\$?\s*$/i);
+    const line={model,qty:qtyInfo.qty,desc};
+    if(money&&Math.abs(Number(money[2])*line.qty-Number(money[3].replaceAll(',','')+'.'+(money[4]||'0')))<1e-7){
+      line.unitPriceRaw=money[2];line.currency=money[1].toUpperCase();
+    }
+    items.push(line);
   }
-  const dedup=[];
-  const seen=new Set();
-  for(const item of items){
-    const k=item.model+'|'+item.qty;
-    if(!seen.has(k)){seen.add(k);dedup.push(item);}
-  }
-  return {piNo:piNo||piName||'',orderNo,piDate,explicitBuyerCodes,customerCodes:codeCandidates,customerCode:codeCandidates[0]||'',company,country,items:dedup};
+  return {piNo:piNo||piName||'',orderNo,piDate,explicitBuyerCodes,customerCodes:codeCandidates,customerCode:codeCandidates[0]||'',company,country,items};
 }
 
 function extractPIOrderNo(piName,piNo){
@@ -30568,7 +30591,9 @@ function getSelectedPIItems(){
     const chk=document.getElementById('chk_'+i);
     const qtyEl=document.getElementById('qty_'+i);
     if(chk&&!chk.checked) return null;
-    return {...item,qty:qtyEl?Number(qtyEl.value):Number(item.qty)};
+    const code=document.getElementById('piSku_'+i)?.value?.trim()??item.model;
+    return {...item,model:code,matId:code===item.model?item.matId:'',qty:qtyEl?Number(qtyEl.value):Number(item.qty),
+      unitPriceRaw:document.getElementById('piPrice_'+i)?.value??'',zeroPriceReason:document.getElementById('piReason_'+i)?.value||''};
   }).filter(Boolean);
 }
 
@@ -30602,10 +30627,13 @@ function showMultiItems(items,piNo){
   div.dataset.items=encoded;
   div.dataset.pino=piNo;
   div.innerHTML=`<div style="font-size:0.75rem;color:var(--cyan2);margin-bottom:6px;font-weight:700">📦 PI 品項（確認後按下方「建立訂單」送出）：</div>`+
-  items.map((item,i)=>`<div style="background:var(--bg4);border-radius:6px;padding:8px 10px;margin-bottom:4px;display:flex;align-items:center;gap:8px">
+  items.map((item,i)=>`<div style="background:var(--bg4);border-radius:6px;padding:8px 10px;margin-bottom:4px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;overflow-wrap:anywhere">
     <input type="checkbox" id="chk_${i}" checked style="accent-color:var(--blue);width:16px;height:16px;flex-shrink:0">
     <div style="flex:1;min-width:0"><span style="font-family:monospace;font-weight:700;color:var(--text);font-size:0.875rem">${escapeHtml(item.model)}</span>${item.matchedCode&&normalizeSku(item.matchedCode)!==normalizeSku(item.model)?`<span style="color:var(--green2);font-size:0.72rem;margin-left:7px">→ ${escapeHtml(item.matchedCode)}</span>`:''}${item.desc?`<span style="color:var(--text2);font-size:0.75rem;margin-left:6px">${escapeHtml(item.desc.substring(0,42))}</span>`:''}</div>
-    <input class="inp" type="number" id="qty_${i}" value="${item.qty}" min="1" style="width:70px;padding:4px 8px;font-size:0.75rem;flex-shrink:0">
+    <input class="inp" type="number" id="qty_${i}" value="${Number(item.qty)}" min="1" aria-label="PI 第 ${i+1} 項數量" style="width:82px;min-height:40px">
+    <label style="flex:1 1 160px">正式料號<input class="inp" id="piSku_${i}" value="${escapeHtml(item.model)}"></label>
+    <label style="flex:1 1 110px">成交單價 ${escapeHtml(item.currency||'')}<input class="inp" type="number" id="piPrice_${i}" min="0" step="any" inputmode="decimal" placeholder="必填" value="${escapeHtml(item.unitPriceRaw??'')}" oninput="showSaleReason(this,'piReason_${i}')"></label>
+    ${saleReasonSelect('piReason_'+i,item.unitPriceRaw)}
   </div>`).join('')+
   `<div style="font-size:0.75rem;color:var(--text3);margin-top:8px">已帶入 ${items.length} 種品項；可取消勾選或修改數量，最後補交期後按「建立訂單」。</div>`;
 }
@@ -31910,12 +31938,24 @@ function renderItems(){
   </div>
   <div style="width:120px">
     <label style="font-size:0.625rem;color:var(--text2);display:block;margin-bottom:4px">產品單價</label>
-    <input class="inp" type="number" id="m_unit_price" min="0" step="0.01" placeholder="選填">
+    <input class="inp" aria-label="產品單價" type="number" id="m_unit_price" min="0" step="any" inputmode="decimal" placeholder="必填" oninput="showSaleReason(this,'m_zero_reason')">
   </div>
+  ${saleReasonSelect('m_zero_reason','')}
   <button type="button" class="btn btn-cyan btn-sm" onclick="addNormalOrderItem()" style="min-height:38px">＋ 加入品項</button>`;
   renderNormalOrderItems();
 }
 
+function saleReasonSelect(id,price,reason='',index=-1){
+  const visible=String(price??'').trim()!==''&&Number(price)===0;
+  return `<select aria-label="零價原因" class="inp" id="${id}" style="width:145px;min-height:42px;display:${visible?'block':'none'}" onchange="if(${index}>=0)updateNormalOrderItem(${index},'zeroPriceReason',this.value)">
+    <option value="">選擇零價原因</option><option value="sample" ${reason==='sample'?'selected':''}>免費樣品</option><option value="replacement" ${reason==='replacement'?'selected':''}>免費補寄</option></select>`;
+}
+function showSaleReason(input,id){
+  const el=document.getElementById(id),zero=input.value.trim()!==''&&Number(input.value)===0;
+  if(!el)return;
+  el.style.display=zero?'block':'none';
+  if(!zero)el.value='';
+}
 function renderNormalOrderItems(){
   const box=document.getElementById('normalOrderItems');
   if(!box)return;
@@ -31925,7 +31965,8 @@ function renderNormalOrderItems(){
     items.map((item,i)=>`<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:8px 10px;margin-bottom:5px;background:var(--bg3);border:1px solid var(--border);border-radius:8px">
       <b style="flex:1;min-width:150px;overflow-wrap:anywhere">${escapeHtml(item.model)}</b>
       <label style="font-size:.7rem">數量 <input class="inp" type="number" min="1" step="1" inputmode="numeric" value="${escapeHtml(String(item.qty))}" oninput="updateNormalOrderItem(${i},'qty',this.value)" style="width:82px"></label>
-      <label style="font-size:.7rem">單價 <input class="inp" type="number" min="0" step="0.01" value="${escapeHtml(String(item.unitPriceRaw||''))}" oninput="updateNormalOrderItem(${i},'unitPriceRaw',this.value)" placeholder="選填" style="width:98px"></label>
+      <label style="font-size:.8rem">成交單價 <input class="inp" type="number" min="0" step="any" inputmode="decimal" value="${escapeHtml(String(item.unitPriceRaw??''))}" oninput="updateNormalOrderItem(${i},'unitPriceRaw',this.value);showSaleReason(this,'lineReason_${i}')" placeholder="必填" style="width:108px"></label>
+      ${saleReasonSelect('lineReason_'+i,item.unitPriceRaw,item.zeroPriceReason,i)}
       <button type="button" class="btn btn-ghost btn-sm" onclick="removeNormalOrderItem(${i})" aria-label="移除 ${escapeHtml(item.model)}">移除</button>
     </div>`).join(''):' ';
 }
@@ -31942,18 +31983,21 @@ function addNormalOrderItem(){
   if(unitPriceRaw&&(!Number.isFinite(parseMoneyNumber(unitPriceRaw))||parseMoneyNumber(unitPriceRaw)<0)){showToast('產品單價請輸入有效的非負數字','warn');return;}
   const items=window._normalOrderItems||(window._normalOrderItems=[]);
   if(items.some(item=>(mat?.id&&item.matId===mat.id)||normalizeSku(item.model)===normalizeSku(model))){showToast('此料號已在清單中，請直接修改該品項數量','warn');return;}
-  items.push({model,matId:mat?.id||'',qty,unitPriceRaw});
+  const exact=mats.filter(m=>m.code&&m.code.trim().toUpperCase()===input.toUpperCase());
+  if(exact.length!==1||productId&&productId!==exact[0].id){showToast('請從清單選擇唯一的正式料號，再加入品項。','warn');return;}
+  items.push({model:exact[0].code,matId:exact[0].id,qty,unitPriceRaw,zeroPriceReason:document.getElementById('m_zero_reason')?.value||''});
   const search=document.getElementById('m_product_search');if(search)search.value='';
   const hidden=document.getElementById('m_product');if(hidden)hidden.value='';
   const amount=document.getElementById('m_qty');if(amount)amount.value='1';
-  const price=document.getElementById('m_unit_price');if(price)price.value='';
+  const price=document.getElementById('m_unit_price');if(price){price.value='';showSaleReason(price,'m_zero_reason');}
   const results=document.getElementById('productSearchResults');if(results)results.style.display='none';
   renderNormalOrderItems();
 }
 
 function updateNormalOrderItem(index,key,value){
   const item=window._normalOrderItems?.[index];
-  if(!item||!['qty','unitPriceRaw'].includes(key))return;
+  if(!item||!['qty','unitPriceRaw','zeroPriceReason'].includes(key))return;
+  if(key==='unitPriceRaw'&&(value===''||Number(value)!==0))item.zeroPriceReason='';
   item[key]=key==='qty'?Number(value):String(value||'').trim();
 }
 
@@ -31982,17 +32026,17 @@ function filterProductList(q){
   if(hidden) hidden.value='';
   const list=productCandidates(q);
   const input=String(q||'').trim();
-  const exact=input?list.filter(m=>normalizeSku(m.code||m.name)===normalizeSku(input)):[];
+  const exact=input?list.filter(m=>m.code&&m.code.trim().toUpperCase()===input.toUpperCase()):[];
   if(exact.length===1){selectProduct(exact[0].id);return;}
   panel.style.display=input?'block':'none';
   panel.innerHTML=list.length?list.map(m=>`<button type="button" onclick="selectProduct('${m.id}')" style="width:100%;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;background:transparent;border:none;border-bottom:1px solid var(--border);color:var(--text);text-align:left;cursor:pointer">
     <span style="font-family:var(--f-mono);font-weight:700">${escapeHtml(m.code||m.name||'')}</span>
     <span style="font-size:0.75rem;color:var(--text3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(m.name&&m.name!==m.code?m.name:m.type||'')}</span>
-  </button>`).join(''):`<div style="padding:12px;color:var(--amber);font-size:0.8125rem">找不到「${escapeHtml(input)}」，可按右側「建檔」，或直接建立訂單自動新增。</div>`;
+  </button>`).join(''):`<div style="padding:12px;color:var(--amber);font-size:0.8125rem">找不到「${escapeHtml(input)}」，請先核對或建檔。</div>`;
   if(msg){
     if(!input) msg.textContent='';
     else if(list.length) msg.innerHTML=`顯示 ${list.length} 個相關料號，點選即可帶入`;
-    else msg.innerHTML=`<span style="color:var(--amber)">找不到料號，按「建檔」或直接建立訂單會自動新增</span>`;
+    else msg.innerHTML=`<span style="color:var(--amber)">請先確認料號，建單不會自動新增料件。</span>`;
   }
 }
 
@@ -32232,18 +32276,10 @@ async function parsePIRows(rows, piName){
     if(document.getElementById('m_order_no'))document.getElementById('m_order_no').value=result.orderNo||'';
     if(result.piNo&&document.getElementById('m_note')) document.getElementById('m_note').value='PI No: '+result.piNo;
     // 下單日期預設建單日，不沿用 PI 日期或出貨交期。
-    result.items=result.items.map(item=>{
-      const mat=findMaterialByReference(item.model);
-      return mat?{...item,matId:mat.id,matchedCode:mat.code||mat.name||item.model}:item;
-    });
+    const currencies=new Set(result.items.map(x=>x.currency).filter(Boolean));
+    const money=document.getElementById('m_currency');
+    if(money&&!window._normalOrderItems?.length)money.value=currencies.size===1?[...currencies][0]:'';
     showMultiItems(result.items,result.piNo||piName);
-    const first=result.items[0];
-    const prodSel=document.getElementById('m_product');
-    if(prodSel&&first){
-      const mat=first.matId?mats.find(m=>m.id===first.matId):findMaterialByReference(first.model);
-      if(mat) prodSel.value=mat.id;
-      if(document.getElementById('m_qty')) document.getElementById('m_qty').value=first.qty||1;
-    }
     if(info) info.innerHTML=`✅ PI 解析完成：訂單 <b>${escapeHtml(result.orderNo||result.piNo||piName)}</b>，客戶 <b>${escapeHtml(buyer?.code||'請從主檔選擇')}</b>，共 <b>${result.items.length}</b> 種品項。請確認客戶、下單日期與交期。`;
     return result.items;
   }catch(e){
@@ -32306,9 +32342,27 @@ async function submitNormalOrder(isDomestic){
   if(!piItems.length&&!manualItems.length&&!productId&&!productInput){showToast('請選擇料號、加入品項清單，或先讀取 PI 品項','warn');return;}
   const product=mats.find(m=>m.id===productId);
   const buildItems=[...piItems,...manualItems];
-  if(!buildItems.length)buildItems.push({model:product?.code||product?.name||productInput,qty,matId:productId,unitPriceRaw});
+  if(!buildItems.length)buildItems.push({model:productInput,qty,matId:productId,unitPriceRaw,zeroPriceReason:document.getElementById('m_zero_reason')?.value||''});
   if(buildItems.some(item=>!Number.isSafeInteger(Number(item.qty))||Number(item.qty)<=0)){showToast(piItems.length?'PI 品項數量請輸入大於 0 的整數':manualItems.length?'每個品項數量都須為大於 0 的整數':'訂購數量請輸入大於 0 的整數','warn');return;}
-  if(buildItems.some(item=>{const price=String(item.unitPriceRaw===undefined?unitPriceRaw:item.unitPriceRaw||'').trim();return price&&(!Number.isFinite(parseMoneyNumber(price))||parseMoneyNumber(price)<0);})){showToast('產品單價請輸入有效的非負數字','warn');return;}
+  const notice=document.getElementById('salePriceNotice');
+  const reject=msg=>{if(notice){notice.hidden=false;notice.textContent=msg;notice.focus?.();}showToast(msg,'warn',7000);};
+  if(notice)notice.hidden=true;
+  if(piItems.length&&(productId||productInput))return reject('請先把手動輸入的料號加入品項或清空，再送出 PI。');
+  const currency=document.getElementById('m_currency')?.value;
+  if(!'TWD USD EUR JPY CNY HKD GBP AUD CAD SGD'.split(' ').includes(currency))return reject('請選擇這張訂單的交易幣別。');
+  for(const [i,entry] of buildItems.entries()){
+    const item=buildItems[i]={...entry};
+    const prefix='第 '+(i+1)+' 項 '+(item.model||'')+'　';
+    const found=mats.filter(m=>m.code&&m.code.trim().toUpperCase()===String(item.model||'').trim().toUpperCase());
+    if(found.length!==1||!found[0].id||item.matId&&found[0].id!==item.matId)return reject(prefix+'請核對正式料號。找不到時請先請倉管確認。');
+    item.matId=found[0].id;item.model=found[0].code;
+    if(item.currency&&item.currency!==currency)return reject(prefix+'PI 幣別與訂單不同，請核對後分開建單。');
+    const raw=String(item.unitPriceRaw??'').trim();
+    if(!/^(?:\d+\.?\d*|\.\d+)$/.test(raw)||!Number.isFinite(Number(raw)))return reject(prefix+'請填寫成交單價。免費樣品或補寄請填 0。');
+    item.price=Number(raw);
+    if(item.price===0&&!['sample','replacement'].includes(item.zeroPriceReason))return reject(prefix+'請選擇零價原因「樣品」或「補寄」。');
+    if(item.price>0)item.zeroPriceReason='';
+  }
   const seenIds=new Set(),seenCodes=new Set();
   for(const item of buildItems){
     const id=String(item.matId||''),code=normalizeSku(item.model);
@@ -32322,14 +32376,13 @@ async function submitNormalOrder(isDomestic){
   if(cancel)cancel.disabled=true;
   showToast('建立訂單中...','warn');
   try{
-    if(buildItems.some(item=>String(item.unitPriceRaw===undefined?unitPriceRaw:item.unitPriceRaw||'').trim())) await ensureDatabaseNumberProperty(DB.orders,'產品單價');
     let ok=0,fail=0,failList=[],unknown=false,unattempted=0;
     for(let i=0;i<buildItems.length;i++){
       const item=buildItems[i];
       let writeAttempted=false,rejected=false;
       let actionReceiptId='';
       try{
-        const mat=item.matId?mats.find(m=>m.id===item.matId):await ensureOrderProduct(item.model);
+        const mat=mats.find(m=>m.id===item.matId&&m.code===item.model);
         if(!mat) throw new Error('找不到料號 '+(item.model||''));
         const orderNo=manualOrderNo;
         const props={
@@ -32347,8 +32400,10 @@ async function submitNormalOrder(isDomestic){
           '成品':      {relation:[{id:mat.id}]},
           '交期':      {date:{start:deadline}},
         };
-        const itemPriceRaw=String(item.unitPriceRaw===undefined?unitPriceRaw:item.unitPriceRaw||'').trim();
-        if(itemPriceRaw) props['產品單價']={number:parseMoneyNumber(itemPriceRaw)};
+        props['產品單價']={number:item.price};
+        props['交易幣別']={rich_text:[{text:{content:currency}}]};
+        props['建單料號']={rich_text:[{text:{content:mat.code}}]};
+        props['零價原因']={rich_text:item.zeroPriceReason?[{text:{content:item.zeroPriceReason}}]:[]};
         if(piNo) props['PI單號']={rich_text:[{text:{content:piNo}}]};
         actionReceiptId=window.erpActionReceipts?.start('order_create',orderNo,mat.id,ROLE)||'';
         writeAttempted=true;
@@ -32705,6 +32760,8 @@ function switchOrderTab(type){
     day.dataset.kind=type;
     day.disabled=type==='sfg'||type==='shopee';
   }
+  const salePanel=document.getElementById('salePricePanel');
+  if(salePanel)salePanel.hidden=type==='sfg'||type==='shopee';
   if(itemAddRow) itemAddRow.style.display = (type==='sfg'||type==='shopee')?'none':'flex';
   if(dateRow)    dateRow.style.display    = (type==='sfg'||type==='shopee')?'none':'';
   if(orderNoRow) orderNoRow.style.display = (type==='sfg'||type==='shopee')?'none':'';

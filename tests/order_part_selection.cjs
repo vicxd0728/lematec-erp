@@ -47,7 +47,7 @@ for(const domestic of [false,true]){
     Object.assign(fields,{
       m_dom_cust:{value:buyerD,options:[],selectedIndex:0},m_dom_manual:{value:''},
       m_cust:{value:buyerF},m_newcust_name:{value:''},m_code:{value:''},
-      m_qty:{value:'2'},m_unit_price:{value:''},m_order_date:{value:'2026-09-12'},m_date:{value:'2026-10-10'},
+      m_qty:{value:'2'},m_unit_price:{value:'3.5'},m_currency:{value:'USD'},m_order_date:{value:'2026-09-12'},m_date:{value:'2026-10-10'},
       m_note:{value:''},m_order_no:{value:'ORDER-PART-QA'},piMultiList:{dataset:{}},
     });
     ctx.customers=[{type:'domestic',id:buyerD,code:'K0001',name:'Customer'},{type:'overseas',id:buyerF,code:'2602QA001',name:'QA'}];
@@ -82,7 +82,7 @@ function setupOrderFailure({writeResult,refreshError}={}){
   Object.assign(fields,{
     m_dom_cust:{value:buyerD,options:[],selectedIndex:0},m_dom_manual:{value:''},
     m_cust:{value:buyerF},m_newcust_name:{value:''},m_code:{value:''},
-    m_qty:{value:'2'},m_unit_price:{value:''},m_order_date:{value:'2026-09-12'},m_date:{value:'2026-10-10'},
+    m_qty:{value:'2'},m_unit_price:{value:'3.5'},m_currency:{value:'USD'},m_order_date:{value:'2026-09-12'},m_date:{value:'2026-10-10'},
     m_note:{value:''},m_order_no:{value:'ORDER-PART-QA'},piMultiList:{dataset:{}},
   });
   ctx.customers=[{type:'domestic',id:buyerD,code:'K0001',name:'Customer'},{type:'overseas',id:buyerF,code:'2602QA001',name:'QA'}];
@@ -123,7 +123,8 @@ test('refresh failure after accepted order does not report creation failure',asy
 test('uncertain PI line stops later writes and blocks repeat submission',async()=>{
   const {ctx,fields,messages}=setupOrderFailure({writeResult:{id:'accepted'}});
   fields.normalOrderCreateStatus={style:{display:'none'},textContent:''};
-  ctx.getSelectedPIItems=()=>['A','B','C'].map((model,i)=>({model,matId:['part','part-1','finished'][i],qty:1}));
+  fields.m_product.value=fields.m_product_search.value='';
+  ctx.getSelectedPIItems=()=>ctx.mats.map(m=>({model:m.code,matId:m.id,qty:1,unitPriceRaw:'2'}));
   let writes=0;
   ctx.notionAPI=async()=>{writes++;if(writes===2)throw Error('timeout');return {id:'accepted'};};
   await ctx.submitNormalOrder(false);
@@ -135,17 +136,18 @@ test('uncertain PI line stops later writes and blocks repeat submission',async()
   assert.match(messages.at(-1),/避免重複建單/);
 });
 
-test('partial PI success keeps the form and blocks replay of its accepted line',async()=>{
+test('missing PI SKU blocks every row before sending',async()=>{
   const {ctx,fields}=setupOrderFailure({writeResult:{id:'accepted'}});
   fields.normalOrderCreateStatus={style:{display:'none'},textContent:''};
+  fields.m_product.value=fields.m_product_search.value='';
+  fields.salePriceNotice={};
   ctx.getSelectedPIItems=()=>[{model:'MISSING',qty:1},{model:'Y-FLT-D-07',matId:'part',qty:2}];
   let writes=0;
   ctx.notionAPI=async()=>{writes++;return {id:'accepted'};};
   await ctx.submitNormalOrder(false);
-  assert.equal(writes,1);
-  assert.equal(ctx.window._normalOrderCreateBlocked,true);
-  assert.match(fields.normalOrderCreateStatus.textContent,/已確認建立 1\/2 筆/);
-  assert.match(fields.normalOrderCreateStatus.textContent,/MISSING/);
+  assert.equal(writes,0);
+  assert.ok(!ctx.window._normalOrderCreateBlocked);
+  assert.match(fields.salePriceNotice.textContent,/MISSING/);
 });
 
 test('invalid manual order quantity is rejected before writing',async()=>{
@@ -228,6 +230,7 @@ for(const domestic of [true,false])test(`${domestic?'domestic':'foreign'} manual
   fields.m_qty.value='2';
   ctx.addNormalOrderItem();
   ctx.filterProductList('Z-FLT-E-02');
+  fields.m_unit_price.value='4';
   fields.m_qty.value='5';
   fields.m_unit_price.value='7.50';
   ctx.addNormalOrderItem();
@@ -246,7 +249,7 @@ for(const domestic of [true,false])test(`${domestic?'domestic':'foreign'} manual
   assert.deepEqual(writes.map(w=>w.properties['訂單號'].title[0].text.content),['ORDER-PART-QA','ORDER-PART-QA']);
   assert.deepEqual(writes.map(w=>w.properties['成品'].relation[0].id),[ctx.mats[0].id,ctx.mats[2].id]);
   assert.deepEqual(writes.map(w=>w.properties['訂購數量'].number),[2,4]);
-  assert.equal(writes[0].properties['產品單價'],undefined);
+  assert.equal(writes[0].properties['產品單價'].number,3.5);
   assert.equal(writes[1].properties['產品單價'].number,7.5);
 });
 
@@ -258,6 +261,7 @@ test('manual multi-item order stops on uncertain second write and cannot replay 
   vm.runInContext(html.slice(html.indexOf('function renderItems(){'),html.indexOf('function productCandidates(q=')),ctx);
   ctx.addNormalOrderItem();
   ctx.filterProductList('Z-FLT-E-02');
+  fields.m_unit_price.value='4';
   ctx.addNormalOrderItem();
   let writes=0;
   ctx.notionAPI=async()=>{writes++;if(writes===2)throw Error('network timeout');return {id:'accepted'};};

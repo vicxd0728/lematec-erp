@@ -433,11 +433,17 @@ export default {
         [canonicalNotionId(BOARD_DB.orders),'bf774ae7f7a84748978f2b3da11bd8b1'].includes(canonicalNotionId(body?.parent?.database_id||body?.parent?.data_source_id))){
         const props=body.properties||{},kind=props['訂單類型']?.select?.name;
         if(!['半成品','蝦皮','組立單'].includes(kind)){
-          const problem=await verifySaleEvidence(props,token,scope==='domestic_customer_pending');
+          const problem=await verifySaleEvidence(props,token,scope==='domestic_customer_pending')||await verifyPricedLine(env,props);
           if(problem)return Response.json({object:'error',code:'order_rejected_before_write',message:problem},{status:400,headers:cors});
+          const no=orderTitle(props);
+          const guard=env.PRODUCTION_SCHEDULE_GUARD;
+          if(!guard||!no)return Response.json({object:'error',code:'order_rejected_before_write',message:'請確認訂單號和連線，再送出。'},{status:400,headers:cors});
+          const stub=guard.get(guard.idFromName('crm-number:v1:'+await sha256Short(no)));
+          const reply=await stub.fetch('https://erp-internal/erp-sale',{method:'POST',body:JSON.stringify({body,token,notionVersionHeader})});
+          return new Response(reply.body,{status:reply.status,headers:{...jh(cors),'Cache-Control':'no-store'}});
         }
       }
-      const orderFields=['下單日期','客戶編號','客戶主檔ID','狀態','訂購數量','成品','訂單類型','出貨批次','實際出貨日','訂單號','客戶名稱'];
+      const orderFields=['下單日期','客戶編號','客戶主檔ID','狀態','訂購數量','成品','訂單類型','出貨批次','實際出貨日','訂單號','客戶名稱','產品單價','交易幣別','建單料號','零價原因'];
       if(normalizedMethod==='PATCH'&&/^(?:pages|blocks)\/(?:[0-9a-f]{32}|[0-9a-f-]{36})$/i.test(endpointPath)&&
         (body?.archived===true||body?.in_trash===true||orderFields.some(field=>Object.hasOwn(body?.properties||{},field)))){
         const rawId=endpointPath.split('/')[1],hex=canonicalNotionId(rawId);
@@ -693,6 +699,7 @@ export class ProductionScheduleGuard {
       }finally{this.claiming=false;}
     }
     if(url.pathname==='/crm-create')return guardedCrmCreate(this,await request.json());
+    if(url.pathname==='/erp-sale')return guardedErpSale(this,await request.json());
     if(url.pathname==='/order-operation')return this.orderOperation(request);
     if(url.pathname==='/workstation')return workstationStorage(request,this.storage);
     if(url.pathname==='/wi-drive')return instructionDriveStorage(request,this.storage);
@@ -865,6 +872,26 @@ async function guardedOrderProxy(input,env,cors){
   const next=body?.properties?.['狀態']?.select?.name;
   const fields=body?.properties||{};
   const original=page.properties;
+  if(['交易幣別','建單料號','零價原因'].some(k=>Object.hasOwn(fields,k)))
+    return Response.json({object:'error',code:'order_rejected_before_write',message:'原單計價資料須沿用建單紀錄。'},{status:409,headers:cors});
+  if(saleText(original,'交易幣別')&&(fields['產品單價']||fields['成品'])){
+    const fail=message=>Response.json({object:'error',code:'order_rejected_before_write',message},{status:409,headers:cors});
+    const price=(fields['產品單價']||original['產品單價'])?.number;
+    const why=pricingProblem(price,saleText(original,'交易幣別'),saleText(original,'零價原因'));
+    if(why)return fail(why);
+    if(fields['成品']&&fields['成品'].relation?.length!==1)return fail('請選擇一個正式料號。');
+    if(fields['成品']&&canonicalNotionId(fields['成品'].relation?.[0]?.id)!==canonicalNotionId(original['成品']?.relation?.[0]?.id)){
+      const ref=fields['成品'].relation;
+      const pageId=ref?.[0]?.id;
+      if(ref?.length!==1||!isUuid(pageId))return fail('請重新選擇一個正式料號。');
+      try{
+        const {organization}=await getSupabaseInventoryContext(env);
+        const rows=await supabaseFetch(env,'/rest/v1/materials?organization_id=eq.'+encodeURIComponent(organization.id)+'&archived_at=is.null&notion_page_id=eq.'+encodeURIComponent(pageId)+'&select=sku&limit=2');
+        if(rows.length!==1||!rows[0].sku||!await pricedMaterial(env,rows[0].sku,pageId))return fail('找不到唯一料號，請重新選擇。');
+        fields['建單料號']=priceText(rows[0].sku);
+      }catch{return fail('料號查驗失敗，請重新讀取。');}
+    }
+  }
   if(['下單日期','客戶編號','客戶主檔ID'].some(k=>Object.hasOwn(fields,k))||
      ((saleText(original,'客戶主檔ID')||original['下單日期']?.date?.start)&&['客戶名稱','訂單類型'].some(k=>Object.hasOwn(fields,k)&&fields[k]?.select?.name!==original[k]?.select?.name))){
     return Response.json({object:'error',code:'order_rejected_before_write',message:'請保留原單的下單日期和客戶關聯。如需更正，請交管理員核對原始憑證。'},{status:409,headers:cors});
@@ -2227,6 +2254,97 @@ async function writeCrmShipment(b,token,cors,verifyOnly=false){
     return confirmed(await read())?success():unknown();
   }catch{return unknown();}
 }
+const orderCurrencies=new Set('TWD USD EUR JPY CNY HKD GBP AUD CAD SGD'.split(' '));
+const orderTitle=p=>(p['訂單號']?.title||[]).map(x=>x.plain_text??x.text?.content??'').join('').trim();
+const priceText=value=>({rich_text:value?[{text:{content:value}}]:[]});
+function pricingProblem(price,currency,reason){
+  if(typeof price!=='number'||!Number.isFinite(price)||price<0)return '請填寫有效的產品單價。免費樣品或補寄請填 0 並選原因。';
+  if(!orderCurrencies.has(currency))return '請選擇這張訂單的交易幣別。';
+  if(price===0&&!['sample','replacement'].includes(reason))return '單價為 0，請選擇「樣品」或「補寄」。';
+  if(price>0&&reason!=null&&reason!=='')return '有價品項請清除零價原因。';
+  return '';
+}
+function orderPricing(p){
+  const currency=saleText(p,'交易幣別')||null,zeroPriceReason=saleText(p,'零價原因')||null,productCode=saleText(p,'建單料號')||null;
+  return {orderPricingVersion:currency&&productCode?1:null,currency,zeroPriceReason,productCode};
+}
+function samePricing(p,line){
+  const x=orderPricing(p);
+  return (p['產品單價']?.number??null)===line.unitPrice&&x.currency===(line.currency||null)&&
+    x.zeroPriceReason===(line.zeroPriceReason||null)&&x.productCode===(line.productCode||null);
+}
+async function pricedMaterial(env,code,id){
+  const sku=typeof code==='string'?code.trim():'';
+  if(!sku||sku.length>250||/[\x00-\x1f]/.test(sku))return null;
+  const {organization}=await getSupabaseInventoryContext(env);
+  const row=await uniqueSkuRow(env,sku,'sku,notion_page_id','organization_id=eq.'+encodeURIComponent(organization.id));
+  const page=row?.notion_page_id;
+  if(!isUuid(page)||id&&canonicalNotionId(page)!==canonicalNotionId(id))return null;
+  return {productPageId:page.toLowerCase(),productCode:row.sku.trim()};
+}
+const skuProblem='請核對正式料號與品項，兩者須與料件主檔完全相符。找不到時請先請倉管建檔。';
+async function verifyPricedLine(env,p){
+  if(!Number.isSafeInteger(p['訂購數量']?.number)||p['訂購數量'].number<=0)return '請填寫大於零的整數件數。';
+  const {productCode,currency,zeroPriceReason}=orderPricing(p);
+  const problem=pricingProblem(p['產品單價']?.number,currency,zeroPriceReason);
+  if(problem)return problem;
+  const ref=p['成品']?.relation;
+  if(ref?.length!==1||!isUuid(ref[0]?.id))return skuProblem;
+  try{
+    const row=await pricedMaterial(env,productCode,ref[0].id);
+    if(!row)return skuProblem;
+    p['建單料號']=priceText(row.productCode);
+    p['交易幣別']=priceText(currency);
+    p['零價原因']=priceText(zeroPriceReason);
+    return '';
+  }catch{return '料號無法唯一查驗，請重新讀取或請倉管確認有無重複。';}
+}
+// Use the same order-number owner as CRM, including during concurrent appends.
+async function guardedErpSale(owner,{body,token,notionVersionHeader}){
+  const reject=message=>Response.json({object:'error',code:'order_rejected_before_write',message},{status:409});
+  const unknown=()=>Response.json({object:'error',message:'建單結果待核對。請重新讀取訂單，勿重送。'},{status:502});
+  if(owner.creating)return reject('同單正在處理，請稍後核對原單。');
+  owner.creating=true;
+  try{
+    const p=body.properties,no=orderTitle(p),skuId=canonicalNotionId(p['成品'].relation[0].id);
+    const rows=await notionQueryAll(token,BOARD_DB.orders,{property:'訂單號',title:{equals:no}});
+    if(await owner.storage.get('pending'))return reject('前次建單尚待核對，請先查看原單。');
+    if(!await erpSaleSettled(owner.storage,rows,no))return unknown();
+    for(const page of rows){
+      const q=page.properties;
+      if(orderTitle(q)!==no)continue;
+      if(['取消','已取消','作廢'].includes(q['狀態']?.select?.name))return reject('原單已取消或作廢，請核對訂單號。');
+      if(saleText(q,'交易幣別')!==saleText(p,'交易幣別'))return reject('同單幣別不同或舊單缺少幣別，請先核對原單。');
+      if(['客戶編號','客戶主檔ID'].some(k=>saleText(q,k)!==saleText(p,k))||q['客戶名稱']?.select?.name!==p['客戶名稱']?.select?.name||
+          q['訂單類型']?.select?.name!==p['訂單類型']?.select?.name||q['下單日期']?.date?.start!==p['下單日期']?.date?.start)
+        return reject('同號訂單的客戶或日期不同，請先核對原單。');
+      if(q['成品']?.relation?.length!==1||canonicalNotionId(q['成品'].relation[0].id)===skuId)
+        return reject('同號訂單已有此品項或料號待核對，請開啟原單確認。');
+    }
+    await owner.storage.put('erp-pending',{skuId,quantity:p['訂購數量'].number,...orderPricing(p),unitPrice:p['產品單價'].number});
+    const r=await fetch('https://api.notion.com/v1/pages',{method:'POST',headers:{Authorization:'Bearer '+token,'Notion-Version':notionVersionHeader,'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const page=await responseJson(r);
+    if(!r.ok){
+      if(![400,401,403,404,422,429].includes(r.status))return unknown();
+      await owner.storage.delete('erp-pending');
+      return reject('訂單未建立，請確認欄位及寫入權限。');
+    }
+    const q=page?.properties;
+    if(!isUuid(page?.id)||!q||orderTitle(q)!==no||q['成品']?.relation?.length!==1||canonicalNotionId(q['成品'].relation[0].id)!==skuId||
+       q['訂購數量']?.number!==p['訂購數量']?.number||!samePricing(q,{...orderPricing(p),unitPrice:p['產品單價'].number}))return unknown();
+    await owner.storage.delete('erp-pending');
+    return Response.json(page);
+  }catch{return unknown();}finally{owner.creating=false;}
+}
+async function erpSaleSettled(storage,rows,no){
+  const pending=await storage.get('erp-pending');
+  if(!pending)return true;
+  const hits=rows.filter(({properties:q})=>orderTitle(q)===no&&q['成品']?.relation?.length===1&&
+    canonicalNotionId(q['成品'].relation[0].id)===pending.skuId&&q['訂購數量']?.number===pending.quantity&&samePricing(q,pending));
+  if(hits.length!==1)return false;
+  await storage.delete('erp-pending');
+  return true;
+}
 async function erpB2bOrderCreate(request, env, cors) {
   try {
     if (!(await erpClientAuthorized(request))) return unauthorizedErpClient(cors);
@@ -2238,14 +2356,30 @@ async function erpB2bOrderCreate(request, env, cors) {
     const productCode = cleanText(order.productCode || order.product_code || order.product);
     const quantity = Number(order.quantity ?? order.qty);
     const deadline = cleanText(order.deadline);
-    if (!orderNo || !customerName || (!productPageId && !productCode) || !Number.isFinite(quantity) || quantity <= 0 || !deadline) {
-      return resp400(cors, 'orderNo, customerName, productPageId or productCode, positive quantity and deadline are required');
+    const reject=error=>Response.json({code:'order_rejected_before_write',error},{status:400,headers:cors});
+    if(!productPageId&&!productCode)return reject(skuProblem);
+    if (!orderNo || !customerName || !Number.isFinite(quantity) || quantity <= 0 || !deadline) {
+      return reject('請完整填寫訂單號、客戶、正確件數及交期。');
     }
     if (!/^\d{4}-\d{2}-\d{2}$/.test(deadline)) return resp400(cors, 'deadline must be YYYY-MM-DD');
 
     const authHeader = request.headers.get('Authorization') || '';
     const token = authHeader.replace(/^Bearer\s+/i, '').trim();
-    if (!productPageId && productCode) {
+    const priced=['currency','zeroPriceReason','orderPricingVersion'].some(k=>Object.hasOwn(order,k));
+    let pricing;
+    if(priced){
+      if(Object.hasOwn(order,'orderPricingVersion')&&order.orderPricingVersion!==1)return reject('建單版本不符，請重新整理。');
+      const problem=pricingProblem(order.unitPrice,order.currency,order.zeroPriceReason);
+      if(problem)return reject(problem);
+      if(typeof order.productCode!=='string'||!order.productCode.trim())return reject(skuProblem);
+      if(/^[\da-f]{32}$/i.test(productPageId))productPageId=productPageId.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/,'$1-$2-$3-$4-$5');
+      if(productPageId&&!isUuid(productPageId))return reject(skuProblem);
+      let row;
+      try{row=await pricedMaterial(env,order.productCode,productPageId);}catch{return reject('無法唯一核對正式料號，請核對主檔後重試。');}
+      if(!row)return reject(skuProblem);
+      productPageId=row.productPageId;
+      pricing={currency:order.currency,zeroPriceReason:order.zeroPriceReason||null,productCode:row.productCode};
+    }else if (!productPageId && productCode) {
       const materialPages = await notionQueryAll(token, BOARD_DB.materials);
       const normalizedCode = productCode.toLowerCase();
       const materials = materialPages.filter((page) => {
@@ -2273,6 +2407,7 @@ async function erpB2bOrderCreate(request, env, cors) {
       }
       Object.assign(item,{orderDate:order.orderDate,customerNumber:order.customerNumber,customerId});
     }
+    if(priced)Object.assign(item,pricing);
     const signature=await sha256Short(JSON.stringify(item)),draft=cleanText(body.artifactId);
     const key=draft?await sha256Short('draft:'+draft):signature;
     const guard=env.PRODUCTION_SCHEDULE_GUARD;
@@ -2300,24 +2435,25 @@ async function guardedCrmCreate(owner,{item:order,key,signature,token,claim,appe
     if(before&&(before.key!==key||before.signature!==signature))return error(pending);
     if(saved&&saved.signature!==signature)return error('草稿已用於其他內容，請核對 ERP 原單。');
     const pages=await notionQueryAll(token,BOARD_DB.orders,{property:'訂單號',title:{equals:orderNo}});
+    if(!await erpSaleSettled(storage,pages,orderNo))return error(pending);
     const txt=xs=>cleanText((xs||[]).map(x=>x.plain_text??x.text?.content).join(''));
     const same=pages.filter(p=>txt(p.properties?.['訂單號']?.title)===orderNo);
     const group=p=>!p.archived&&!p.in_trash&&!['取消','已取消','作廢'].includes(propSelect(p.properties,'狀態'))&&
       cleanText(p.properties['客戶名稱']?.select?.name)===customerName&&propSelect(p.properties,'訂單類型')===order.orderType&&
-      txt(p.properties['PI單號']?.rich_text)===order.piNo&&
+      (saleText(p.properties,'交易幣別')||null)===(order.currency||null)&&txt(p.properties['PI單號']?.rich_text)===order.piNo&&
       (p.properties['下單日期']?.date?.start||'')===(order.orderDate||'')&&
       saleText(p.properties,'客戶編號')===(order.customerNumber||'')&&
       saleText(p.properties,'客戶主檔ID').toLowerCase()===(order.customerId||'');
     const product=p=>p.properties['成品']?.relation?.length===1&&!p.properties['成品'].has_more&&
       canonicalNotionId(p.properties['成品'].relation[0].id)===canonicalNotionId(productPageId);
     const matches=same.filter(p=>group(p)&&product(p)&&p.properties['訂購數量']?.number===quantity&&
-      p.properties['交期']?.date?.start===deadline&&(p.properties['產品單價']?.number??null)===order.unitPrice&&
+      p.properties['交期']?.date?.start===deadline&&samePricing(p.properties,order)&&
       txt(p.properties['業務備註']?.rich_text)===order.note);
     const confirm=async(page,idempotent)=>{
       const id=page.id,props=page.properties;
       // A successful HTTP response alone does not prove the expected order or its fields persisted.
       if(!props||txt(props['訂單號']?.title)!==orderNo||!group(page)||!product(page)||
-         props['訂購數量']?.number!==quantity||props['交期']?.date?.start!==deadline||
+         props['訂購數量']?.number!==quantity||props['交期']?.date?.start!==deadline||!samePricing(props,order)||
          props['下單日期']?.date?.end||props['客戶主檔ID']?.has_more||props['客戶編號']?.has_more||
          (page.parent?.database_id&&canonicalNotionId(page.parent.database_id)!==canonicalNotionId(BOARD_DB.orders))){
         return error(pending,502);
@@ -2325,7 +2461,7 @@ async function guardedCrmCreate(owner,{item:order,key,signature,token,claim,appe
       await storage.put('ok:'+key,{signature,id});
       await storage.delete('pending');
       return Response.json({ok:true,idempotent,formalOrderCreated:true,orderId:id,orderNo,
-        orderEvidenceVersion:1,legacyReceipt:!order.orderDate,
+        orderEvidenceVersion:1,legacyReceipt:!order.orderDate,...orderPricing(props),unitPrice:order.unitPrice,productPageId:props['成品'].relation[0].id,
         orderDate:props['下單日期']?.date?.start||null,customerId:saleText(props,'客戶主檔ID').toLowerCase()||null,
         customerNumber:saleText(props,'客戶編號')||null});
     };
@@ -2343,7 +2479,7 @@ async function guardedCrmCreate(owner,{item:order,key,signature,token,claim,appe
       '客戶主檔ID':{rich_text:[{text:{content:order.customerId}}]}
     };
     if(!matches.length){
-      const problem=await verifySaleEvidence({...evidence,'訂單類型':{select:{name:order.orderType}},'客戶名稱':{select:{name:customerName}}},token);
+      const problem=pricingProblem(order.unitPrice,order.currency,order.zeroPriceReason)||await verifySaleEvidence({...evidence,'訂單類型':{select:{name:order.orderType}},'客戶名稱':{select:{name:customerName}}},token);
       if(problem)return Response.json({code:'order_rejected_before_write',error:problem},{status:400});
     }
     if(claim){
@@ -2357,6 +2493,7 @@ async function guardedCrmCreate(owner,{item:order,key,signature,token,claim,appe
     const properties = {
       '訂單號': { title: [{ text: { content: orderNo } }] },
       ...evidence,
+      '交易幣別':priceText(order.currency),'建單料號':priceText(order.productCode),'零價原因':priceText(order.zeroPriceReason),
       '客戶名稱': { select: { name: customerName } },
       '訂購數量': { number: quantity },
       '狀態': { select: { name: '待領料' } },
@@ -2531,7 +2668,7 @@ async function erpB2bOrderList(request, env, cors) {
     const token = authHeader.replace(/^Bearer\s+/i, '').trim();
     if(url.searchParams.get('contract')==='1'){
       if(url.searchParams.get('scope')!=='customer')return resp400(cors,'請指定客戶訂單範圍。');
-      return Response.json({orderEvidenceVersion:1,customerFeed:true},{headers:{...cors,'Cache-Control':'no-store'}});
+      return Response.json({orderEvidenceVersion:1,orderPricingVersion:1,customerFeed:true},{headers:{...cors,'Cache-Control':'no-store'}});
     }
     const orderNoFilter = cleanText(url.searchParams.get('orderNo'));
     const customerFilter = cleanText(url.searchParams.get('customerName')).toLowerCase();
@@ -2548,7 +2685,7 @@ async function erpB2bOrderList(request, env, cors) {
         id: page.id,
         orderNo: cleanText(props['訂單號']?.title?.map(x=>x.plain_text??x.text?.content).join('')),
         customerName: cleanText(props['客戶名稱']?.select?.name),
-        ...(customerFeed?customerOrderEvidence(props):{}),
+        ...(customerFeed?{...customerOrderEvidence(props),...orderPricing(props)}:{}),
         quantity: Number(props['訂購數量']?.number || 0),
         unitPrice: props['產品單價']?.number ?? null,
         deadline: cleanText(props['交期']?.date?.start),
@@ -2584,7 +2721,7 @@ async function erpB2bOrderList(request, env, cors) {
     if(identities)await identities;
     const mesPartial=pageRows.some(o=>workstationOpenStatuses.includes(o.status)&&(!o.mes||o.mes.material==='unknown'));
     return respOK(cors, { ok: true, source: 'notion', fetchedAt: taipeiISOString(), count: pageRows.length, orders: pageRows,
-      customerFeed,...(customerFeed?{orderEvidenceVersion:1}:{}),mesPartial,sourceCount:rows.length,truncated:!customerFeed&&rows.length>pageRows.length });
+      customerFeed,...(customerFeed?{orderEvidenceVersion:1,orderPricingVersion:1}:{}),mesPartial,sourceCount:rows.length,truncated:!customerFeed&&rows.length>pageRows.length });
   } catch (error) {
     return resp500(cors, error.message);
   }

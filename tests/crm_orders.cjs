@@ -3,9 +3,11 @@ async function setup(t){
  const f=await fixture(),pages=[];t.after(f.close);
  f.env.NOTION_TOKEN='fixture';
  const base=global.fetch;
+ const products=new Map([['QA-1',f.source.productId],['QA-2',id()]]);
  let patches=0;
  global.fetch=async(url,opts={})=>{
    const u=new URL(url);
+   if(u.pathname==='/rest/v1/materials'&&u.searchParams.get('sku')?.startsWith('ilike.')){const sku=u.searchParams.get('sku').slice(6).toUpperCase();return Response.json(products.has(sku)?[{sku,notion_page_id:products.get(sku)}]:[]);}
    if(u.pathname==='/v1/databases/19fff6f4-24bb-80fe-b265-c62fa39c814c/query'){
      const properties={Name:{title:[{plain_text:'QA'}]},'客戶編號':{rich_text:[{plain_text:'2602QA001'}]}};
      return Response.json({results:[{object:'page',id:order.customerId,parent:{database_id:u.pathname.split('/')[3]},properties}],has_more:false});
@@ -30,14 +32,72 @@ async function setup(t){
     const res=await f.send(new Request('https://erp.invalid/api/orders/'+path,{method:'POST',headers:{Authorization:'Bearer fixture','X-ERP-Role':role,'Content-Type':'application/json'},body:JSON.stringify(body)}));
     return {status:res.status,data:await res.json()};
  };
- const order={orderNo:'QA-SYNC',productPageId:f.source.productId,quantity:10,customerName:'QA',customerId:id(),customerNumber:'2602QA001',orderDate:'2025-12-31',deadline:'2026-01-02',unitPrice:10,note:'A'};
+ const order={orderNo:'QA-SYNC',currency:'USD',productCode:'QA-1',productPageId:f.source.productId,quantity:10,customerName:'QA',customerId:id(),customerNumber:'2602QA001',orderDate:'2025-12-31',deadline:'2026-01-02',unitPrice:10,note:'A'};
  const create=(changes={},artifactId='X',appendLine=false)=>post('create',{order:{...order,...changes},artifactId,appendLine});
  const ship=(row)=>({operation:'update-status',operationId:id(),orderId:row.id,orderNo:order.orderNo,
    humanConfirmed:true,expectedStatus:'待出貨',status:'已完成',expectedUpdatedAt:row.last_edited_time,shipDate:'2026-01-02'});
- return {f,post,pages,create,ship,order,patches:()=>patches};
+ return {products,f,post,pages,create,ship,order,patches:()=>patches};
 }
 module.exports=setup;
 if(require.main===module){
+ test('new price, currency and exact SKU required before any write or claim',async t=>{
+   const {pages,create,order}=await setup(t);
+   for(const change of [{unitPrice:null},{unitPrice:''},{unitPrice:'0'},{unitPrice:0},{unitPrice:-1},
+    {unitPrice:0,zeroPriceReason:'other'},{zeroPriceReason:'replacement'},{currency:'$'},{currency:undefined},
+    {productCode:'QA-2'},{productCode:'QA-01'},{productCode:''},{productPageId:id()},{orderPricingVersion:2}]){
+      const r=await create(change);assert.equal(r.status,400,JSON.stringify(change));
+      assert.equal(r.data.code,'order_rejected_before_write');assert.equal(pages.length,0);
+   }
+   const r=await create({orderPricingVersion:1,productCode:'qa-1',productPageId:undefined});
+   assert.equal(r.status,200);assert.equal(r.data.productPageId,order.productPageId);
+   assert.equal(r.data.orderPricingVersion,1);assert.equal(r.data.zeroPriceReason,null);
+   for(const k of ['unitPrice','currency','productCode'])assert.equal(r.data[k],order[k]);
+   assert.equal((await create()).data.idempotent,true);
+   assert.equal((await create({productPageId:undefined,productCode:'QA-2',currency:'TWD'},'Y',true)).status,409);
+   assert.equal(pages.length,1);
+ });
+ for(const reason of ['sample','replacement'])test('explicit free '+reason+' survives lost receipt and retries',async t=>{
+   const {create,pages}=await setup(t);
+   const original=global.fetch;
+   global.fetch=async(url,opt)=>{
+     const res=await original(url,opt);
+     if(new URL(url).pathname!=='/v1/pages')return res;
+     const page=await res.json();delete page.properties['零價原因'];return Response.json(page);
+   };
+   const change={unitPrice:0,zeroPriceReason:reason};
+   assert.equal((await create(change)).status,502);
+   const r=await create(change);
+   assert.equal(r.data.idempotent,true);assert.equal(r.data.unitPrice,0);
+   assert.equal(r.data.zeroPriceReason,reason);assert.equal(pages.length,1);
+   assert.equal((await create()).status,409);
+ });
+ test('v624 recovery has evidence but no pricing flag and no new line',async t=>{
+   const {create,pages,order}=await setup(t);
+   const old={productCode:undefined,currency:undefined};
+   assert.equal((await create(old)).status,400);
+   assert.equal((await create({},'seed')).status,200);
+   for(const key of ['建單料號','零價原因','交易幣別'])delete pages[0].properties[key];
+   const r=await create(old);
+   assert.equal(r.data.legacyReceipt,false);assert.equal(r.data.idempotent,true);
+   assert.equal(r.data.orderPricingVersion,null);
+   for(const k of ['orderDate','customerId','customerNumber'])assert.equal(r.data[k],order[k]);
+   assert.equal((await create(old)).data.orderId,r.data.orderId);assert.equal(pages.length,1);
+ });
+ test('customer feed distinguishes paid, free and legacy lines',async t=>{
+   const {f,create,pages}=await setup(t);
+   assert.equal((await create()).status,200);
+   assert.equal((await create({productCode:'QA-2',productPageId:undefined,unitPrice:0,zeroPriceReason:'sample'},'line2',true)).status,200);
+   const get=async()=>{
+     const r=await f.send(new Request('https://erp.invalid/api/orders/list?scope=customer',{headers:{Authorization:'Bearer fixture'}}));
+     const data=await r.json();assert.equal(r.status,200,JSON.stringify(data).slice(0,240));assert.equal(data.orderPricingVersion,1);
+     return pages.map(page=>data.orders.find(row=>row.id===page.id));
+   };
+   const [a,b]=await get();
+   assert.deepEqual([a.orderPricingVersion,a.productCode,a.currency,a.unitPrice,a.zeroPriceReason],[1,'QA-1','USD',10,null]);
+   assert.deepEqual([b.orderPricingVersion,b.productCode,b.currency,b.unitPrice,b.zeroPriceReason],[1,'QA-2','USD',0,'sample']);
+   for(const key of ['建單料號','零價原因','交易幣別'])delete pages[1].properties[key];
+   const old=(await get())[1];assert.equal(old.orderPricingVersion,null);assert.equal(old.zeroPriceReason,null);assert.equal(old.unitPrice,0);
+ });
  test('ERP proxy checks both Notion parent IDs, rejects ambiguous and mismatched buyers, excludes assembly and Shopee',async t=>{
    const {order,f,pages}=await setup(t);
    const previous=global.fetch;
@@ -52,7 +112,8 @@ if(require.main===module){
      return previous(url,opt);
    };
    const rich=content=>({rich_text:[{text:{content}}]});
-   const fields={'訂單類型':{select:{name:'國內'}},'客戶名稱':{select:{name:'QA'}},'客戶主檔ID':rich(order.customerId),'客戶編號':rich('K0001'),'下單日期':{date:{start:'2024-02-29'}}};
+   const priced={'訂單號':{title:[{text:{content:'QA-A'}}]},'建單料號':rich('QA-1'),'交易幣別':rich('TWD'),'產品單價':{number:4},'成品':{relation:[{id:order.productPageId}]},'訂購數量':{number:1}};
+   const fields={...priced,'訂單類型':{select:{name:'國內'}},'客戶名稱':{select:{name:'QA'}},'客戶主檔ID':rich(order.customerId),'客戶編號':rich('K0001'),'下單日期':{date:{start:'2024-02-29'}}};
    const send=async(properties,parent={database_id:'50b7ce68-437e-431f-9a4f-a0d0d65a7b25'},scope='')=>{
      const res=await f.send(new Request('https://erp.invalid/api/notion',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
        token:'fixture',role:'sales',method:'POST',endpoint:'pages',scope,body:{parent,properties}
@@ -64,15 +125,31 @@ if(require.main===module){
    assert.equal(await send({...fields,'客戶名稱':{select:{name:'— 選擇國內客戶 —'}}}),400);
    duplicates=true;assert.equal(await send(fields),400);assert.equal(pages.length,0);
    duplicates=false;assert.equal(await send(fields),200);
+   assert.equal(await send(fields),409);
+   assert.equal(await send({...fields,'產品單價':{number:null}}),400);
+   assert.equal(await send({...fields,'交易幣別':rich('USD')}),409);
+   assert.equal(await send({...fields,'建單料號':rich('QA-2')}),400);assert.equal(pages.length,1);
    for(const name of ['半成品','蝦皮'])assert.equal(await send({'訂單類型':{select:{name}}}),200);
    assert.equal(pages.length,3);
    const pending='domestic_customer_pending';
-   const noId={'訂單類型':{select:{name:'國內'}},'客戶名稱':{select:{name:'原單名稱 (A0001)'}},'下單日期':fields['下單日期']};
+   const noId={...priced,'訂單號':{title:[{text:{content:'QA-B'}}]},'訂單類型':{select:{name:'國內'}},'客戶名稱':{select:{name:'原單名稱 (A0001)'}},'下單日期':fields['下單日期']};
    assert.equal(await send(noId),400);
    assert.equal(await send(fields,undefined,pending),400);
    assert.equal(await send({...noId,'訂單類型':{select:{name:'國外'}}},undefined,pending),400);
    assert.equal(await send(noId,undefined,pending),200);assert.equal(pages.length,4);
    assert.ok(!('客戶主檔ID' in pages[3].properties));
+   const raw=global.fetch;
+   let sends=0,visible=false;
+   global.fetch=async(url,opt)=>{
+     const path=new URL(url).pathname;
+     if(path==='/v1/pages'){sends++;await raw(url,opt);throw Error('receipt lost');}
+     if(path.includes('50b7ce68')&&!visible)return Response.json({results:[],has_more:false});
+     return raw(url,opt);
+   };
+   const lost={...fields,'訂單號':{title:[{text:{content:'QA-LOSS'}}]}};
+   assert.equal(await send(lost),502);
+   assert.equal(await send(lost),502);assert.equal(sends,1);
+   visible=true;assert.equal(await send(lost),409);assert.equal(sends,1);
 
  });
  test('CRM new orders require a valid original day, number and verified master before claim',async t=>{
@@ -107,9 +184,9 @@ if(require.main===module){
   for(const key of ['customerId','customerNumber','orderDate'])assert.equal(receipt.data[key],order[key]);
   assert.equal(pages[0].properties['客戶主檔ID'].rich_text[0].text.content,order.customerId);
   assert.equal((await create()).data.idempotent,true);
-  const old={customerId:undefined,customerNumber:undefined,orderDate:undefined};
+  const old={currency:undefined,productCode:undefined,customerId:undefined,customerNumber:undefined,orderDate:undefined};
   assert.equal((await create(old,'legacy')).status,409);
-  for(const key of ['客戶主檔ID','客戶編號','下單日期'])delete pages[0].properties[key];
+  for(const key of ['建單料號','零價原因','交易幣別','客戶主檔ID','客戶編號','下單日期'])delete pages[0].properties[key];
   const replay=await create(old,'legacy');
   assert.equal(replay.status,200);assert.equal(replay.data.orderId,pages[0].id);
   assert.equal(replay.data.idempotent,true);assert.equal(replay.data.legacyReceipt,true);
@@ -123,17 +200,17 @@ if(require.main===module){
   assert.equal(pages.length,1);assert.ok(pair.some(r=>r.status===200));
   assert.equal((await create()).data.orderId,pages[0].id);
   for(const change of [{unitPrice:29},{note:'B'},{orderNo:'changed'},{quantity:1}])assert.equal((await create(change)).status,409);
-  assert.equal((await create({orderDate:'2025-12-30',productPageId:id()},'other',true)).status,409);
-  const sibling={productPageId:id()};
+  assert.equal((await create({orderDate:'2025-12-30',productPageId:undefined,productCode:'QA-2'},'other',true)).status,409);
+  const sibling={productPageId:undefined,productCode:'QA-2'};
   assert.equal((await create(sibling,'Y')).status,409);
   assert.equal((await create(sibling,'Y',true)).status,200);
   assert.equal((await create(sibling,'Y',true)).data.orderId,pages[1].id);
-  assert.equal((await create({productPageId:id(),customerName:'Other'},'Z',true)).status,409);
+  assert.equal((await create({productPageId:undefined,productCode:'QA-2',customerName:'Other'},'Z',true)).status,409);
   assert.equal(pages.length,2);
  });
  test('only the expected version of the exact shipping order may complete, replay no extra PATCH',async t=>{
    const {pages,create,ship,post,patches}=await setup(t);
-   await create();await create({productPageId:id()},'Y',true);
+   await create();await create({productPageId:undefined,productCode:'QA-2'},'Y',true);
    const row=pages[1],b=ship(row);
    const send=(changes={},role)=>post('update',{...b,...changes},role);
    assert.equal((await send()).status,409);
@@ -162,6 +239,7 @@ if(require.main===module){
  test('completed assembly still supplies confirmed quantity without creating a dispatchable job',async t=>{
    const f=await require('./mes_projection.cjs')();t.after(f.close);
    const base=global.fetch;
+ const products=new Map([['QA-1',f.source.productId],['QA-2',id()]]);
    global.fetch=async(url,opts)=>{
      const result=await base(url,opts),path=new URL(url).pathname;
      if(path.endsWith('/query')){

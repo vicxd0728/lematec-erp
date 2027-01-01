@@ -98,10 +98,11 @@ if(require.main===module)require('node:test').test('MES distinct cases on one wo
 });
 if(require.main===module)require('node:test').test('CRM confirmed draft -> ERP pending issue -> MES and floor planning; reconcile lost receipt',async t=>{
  const f=await fixture();t.after(f.close);
- const read=global.fetch, pages=[], order={orderNo:'QA-MES-001',customerName:'QA',customerId:id(),customerNumber:'2602QA001',orderDate:'2025-12-31',quantity:100,deadline:'2027-01-15',productPageId:f.source.productId};
+ const read=global.fetch, pages=[], order={orderNo:'QA-MES-001',currency:'USD',unitPrice:10,productCode:'QA-1',customerName:'QA',customerId:id(),customerNumber:'2602QA001',orderDate:'2025-12-31',quantity:100,deadline:'2027-01-15',productPageId:f.source.productId};
  global.fetch=async(url,opt={})=>{
    const u=new URL(url);
    if(u.pathname==='/rest/v1/erp_supply_jobs'){assert.equal(opt.method||'GET','GET');return Response.json([]);}
+   if(u.pathname==='/rest/v1/materials'&&u.searchParams.get('sku')==='ilike.QA-1')return Response.json([{sku:'QA-1',notion_page_id:f.source.productId}]);
    if(u.pathname==='/v1/databases/19fff6f4-24bb-80fe-b265-c62fa39c814c/query'){
      const properties={Name:{title:[{plain_text:'QA'}]},'客戶編號':{rich_text:[{plain_text:'2602QA001'}]}};
      return Response.json({results:[{object:'page',id:order.customerId,parent:{database_id:u.pathname.split('/')[3]},properties}],has_more:false});
@@ -126,7 +127,8 @@ if(require.main===module)require('node:test').test('CRM confirmed draft -> ERP p
  await submit(order,500);assert.equal(pages.length,1);
  const retry=await submit(order,200);
  assert.equal(retry.idempotent,true);assert.equal(retry.orderId,pages[0].id);
- for(const extra of [{quantity:101},{productPageId:id()},{customerName:'QA-2'},{deadline:'2027-01-16'}]){
+ await submit({...order,productPageId:id()},400);
+ for(const extra of [{quantity:101},{customerName:'QA-2'},{deadline:'2027-01-16'}]){
    assert.match((await submit({...order,...extra},409)).error,/未新增/);
  }
  assert.equal(pages.length,1);

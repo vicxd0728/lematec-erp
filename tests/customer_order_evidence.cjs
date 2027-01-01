@@ -15,7 +15,7 @@ test('contract probe authenticates but never reads orders, stock rows, customer 
  assert.equal(calls.length,0);
  const reply=await get(path,headers);
  assert.equal(reply.status,200);assert.equal(reply.headers.get('cache-control'),'no-store');
- assert.deepEqual(await reply.json(),{orderEvidenceVersion:1,customerFeed:true});
+ assert.deepEqual(await reply.json(),{orderEvidenceVersion:1,orderPricingVersion:1,customerFeed:true});
  assert.equal(calls.length,1);assert.equal(calls[0][1],'GET');
  assert.match(calls[0][0],/^\/v1\/databases\/[0-9a-f-]+$/);assert.ok(!calls[0][0].includes(orders));
  assert.equal((await get('/api/orders/list?contract=1',headers)).status,400);

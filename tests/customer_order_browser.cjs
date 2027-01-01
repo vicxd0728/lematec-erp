@@ -49,6 +49,12 @@ const fs=require('node:fs'),path=require('node:path'),assert=require('node:asser
  assert.match(await p.evaluate(()=>window.notice),/下單日期/);
  assert.equal(await p.evaluate(()=>created.length),0);
  await field('m_order_date').fill('2026-12-30');
+ await field('orderSubmitBtn').click();assert.match(await field('salePriceNotice').innerText(),/幣別/);
+ await field('m_currency').selectOption('TWD');await field('orderSubmitBtn').click();
+ assert.match(await field('salePriceNotice').innerText(),/單價/);
+ await field('m_unit_price').fill('0');await field('orderSubmitBtn').click();
+ assert.match(await field('salePriceNotice').innerText(),/樣品/);assert.equal(await p.evaluate(()=>created.length),0);
+ await field('m_zero_reason').selectOption('sample');
  assert.ok(await field('modalInner').evaluate(b=>b.scrollWidth<=b.clientWidth+2));
  if(process.env.QA_SHOTS)await p.screenshot({path:path.join(process.env.QA_SHOTS,width+'-pending.png')});
  await field('orderSubmitBtn').click();
@@ -56,11 +62,15 @@ const fs=require('node:fs'),path=require('node:path'),assert=require('node:asser
  assert.equal(result.created.length,1,result.notice);assert.equal(result.created[0].scope,'domestic_customer_pending');
  assert.equal(result.created[0].props['下單日期'].date.start,'2026-12-30');
  assert.equal(result.created[0].props['客戶主檔ID'],undefined);
+ assert.equal(result.created[0].props['交易幣別'].rich_text[0].text.content,'TWD');
+ assert.equal(result.created[0].props['零價原因'].rich_text[0].text.content,'sample');
+ assert.equal(result.created[0].props['產品單價'].number,0);
  await p.evaluate(()=>openModal('newOrder',{tab:'overseas'}));
  assert.equal(await field('m_order_date').inputValue(),'2026-12-31');
  await field('m_code').fill('2602QA001');await p.locator('#custSuggest > div').first().click();
  await field('m_order_no').fill('QA-002');await field('m_date').fill('2027-01-08');
  await p.evaluate(()=>selectProduct('sku1'));await field('m_qty').fill('10');
+ await field('m_currency').selectOption('USD');await field('m_unit_price').fill('4.125');
  await field('m_order_date').scrollIntoViewIfNeeded();
  if(process.env.QA_SHOTS)await p.screenshot({path:path.join(process.env.QA_SHOTS,width+'-default-day.png')});
  await p.clock.setFixedTime(new Date('2026-12-31T16:01:00Z'));
@@ -68,6 +78,27 @@ const fs=require('node:fs'),path=require('node:path'),assert=require('node:asser
  const saved=await p.evaluate(()=>created[1]?.props);
  assert.equal(saved['下單日期'].date.start,'2027-01-01');
  assert.equal(saved['交期'].date.start,'2027-01-08');
+ assert.equal(saved['產品單價'].number,4.125);assert.equal(saved['零價原因'].rich_text.length,0);
+ await p.evaluate(()=>openModal('newOrder',{tab:'overseas'}));
+ await field('m_code').fill('2602QA001');await p.locator('#custSuggest > div').first().click();
+ await field('m_order_no').fill('QA-003');await field('m_date').fill('2027-02-03');
+ const parsed=await p.evaluate(()=>{
+   const rows=[[1,'',5,'pcs','USD',2,'USD',10],[2,'QA-ONE',1,'pcs','USD',4,'USD',5],[3,'QA-ONE',1,'pcs','USD',4,'USD',5]];
+   const {items}=extractPIResult(rows,'QA-003');
+   showMultiItems(items,'QA-003');return items;
+ });
+ assert.equal(parsed.length,3);assert.equal(parsed[0].model,'');assert.equal(parsed[0].unitPriceRaw,'2');
+ assert.equal(parsed[1].unitPriceRaw,undefined);
+ await field('chk_1').uncheck();await field('chk_2').uncheck();
+ await field('m_currency').selectOption('USD');await field('orderSubmitBtn').click();
+ assert.match(await field('salePriceNotice').innerText(),/正式料號/);
+ await field('piSku_0').fill('qa-one');await field('piPrice_0').fill('0');
+ await field('piReason_0').selectOption('replacement');
+ assert.ok(await field('modalInner').evaluate(b=>b.scrollWidth<=b.clientWidth+2));
+ await field('orderSubmitBtn').click();
+ const pi=await p.evaluate(()=>created[2]?.props);
+ assert.equal(pi['零價原因'].rich_text[0].text.content,'replacement');
+ assert.equal(pi['建單料號'].rich_text[0].text.content,'QA-ONE');
  assert.deepEqual(errors,[]);
  await p.close();console.log(width,height,'PASS');
  }}finally{await br.close();}
