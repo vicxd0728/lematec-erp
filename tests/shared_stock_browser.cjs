@@ -35,6 +35,13 @@ const fs=require('node:fs'),path=require('node:path'),assert=require('node:asser
  await p.evaluate(()=>updateOrderFilter('status','all'));
  assert.match(await main.innerText(),/QA-C/);
  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+ await p.evaluate(()=>{CURRENT_TAB='schedule';progressCenterView='orders';progressOrderType='all';renderTab('schedule')});
+ await p.locator('#mainContent button').filter({hasText:'共用不足'}).first().click();
+ assert.equal(await p.evaluate(()=>progressCenterFilter),'shared');
+ assert.equal(await main.getByText(/合計缺 500/).count(),2);
+ if(process.env.QA_SHOTS){fs.mkdirSync(process.env.QA_SHOTS,{recursive:true});await p.screenshot({path:process.env.QA_SHOTS+'/'+width+'-shared-progress.png',fullPage:true});}
+ await p.evaluate(()=>progressResetFilters());
+ assert.equal(await p.evaluate(()=>progressCenterFilter),'all');
  assert.deepEqual(errors,[]);console.log(width,height,'PASS shared stock, clear, layout');
  await p.close();
  }}finally{await br.close()}

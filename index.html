@@ -15250,7 +15250,7 @@ function refreshEmbeddedProduction(){
 }
 
 function setProgressCenterFilter(value){
-  const allowed=['all','overdue','soon','today','later','missingDue','invalidDue','production','inspection','qcException','shipping','domestic','overseas','stageOther','shortage',...PROGRESS_ORDER_STAGES.map(stage=>'stage:'+stage)];
+  const allowed=['all','overdue','soon','today','later','missingDue','invalidDue','production','inspection','qcException','shipping','domestic','overseas','stageOther','shortage','shared',...PROGRESS_ORDER_STAGES.map(stage=>'stage:'+stage)];
   if(!allowed.includes(value))return;
   progressCenterFilter=value;
   progressOrderVisibleLimit=40;
