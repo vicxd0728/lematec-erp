@@ -29,6 +29,9 @@ fs.mkdirSync(process.env.QA_SHOTS,{recursive:true});
     return Response.json({results:[await pageRow(),sibling],has_more:false});
   }
   if(String(url).includes('/rest/v1/pick_lists?')&&String(url).includes('source_order_notion_page_id=in.'))return Response.json([{source_order_notion_page_id:source.id,production_quantity:100,status:'已領料',id:f.parent.id}]);
+  if(new URL(url).pathname==='/rest/v1/erp_supply_jobs'){
+    assert.equal(opt.method||'GET','GET');return Response.json([]);
+  }
   const query=new URL(url).searchParams;
   if(query.get('source_order_notion_page_id')==='eq.'+siblingId)return Response.json([]);
   if(query.get('notion_page_id')==='eq.'+siblingProduct)return Response.json([{...f.parent,sku:'QA-OTHER',notion_page_id:siblingProduct}]);
@@ -56,6 +59,7 @@ fs.mkdirSync(process.env.QA_SHOTS,{recursive:true});
    if(res.ok&&s.endsWith('/orders')&&u.searchParams.get('view')==='floor'){
      const data=JSON.parse(body),sibling=data.orders.find(o=>o.id===siblingId);
      if(sibling){
+       sibling.materialCheck={state:'partial',lines:[],stockConflict:[{code:'QA-07',count:2,own:100,total:200,available:60,gap:140}]};
        sibling.progress={quantity:40};
        sibling.planned=100;
        sibling.reporting={qc:2,slots:{am:{due:3,confirmed:1},pm:{due:3,confirmed:1}}};
@@ -83,6 +87,8 @@ fs.mkdirSync(process.env.QA_SHOTS,{recursive:true});
  const erp=await ctx.newPage();erp.setDefaultTimeout(6500);
  await erp.goto('https://erp.invalid/');
  await erp.evaluate(({source,siblingId,siblingProduct})=>{
+   // Seed the same saved login before opening the second tab, avoiding a real role-change reload.
+   localStorage.setItem('lr','production');localStorage.setItem('lt','fixture');
    TOKEN='fixture';ROLE='vic';CURRENT_TAB='orders';
    document.querySelector('#loginScreen').style.display='none';
    document.querySelector('#app').style.display='block';
@@ -102,6 +108,7 @@ fs.mkdirSync(process.env.QA_SHOTS,{recursive:true});
  await p.goto('https://erp.invalid/workstation/');
  await p.locator('.ws-row').first().waitFor();
  assert.equal(await p.locator('.ws-row').count(),2);
+ await p.locator('.ws-row').getByText(/合計缺 140/).first().waitFor();
  await erp.evaluate(()=>{ROLE='production';CURRENT_TAB='schedule';progressCenterView='workstation';renderTab('schedule')});
  await erp.locator('.erp-floor-card').first().waitFor();
  const ids=page=>page.locator('[data-order-id].ws-row,[data-order-id].erp-floor-card').evaluateAll(rows=>rows.map(r=>r.dataset.orderId));

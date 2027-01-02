@@ -15787,7 +15787,7 @@ function renderProgressOrders(){
   const scoped=progressCenterSearch?filterOrderSearch(active,progressCenterSearch):active;
   const summary=progressOrderOverview(scoped,today,soonDay);
   const shortage=pendingOrderMaterialChecks(scoped);
-  const counts=[['未結案訂單',summary.total,'var(--cyan2)','all'],['待領料',summary.stages['待領料'],'var(--amber)','stage:待領料'],['缺料訂單',shortage.ready?shortage.short:'—','var(--red)','shortage'],['待排程',summary.stages['待排程'],'var(--blue)','stage:待排程'],['生產中',summary.stages['生產中'],'var(--cyan2)','stage:生產中'],['已逾交期',summary.due.overdue,'var(--red)','overdue'],['7 天內交期',summary.due.today+summary.due.soon,'var(--amber)','soon'],['品檢異常',summary.stages['品檢異常'],'var(--red)','qcException'],['未填交期',summary.due.missingDue,'var(--text2)','missingDue']];
+  const counts=[['未結案訂單',summary.total,'var(--cyan2)','all'],['待領料',summary.stages['待領料'],'var(--amber)','stage:待領料'],['缺料訂單',shortage.ready?shortage.short:'—','var(--red)','shortage'],['共用不足',shortage.ready?shortage.shared:'—','var(--amber)','shared'],['待排程',summary.stages['待排程'],'var(--blue)','stage:待排程'],['生產中',summary.stages['生產中'],'var(--cyan2)','stage:生產中'],['已逾交期',summary.due.overdue,'var(--red)','overdue'],['7 天內交期',summary.due.today+summary.due.soon,'var(--amber)','soon'],['品檢異常',summary.stages['品檢異常'],'var(--red)','qcException'],['未填交期',summary.due.missingDue,'var(--text2)','missingDue']];
   const compareNumber=new Intl.Collator('zh-Hant',{numeric:true}).compare;
   const dueDays=new Map(scoped.map(o=>[o,progressDueDay(o.deadline)||'9999-99-99']));
   const filtered=scoped.filter(o=>{
@@ -15799,6 +15799,7 @@ function renderProgressOrders(){
     if(progressCenterFilter==='inspection'&&!['待檢驗','品檢異常'].includes(o.status))return false;
     if(progressCenterFilter==='qcException'&&o.status!=='品檢異常')return false;
     if(progressCenterFilter==='shipping'&&o.status!=='待出貨')return false;
+    if(progressCenterFilter==='shared'&&!shortage.checks.get(o.id)?.stockConflict?.length)return false;
     if(progressCenterFilter==='shortage'&&!shortage.checks.get(o.id)?.shortages?.length)return false;
     if(progressCenterFilter==='domestic'&&progressOrderKind(o)!=='國內訂單')return false;
     if(progressCenterFilter==='overseas'&&progressOrderKind(o)!=='國外訂單')return false;
@@ -15817,6 +15818,7 @@ function renderProgressOrders(){
   });
   return `${!isFresh('core')?'<div class="info-warn" role="status" style="margin-bottom:12px">訂單資料可能不是最新；需要即時數字請先使用右上角同步。</div>':''}<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:16px">${counts.map(([label,value,color,filter])=>`<button type="button" class="panel" style="padding:14px;text-align:left;cursor:pointer;border-color:${progressCenterFilter===filter?color:'var(--border)'}" aria-pressed="${progressCenterFilter===filter}" onclick="setProgressCenterFilter('${filter}')"><div style="color:var(--text2);font-size:.75rem">${label}</div><strong style="display:block;color:${color};font-size:1.6rem;margin-top:5px">${value}</strong></button>`).join('')}</div>
     <div class="panel" style="padding:12px;display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px"><input class="inp" id="progressOrderSearch" data-find-auto enterkeyhint="search" data-find-total="${filtered.length}" aria-label="搜尋訂單號、客戶或料號" placeholder="搜尋訂單號、客戶或料號" value="${escapeHtml(progressCenterSearchDraft)}" style="flex:1;min-width:180px" oninput="progressCenterSearchDraft=this.value" oncompositionstart="this._composing=true" oncompositionend="this._composing=false;progressCenterSearchDraft=this.value" onkeydown="if(event.key==='Enter'&&!event.isComposing&&!this._composing){event.preventDefault();setProgressCenterSearch(this.value)}"><button data-find-for="progressOrderSearch" type="button" class="btn btn-ghost btn-sm" onclick="setProgressCenterSearch(document.getElementById('progressOrderSearch').value)">搜尋</button><select class="inp" aria-label="訂單類型" style="width:auto;max-width:100%" onchange="setProgressOrderType(this.value)">${[['all',ROLE==='production'?'全部生管訂單':'所有 ERP 訂單'],['domestic','國內訂單'],['overseas','國外訂單'],['sfg','組立單'],['shopee','蝦皮補庫']].filter(([v])=>ROLE!=='production'||v!=='shopee').map(([v,l])=>`<option value="${v}" ${progressOrderType===v?'selected':''}>${l}</option>`).join('')}</select><select class="inp" aria-label="訂單排序" style="width:auto;max-width:100%" onchange="setProgressOrderSort(this.value)">${[['due','交期最早'],['new','最新建立'],['number','單號由小到大'],['quantity','訂購數量最多']].map(([v,l])=>`<option value="${v}" ${progressOrderSort===v?'selected':''}>${l}</option>`).join('')}</select><select class="inp" aria-label="篩選訂單進度" style="width:auto;min-width:130px" onchange="setProgressCenterFilter(this.value)">${[['all','全部未結案'],['shortage','缺料訂單'],['overdue','已逾交期'],['soon','7 天內交期（含今天）'],['today','今天到期'],['later','8 天後'],['missingDue','未填交期'],['invalidDue','交期異常'],['production','待排程／生產中'],['inspection','待檢驗（含異常）'],['qcException','品檢異常'],['shipping','待出貨'],...PROGRESS_ORDER_STAGES.map(stage=>['stage:'+stage,stage]),['stageOther','其他狀態']].map(([v,l])=>`<option value="${v}" ${progressCenterFilter===v?'selected':''}>${l}</option>`).join('')}</select><button type="button" class="btn btn-ghost btn-sm" onclick="progressResetFilters()">清除搜尋與篩選</button><span style="width:100%;font-size:.72rem;color:var(--text3)">搜尋按 Enter 或搜尋鍵套用；輸入文字會保留。已套用：${escapeHtml(progressCenterSearch||'全部')} · 符合 ${filtered.length}／${active.length} 筆未結案訂單。上方統計依類型及搜尋計算。</span></div>
+    <div class="source-strip">未結 ${summary.total} 筆明細 · ${new Set(scoped.map(o=>o.no).filter(Boolean)).size} 個已填單號 · 共用不足按未領需求合計，與單筆缺料可能重疊，不相加。</div>
     ${progressCenterFilter==='shortage'?`<div class="source-strip">依原訂單的單筆需求與目前正式庫存核對，未預留庫存。${shortage.unknown?` ${shortage.unknown} 筆有待核對資料。`:''}</div>`:''}
     ${renderProgressOrderCharts(summary)}
     <div class="panel" style="padding:16px;margin-bottom:14px">
@@ -20848,23 +20850,25 @@ function pendingOrderMaterialChecks(rows,snapshot=orderReadinessSnapshot){
   const pending=rows.filter(order=>['待領料','待排程','生產中'].includes(order.status)&&!isShopeeProductionOrder(order));
   const checks=new Map();
   const ready=!!snapshot&&Date.now()-snapshot.at<120000;
-  let short=0,unknown=0;
+  let short=0,unknown=0,shared=0;
   for(const order of pending){
     const formal=ready?snapshot.rows.get(canonicalPageId(order.id)):null;
     const decision=formal&&formal.erpStatus===order.status
       ? {label:formal.reason,tracking:formal.outside,remaining:formal.state==='partial'?formal.lines.filter(l=>l.needed>0&&l.missing===0):[],unknown:['review','issued_pending_sync'].includes(formal.state),shortages:formal.lines.filter(l=>l.missing>0).map(l=>({...l,outside:formal.outside?.filter(x=>String(x.sku||'').trim().toUpperCase()===String(l.code||'').trim().toUpperCase())??formal.outside,deadline:order.deadline}))}
       : {label:'正式領料狀態待更新',unknown:true,shortages:[]};
     if(order.status==='生產中'&&!formal)continue;
+    if(formal?.erpStatus===order.status&&formal?.stockConflict?.length){decision.stockConflict=formal.stockConflict;shared++;}
     if(decision.shortages.length)short++;
     if(decision.unknown)unknown++;
     checks.set(order.id,decision);
   }
-  return {checks,short,unknown,ready};
+  return {checks,short,unknown,ready,shared};
 }
 function renderPendingOrderShortage(decision){
   if(!decision)return '';
   const missing=decision.shortages||[];
-  const waiting=(decision.remaining||[]).map(l=>'<div class="work-caption">'+escapeHtml(l.code)+' · 尚未領 '+Number(l.needed)+' · 可補領，請重新核對庫存</div>').join('');
+  const group=(decision.stockConflict||[]).map(g=>'<div class="work-caption" style="font-weight:700">共用不足 · '+escapeHtml(g.code)+' 本筆需 '+g.own+' · '+g.count+' 筆合需 '+g.total+'／可用 '+g.available+' · 合計缺 '+g.gap+'，請確認先後</div>').join('');
+  const waiting=group+(decision.remaining||[]).map(l=>'<div class="work-caption">'+escapeHtml(l.code)+' · 尚未領 '+Number(l.needed)+' · 可補領，請重新核對庫存</div>').join('');
   if(!missing.length&&decision.tracking?.length)return waiting+'<div class="work-caption">'+escapeHtml(scOutsideText(decision.tracking,null,null))+'</div>';
   if(!missing.length)return waiting||(decision.unknown?`<div class="work-caption">${escapeHtml(decision.label)}</div>`:'');
   let forecast='';
@@ -20970,6 +20974,7 @@ function _renderOrdersList(tabs, soonOrders=[]){
   const statusScope=data;
   const shortage=pendingOrderMaterialChecks(statusScope);
   if(_ordStatus==='production-active') data=data.filter(o=>o.status==='待排程'||o.status==='生產中');
+  else if(_ordStatus==='shared') data=data.filter(o=>shortage.checks.get(o.id)?.stockConflict?.length);
   else if(_ordStatus==='shortage') data=data.filter(o=>shortage.checks.get(o.id)?.shortages?.length);
   else if(_ordStatus==='ops-pick') data=data.filter(opsPendingPick);
   else if(_ordStatus==='needs-picking') data=data.filter(orderNeedsPicking);
@@ -21021,6 +21026,7 @@ function _renderOrdersList(tabs, soonOrders=[]){
         <option value="production-active" ${_ordStatus==='production-active'?'selected':''}>待排程／生產中</option>
         ${_ordStatus==='ops-pick'?'<option value="ops-pick" selected>待領料（不含蝦皮）</option>':''}
         <option value="needs-picking" ${_ordStatus==='needs-picking'?'selected':''}>待領料（含舊單）</option>
+        <option value="shared" ${_ordStatus==='shared'?'selected':''}>共用不足</option>
         <option value="shortage" ${_ordStatus==='shortage'?'selected':''}>缺料訂單</option>
         ${orderStatusOptions.map(s=>`<option value="${escapeHtml(s)}" ${_ordStatus===s?'selected':''}>${escapeHtml(s)}</option>`).join('')}
       </select>
@@ -21032,7 +21038,8 @@ function _renderOrdersList(tabs, soonOrders=[]){
     <div id="orderSummary"><div class="order-status-chips">${statusChips}</div>
     <div class="source-strip">
       <button type="button" class="btn btn-red btn-sm" aria-pressed="${_ordStatus==='shortage'}" onclick="updateOrderFilter('status','shortage')">缺料訂單 ${shortage.ready?shortage.short:'—'} 筆</button>
-      <span>依目前篩選與單筆庫存需求計算，未預留。${shortage.unknown?` ${shortage.unknown} 筆有待核對資料。`:''}</span>
+      <button type="button" class="btn btn-ghost btn-sm" aria-pressed="${_ordStatus==='shared'}" onclick="updateOrderFilter('status','shared')">共用不足 ${shortage.ready?shortage.shared:'—'} 筆</button>
+      <span>目前 ${data.length} 筆明細 · ${new Set(data.map(o=>o.no).filter(Boolean)).size} 個已填單號。共用不足依全部可核對的未領需求計算，與單筆缺料可能重疊，不加總、不預留。${shortage.unknown?` ${shortage.unknown} 筆有待核對資料。`:''}</span>
     </div>
     ${_ordQ||_ordType!=='all'||_ordStatus!=='all'||dateVal!=='0'||hideComp||filters.deadline?`<div class="source-strip"><span>已套用：${escapeHtml([_ordQ?'搜尋「'+_ordQ+'」':'',_ordType!=='all'?'類型 '+({overseas:'國外',domestic:'國內',sfg:'半成品',shopee:'蝦皮'}[_ordType]||_ordType):'',_ordStatus!=='all'?'狀態 '+({'production-active':'待排程／生產中','needs-picking':'待領料（含舊單）',shortage:'缺料訂單'}[_ordStatus]||_ordStatus):'',dateVal!=='0'?'日期限制':'',hideComp?'隱藏完成／取消':'',filters.deadline?'逾期未完成':''].filter(Boolean).join(' · '))}</span><button class="btn btn-ghost btn-sm" onclick="resetOrderListFilters()">重設全部篩選</button></div>`:''}
     </div><div class="order-action-note">資料來源仍是 Notion 訂單；領料扣庫與庫存交易維持既有 Supabase 正式流程。</div>

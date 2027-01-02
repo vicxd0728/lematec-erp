@@ -50,7 +50,8 @@ const pendingIssue=r=>r.workStatus==='待領料'||r.workStatus==='待排程'&&pl
 const uncertain=r=>r.review||conflict(r)||!r.sku||['unknown','review','issued_pending_sync'].includes(r.material)||
   r.workStatus==='生產中'&&['pending','unknown'].includes(plan(r)?.issueState);
 const active=r=>r.batches.some(b=>b.state==='running');
-const urgent=r=>uncertain(r)||missing(r)||r.rework>0||late(r);
+const shared=r=>!!r.stockConflict?.length;
+const urgent=r=>shared(r)||uncertain(r)||missing(r)||r.rework>0||late(r);
 function stage(r){
   if(conflict(r))return '排程與原單待核對';
   if(r.review)return '報工待核對';
@@ -168,12 +169,13 @@ function draw(){
   ];
   if(view==='overview'||view==='plan'){
     if(view==='overview')metrics.push(['waiting','待領料',r=>r.status==='待領料','尚待倉管發料'],['run','生產中',r=>r.status==='生產中','含暫停與組裝中']);
+    if(filter==='shared'||orders.some(shared))metrics.push(['shared','共用不足',shared,'合計缺口，與單筆缺料可重疊',true]);
     metrics.push(['scheduled','待排程',r=>(view==='plan'?r.workStatus:r.status)==='待排程','含已領齊和分批領料'],
       ['partial','部分領料',r=>r.material==='partial','可先計時，補齊後送檢',true]);
   }
   const term=$('query').value.trim().toLowerCase();
       const accepts=globalThis.erpSearch?.matcher(term);
-  const searched=!term?scope:scope.filter(r=>(accepts?accepts(r.number,r.sku,r.workNo,r.orderNumber,r.owner,r.issue,...(r.lines||[]).map(l=>l.code),...(r.supply||[]).map(x=>x.number)):[r.number,r.sku,r.workNo,r.orderNumber,r.owner,r.issue,...(r.lines||[]).map(l=>l.code),...(r.supply||[]).map(x=>x.number)].join(' ').toLowerCase().includes(term)));
+  const searched=!term?scope:scope.filter(r=>r.stockConflict?.some(g=>String(g.code).toLowerCase().includes(term))||(accepts?accepts(r.number,r.sku,r.workNo,r.orderNumber,r.owner,r.issue,...(r.lines||[]).map(l=>l.code),...(r.supply||[]).map(x=>x.number)):[r.number,r.sku,r.workNo,r.orderNumber,r.owner,r.issue,...(r.lines||[]).map(l=>l.code),...(r.supply||[]).map(x=>x.number)].join(' ').toLowerCase().includes(term)));
   const unavailable=k=>planError&&view==='plan'&&['pending','ready'].includes(k);
   if(unavailable(filter))filter='';
   $('stats').innerHTML=task&&taskError?'':metrics.map(([k,label,test,hint,red])=>metric(k,label,unavailable(k)?null:searched.filter(test).length,hint,red)).join('');
@@ -191,7 +193,18 @@ function draw(){
   const row=rows.find(r=>r.id===selected);
   const noData=task&&taskError?'待辦讀取失敗，請重新讀取。':planError&&view==='plan'&&['pending','ready'].includes(filter)?'尚未取得領料與排程資料。':'沒有符合的紀錄。';
   $('query').dataset.findTotal=task&&taskError?'unknown':rows.length;
-  $('count').textContent=task&&taskError?'待辦未取得':rows.length+' / '+scope.length+(task?' 件異常 · 期限近的在前':view==='overview'?' 張原單 · 優先顯示異常':view==='plan'?' 張工單 · 依順位及預計開工時間排列':' 張工單 · 已合併關聯報工');
+  const unitCount=new Set(orders.map(r=>r.number).filter(Boolean)).size;
+  const excluded=view==='plan'?orders.length-scope.length:0;
+  const reasons={};
+  if(excluded){
+    const included=new Set(scope.map(r=>r.id));
+    for(const r of orders)if(!included.has(r.id)){
+      const label=!r.workId?'工單待核':r.id!==r.workId||r.kind!=='assembly'&&r.supply?.length?'關聯合併':directIssue(r)?'直接領料':'非派工階段';
+      reasons[label]=(reasons[label]||0)+1;
+    }
+  }
+  const explanation=excluded?' · 合併或排除 '+excluded+' 筆（'+Object.entries(reasons).map(([label,n])=>label+' '+n).join('、')+'）':'';
+  $('count').textContent=task&&taskError?'待辦未取得':rows.length+' / '+scope.length+(task?' 件異常 · 期限近的在前':view==='overview'?' 筆明細 · '+unitCount+' 個已填單號 · 優先顯示異常':view==='plan'?' 張工單 · 未結 '+orders.length+' 筆明細'+explanation:' 張工單 · 已合併關聯報工');
   const scroll=$('rows').scrollTop;
   $('rows').innerHTML=rows.map(r=>'<button class="row" data-select="'+esc(r.id)+'" aria-pressed="'+(row===r)+'">'+(task?caseRow(r):orderRow(r))+'</button>').join('')||'<p class="empty">'+noData+'</p>';
   $('rows').scrollTop=scroll;
@@ -217,7 +230,7 @@ function staffLine(a){
 function orderRow(r){
   const p=plan(r),work=view!=='overview';
   return '<span><b>'+esc(work?r.workNo||r.number:r.number)+'</b><small>'+esc(r.sku||'料號待核對')+' · '+esc(work?'工單':kinds[r.kind])+'</small>'+staffLine(p?.daily?.plan?.assignment)+'</span>'+
-    '<span class="'+(urgent(r)?'risk':'ok')+'">'+esc(stage(r))+(r.outside?.length?'<small>到料追蹤 '+r.outside.length+' 筆 · '+esc(r.outside.find(x=>x.fulfillment?.risks?.length)?.fulfillment.risks.join('、')||r.outside[0].fulfillment?.label||r.outside[0].status||'待查')+'</small>':'')+'<small class="'+(late(r)?'risk':'')+'">'+(view==='plan'&&!conflict(r)&&p?.floorPlan?'開工 '+dateTime(p.floorPlan.startAt):(late(r)?'逾期 ':'交期 ')+esc(r.due||'未填'))+'</small></span>'+
+    '<span class="'+(urgent(r)?'risk':'ok')+'">'+esc(stage(r))+(shared(r)?'<small class="risk">共用不足 · '+r.stockConflict.length+' 項</small>':'')+(r.outside?.length?'<small>到料追蹤 '+r.outside.length+' 筆 · '+esc(r.outside.find(x=>x.fulfillment?.risks?.length)?.fulfillment.risks.join('、')||r.outside[0].fulfillment?.label||r.outside[0].status||'待查')+'</small>':'')+'<small class="'+(late(r)?'risk':'')+'">'+(view==='plan'&&!conflict(r)&&p?.floorPlan?'開工 '+dateTime(p.floorPlan.startAt):(late(r)?'逾期 ':'交期 ')+esc(r.due||'未填'))+'</small></span>'+
     '<span>'+fmt(r.done)+' / '+fmt(r.planned)+' 件'+bar(r.done,r.planned)+'<small>'+esc(r.status)+(r.workId&&r.workId!==r.id?' · 連結組立':'')+'</small></span>';
 }
 function caseDetail(c){
@@ -245,6 +258,7 @@ function detail(r){
   html+='<div class="nums">'+[['需求',r.planned],['已報工',r.done],['已送檢',r.sent]].map(([name,n])=>'<div><small>'+name+' / 件</small><b>'+fmt(n)+'</b></div>').join('')+'</div>'+bar(r.done,r.planned);
   html+='<div class="'+(urgent(r)?'warning':'block')+'"><b>'+esc(stage(r))+'</b>'+(r.reason?'<small>'+esc(r.reason)+'</small>':'')+r.lines.map(l=>'<div class="item"><b>'+esc(l.code)+'</b> · '+(r.material==='partial'?'待領 '+fmt(l.needed)+' · ':'')+'缺 '+fmt(l.missing)+'<small>需求 '+fmt(l.needed)+' · 可用 '+fmt(l.stock)+'</small></div>').join('')+'</div>';
   if(r.supply?.length)html+='<p>關聯分配 · '+r.supply.map(l=>esc(l.number)+' × '+fmt(l.qty)).join('、')+'</p>';
+  if(shared(r))html+='<div class="warning"><b>共用不足 · 先確認領料順序</b>'+r.stockConflict.map(g=>'<p>'+esc(g.code)+' · 本筆需 '+esc(g.own)+' · '+esc(g.count)+' 筆合需 '+esc(g.total)+'／可用 '+esc(g.available)+' · 合計缺 '+esc(g.gap)+'</p>').join('')+'<small>合計缺口不可逐筆相加，未預留庫存。</small></div>';
   if(r.material==='partial')html+='<p>實領可組 '+fmt(r.capacity)+' 件。補領前可計時與回報進度，不可送檢。</p>'+r.lines.map(l=>'<p>'+esc(l.code)+' 待領 '+fmt(l.needed)+' · 缺 '+fmt(l.missing)+'</p>').join('');
   html+=outsideDetail(r);
   if(p&&!conflict(r)){

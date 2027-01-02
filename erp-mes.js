@@ -5,7 +5,7 @@
   const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
   const labels={ready:'待開工',unassigned:'待派工',running:'生產中',paused:'已暫停',review:'待核對',done:'待送檢',handedOff:'已送檢',shortClosed:'部分結案'};
   const fmt=n=>Number.isFinite(n)?n.toLocaleString('zh-TW'):'—';
-  const risk=r=>r.review?'報工待核對':r.material==='partial'?(r.short?'部分缺料':'待補領')+' · 可組 '+fmt(r.capacity)+' 件':r.material==='shortage'?'缺料':r.rework?'返工 '+fmt(r.rework)+' 件':
+  const risk=r=>r.review?'報工待核對':r.material==='partial'?(r.short?'部分缺料':'待補領')+' · 可組 '+fmt(r.capacity)+' 件':r.material==='shortage'?'缺料':r.stockConflict?.length?'共用不足':r.rework?'返工 '+fmt(r.rework)+' 件':
     ({review:'備料待核對',unknown:'備料待更新',issued_pending_sync:'領料待同步'})[r.material]||'';
   const next=r=>risk(r)||({待領料:'等待倉管領料',待排程:'等待安排生產',待檢驗:'等待品管判定',待出貨:'等待出貨'})[r.workStatus]||
     (r.sent===r.planned?'已送檢，請核對原單':r.done===r.planned?'確認送檢':r.done===null?'尚無報工紀錄':'現場報工中');
@@ -39,15 +39,15 @@
     const list=$('#list'),detail=$('#detail'),q=$('#q'),filter=$('#filter');
     let data=null,loading=false,failed=false;
     q.value=query;
-    const match=(r,k)=>!k||(k==='部分領料'?r.material==='partial':k==='異常'?!!risk(r):k==='客戶單'?r.kind!=='assembly':k==='組立單'?r.kind==='assembly':r.status===k);
+    const match=(r,k)=>!k||(k==='共用不足'?!!r.stockConflict?.length:k==='部分領料'?r.material==='partial':k==='異常'?!!risk(r):k==='客戶單'?r.kind!=='assembly':k==='組立單'?r.kind==='assembly':r.status===k);
     function draw(){
       if(!data)return;
       const rows=data.orders,term=query.trim().toLowerCase();
       const accepts=globalThis.erpSearch?.matcher(term);
       const all=term?rows.filter(r=>(accepts?accepts(r.number,r.sku,r.workNo):[r.number,r.sku,r.workNo].join(' ').toLowerCase().includes(term))):rows;
       const customers=rows.filter(r=>r.kind!=='assembly').length;
-      $('#totals').textContent='未結客戶單 '+customers+' 筆　·　組立單 '+(rows.length-customers)+' 筆　·　訂單與關聯組立單的件數不合計';
-      filter.innerHTML=['','異常','客戶單','組立單','待領料','部分領料','待排程','生產中','待檢驗','待出貨'].map(k=>
+      $('#totals').textContent='未結客戶單 '+customers+' 筆　·　組立單 '+(rows.length-customers)+' 筆　·　顯示 '+all.filter(r=>match(r,scope)).length+'／'+rows.length+' 筆明細 · 訂單與關聯組立單的件數不合計';
+      filter.innerHTML=['','共用不足','異常','客戶單','組立單','待領料','部分領料','待排程','生產中','待檢驗','待出貨'].map(k=>
         `<option value="${k}">${k||'全部'}（${all.filter(r=>match(r,k)).length}）</option>`).join('');
       filter.value=scope;
       const visible=all.filter(r=>match(r,scope));
@@ -72,7 +72,7 @@
         ${!failed&&['vic','manager','warehouse','purchase','production'].includes(role)?'<div class="tools"><a href="https://mes.lematec-erp.pages.dev/mes/?order='+r.id+'">在 MES 協調此單 ↗</a></div>':''}
         ${linked?`<p>關聯組立單 ${esc(r.workNo)} · ${esc(r.workStatus)}，以下為該單實績。</p>`:''}
         <div class="numbers">${[['需求',r.planned],['已報工',r.done],['已送檢',r.sent]].map(([k,n])=>`<div><small>${k}</small><strong>${fmt(n)}</strong></div>`).join('')}</div>
-        <div class="note ${risk(r)?'alert':''}"><b>${esc(next(r))}</b>${r.reason?'<p>'+esc(r.reason)+'</p>':''}
+        <div class="note ${risk(r)?'alert':''}"><b>${esc(next(r))}</b>${(r.stockConflict||[]).map(g=>'<p>共用不足 · '+esc(g.code)+' · 本筆需 '+esc(g.own)+' · '+esc(g.count)+' 筆合需 '+esc(g.total)+'／可用 '+esc(g.available)+' · 合計缺 '+esc(g.gap)+'，請確認順序</p>').join('')}${r.reason?'<p>'+esc(r.reason)+'</p>':''}
         ${r.lines.map(x=>`<p>${esc(x.code)} · 需求 ${esc(String(x.needed))} / 可用 ${esc(String(x.stock))} / 缺 ${esc(String(x.missing))}</p>`).join('')}</div>
         ${r.outside===null?'<p>供應進度待核對</p>':(r.outside||[]).map(x=>`<p>${esc(x.number)} · ${esc(x.sku||'')} · ${esc(scProgressLabel(x))} · ${x.quantity==null?'未分配':'分配 '+fmt(x.quantity)}${x.fulfillment?.state==='stocked'?' · 本批入庫 '+fmt(x.fulfillment.quantity)+' · '+scTime(x.fulfillment.at):` · 後續 ${x.remaining} 站<br>回廠 ${scTime(x.return_at)} · 預計入庫 ${scTime(x.stock_at)}${r.due&&scDay(x.stock_at)>r.due?' · 晚於交期':''}`}</p>`).join('')}
         ${r.batches.length?'<h3>生產批次</h3>':''}

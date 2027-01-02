@@ -90,6 +90,7 @@ const csp=read('_headers').split('/mes/*')[1].split('Content-Security-Policy: ')
      const response=await f.send(new Request(req.url(),{headers:req.headers()}));
      const body=await response.json();
      if(short&&s==='/api/workstation/mes')for(const r of body.orders.filter(x=>x.workId===f.source.id)){
+      r.stockConflict=[{code:'QA-07',count:2,own:100,total:200,available:60,gap:140}];
       r.material='shortage';r.workStatus=r.status='待領料';r.due='2001-01-01';
       r.lines=[{code:'QA-07',needed:100,stock:60,missing:40}];
      }
@@ -187,6 +188,9 @@ const csp=read('_headers').split('/mes/*')[1].split('Content-Security-Policy: ')
    assert.match(await p.locator('#erp-workstation').innerText(),/SFG-QA-001/);
    await home();
    short=true;await refresh();
+   await p.click('[data-filter=shared]');assert.equal(await p.locator('.row').count(),2);
+   assert.match(await detail.innerText(),/合計缺 140/);await shot('shared-stock');
+   await p.click('[data-filter=shared]');
    await p.click('[data-filter=missing]');assert.equal(await p.locator('.row').count(),2);
    assert.match(await p.locator('[data-filter=missing]').innerText(),/對應 1 張生產工單/);
    assert.match(await detail.innerText(),/缺 40/);

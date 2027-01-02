@@ -22,7 +22,7 @@ python3 scripts/verify_erp_static.py | grep '"node_check": "passed"'
 python3 -m unittest tests.test_release_596 tests.test_release_597 tests.test_verify_erp_static tests.test_daily_erp_quality tests.test_theme_surface_audit
 python3 -m unittest tests.test_inventory_transaction_safety tests.test_corder_completed_edit_contract tests.test_corder_number_sequence tests.test_corder_primary_contract tests.test_corder_return_workflow
 node --test tests/corder_import_results.cjs tests/corder_workbench_selection.cjs tests/corder_identity_guard.cjs
-node --test tests/maintenance_cron.cjs tests/production_schedule_guard.cjs tests/instruction_cloud.cjs tests/picking_record_details.cjs
+node --test tests/shared_stock.cjs tests/maintenance_cron.cjs tests/production_schedule_guard.cjs tests/instruction_cloud.cjs tests/picking_record_details.cjs
 node --test ops/receipt-watch/*.test.mjs ops/cloud-sync/*.test.mjs tests/notification_counts.cjs
 for app in workstation manager live mes; do
   node scripts/build_floor_app.cjs "_app_$app" "$app"

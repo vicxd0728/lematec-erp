@@ -1189,7 +1189,7 @@ function readMaterialInputs(env,context) {
   const scope='&organization_id=eq.'+encodeURIComponent(context.organization.id);
   return Promise.all([
     supabaseAll(env,'/rest/v1/materials?archived_at=is.null&select=id,sku,notion_page_id&order=id'+scope),
-    supabaseAll(env,'/rest/v1/inventory_balances?warehouse_id=eq.'+encodeURIComponent(context.warehouse.id)+'&select=material_id,quantity&order=material_id'+scope),
+    supabaseAll(env,'/rest/v1/inventory_balances?warehouse_id=eq.'+encodeURIComponent(context.warehouse.id)+'&select=material_id,quantity,reserved_quantity&order=material_id'+scope),
     supabaseAll(env,'/rest/v1/bom_headers?archived_at=is.null&select=id,parent_material_id&order=id'+scope),
     supabaseAll(env,'/rest/v1/bom_items?select=id,bom_header_id,component_material_id,quantity&order=id'+scope),
   ]);
@@ -1304,7 +1304,7 @@ function managerOrder(order,{daily,progress,readiness,shiftReports,slotCounts=sh
   return {id:order.id,number:order.number,sku:order.sku,kind:order.kind,erpStatus:order.erpStatus,due:order.due,planned:order.planned,
     startAt:orderWork?.plan?.startAt||null,assignment:daily?.plan?.assignment||null,planVersion:daily?.plan?.version||0,owner:managerOrderOwners[order.kind],label:managerOrderLabels[order.kind],daily:daily?.target??null,
     done:daily&&(daily.quantity!==0||daily.activeMs>0||reported)?daily.quantity:null,cumulative:progress?.quantity??orderWork?.progress?.quantity??null,
-    activeMs:progress?.activeMs??null,shiftReports,pickingNumber,safety,...(batches?{batches}:{})};
+    activeMs:progress?.activeMs??null,shiftReports,pickingNumber,safety,...(readiness?.stockConflict?{stockConflict:readiness.stockConflict}:{}),...(batches?{batches}:{})};
 }
 
 async function erpManagerWorkspace(request,env,cors,url){
@@ -1488,7 +1488,9 @@ async function mesOrderRows(env,orders,actorRole,commercial=false,preload=null){
     const row={id:o.id,at,planned:o.planned,status:o.erpStatus,material,review,
       done:review?null:p.done,sent:review?null:p.sent,rework:review?null:p.rework};
     if(commercial)return row;
-    return {...row,number:o.number,kind:o.kind,sku:byId.get(o.id)?.sku||'',due:o.due,
+    // Stock contention follows the original demand, independent of linked production progress.
+    const original=ready.get(o.id);
+    return {...row,...(detail&&original?.stockConflict?{stockConflict:original.stockConflict}:{}),number:o.number,kind:o.kind,sku:byId.get(o.id)?.sku||'',due:o.due,
       workId:p?.workId||null,workNo:work.number,workStatus:work.erpStatus,...(p?.supply?{supply:p.supply}:{}),...(check?.state==='partial'?{capacity:check.capacity,short:check.lines.some(l=>l.missing>0)}:{}),
       batches:detail?p?.batches||[]:[],lines:detail?check?.lines||[]:[],reason:detail?check?.reason||'':''};
   });

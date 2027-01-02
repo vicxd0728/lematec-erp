@@ -705,11 +705,13 @@
         const fields=[order.number,order.sku,lineList(order.progress?.activeLines)].map(value=>String(value||'').normalize('NFKC').toLowerCase());
         return terms.every(term=>fields.some(value=>value.includes(term)));
       });
-      const materialRows=board.filter(order=>order.erpStatus==='待領料'||order.erpStatus==='待排程');
+      const materialRows=board.filter(order=>order.erpStatus==='待領料'||order.erpStatus==='待排程'||order.materialCheck?.state==='partial');
       const waiting=materialRows.filter(order=>order.erpStatus==='待領料').length;
       materialNotice.textContent=materialRows.some(order=>!order.materialCheck)
         ? '正式料況待更新。'
-        : 'ERP 待領料 '+waiting+' 筆 · 缺料 '+materialRows.filter(order=>order.materialCheck.state==='shortage').length+' 筆';
+        : 'ERP 待領料 '+waiting+' 筆 · 缺料 '+materialRows.filter(order=>order.materialCheck.state==='shortage'||order.materialCheck.state==='partial'&&order.materialCheck.lines.some(l=>l.missing>0)).length+' 筆'+
+          ' · 共用不足 '+materialRows.filter(order=>order.materialCheck.stockConflict?.length).length+' 筆（可重疊）';
+      materialNotice.textContent+=' · 全部未結 '+board.length+' 筆明細'+(onQueue?' · 生產序列只列待排程及生產中，直接領料與已關聯客戶單除外':queue==='today'?' · 今日工作依目標或報工紀錄列入':'');
       const reporting=order=>order.reporting?.slots?.[selectedPeriod?.value]||order.reporting||{};
       const reportMatches={
         all:()=>true,
@@ -820,6 +822,7 @@
         appendArrivals(card,order);
         if(order.supply?.length)card.append(element('p','分配 · '+order.supply.map(x=>x.number+' × '+x.qty).join('、'),'erp-floor-card-meta'));
         if(order.linkedAssembly)card.append(element('p','組立單 '+order.linkedAssembly.number,'erp-floor-card-meta'));
+        appendConflict(card,order);
         if(order.materialCheck?.state==='shortage')card.append(element('p','缺料 '+order.materialCheck.lines.map(item=>item.code+' 缺 '+item.missing).join('、'),'info-warn'));
         else if(['review','issued_pending_sync'].includes(order.materialCheck?.state))card.append(element('p',order.materialCheck.reason,'info-warn'));
         if(progress?.timeReview)card.append(element('p',`超時待確認 ${progress.timeReview} 批`,'info-warn'));
@@ -864,6 +867,9 @@
     const remaining=report.due-report.confirmed;
     return (shiftLabels[slot]||'本時段')+'已回報 '+report.confirmed+'／'+report.due+' 批'+(remaining>0?' · 未報 '+remaining+' 批':'');
   }
+  function appendConflict(host,order){
+    for(const g of order.materialCheck?.stockConflict||[])host.append(element('p','共用不足 · '+g.code+' 本筆需 '+g.own+' · '+g.count+' 筆合需 '+g.total+'／可用 '+g.available+' · 合計缺 '+g.gap+'，請確認領料順序','info-warn'));
+  }
   function renderFloorRow(order,reporting,slot){
     const row=element('article','','ws-row');
     row.dataset.orderId=order.id;
@@ -877,7 +883,7 @@
     const state=element('div');
     state.append(badge('ERP '+order.erpStatus,order.erpStatus==='生產中'?'active':''));
     if(progress?.activeLines?.length)state.append(badge(lineList(progress.activeLines),'active'));
-    appendArrivals(state,order);
+    appendArrivals(state,order);appendConflict(state,order);
     if(order.materialCheck?.state==='shortage')state.append(element('p','缺料 '+order.materialCheck.lines.map(item=>item.code+' 缺 '+item.missing).join('、'),'ws-muted'));
     else if(['review','issued_pending_sync'].includes(order.materialCheck?.state))state.append(element('p',order.materialCheck.reason,'ws-muted'));
     if(progress?.timeReview)state.append(badge('超時待確認 '+progress.timeReview+' 批','active'));

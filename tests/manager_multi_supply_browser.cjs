@@ -42,6 +42,7 @@ const {spawn}=require('node:child_process'),path=require('node:path'),os=require
    const response=await fetch(origin+u.pathname+u.search,{headers:{'X-ERP-Pilot-Role':'vic'}});const body=await response.json();if(u.pathname.endsWith('/today')){body.source='erp';body.synthetic=false;if(u.searchParams.has('date')){
        body.orders=[{...orders[0],startAt:body.dates[1]+'T08:00:00+08:00',cumulative:40,planned:100}];
      }
+     if(body.orders.length>=2)for(const o of body.orders.slice(0,2))o.stockConflict=[{code:'QA-07',count:2,own:100,total:200,available:60,gap:140}];
      body.orders[0].number=null;delete body.orders[0].done;body.orders[0].daily=10;body.orders[0].batches=[{batch:4,status:'paused',crew:2},{batch:1,crew:3},{batch:2,handoffId:'qa-receipt',handoffQuantity:5},{batch:3,handoffId:'qa-incomplete'}];}return r.fulfill({status:response.status,json:body});
   });
   await page.route('**/erp-usage.js*',r=>r.fulfill({path:path.resolve('erp-usage.js')}));
@@ -53,6 +54,8 @@ const {spawn}=require('node:child_process'),path=require('node:path'),os=require
   if(await toggle.getAttribute('aria-pressed')!=='true')throw Error('theme not enabled');
   const tile=value=>page.locator('[data-filter="'+value+'"]');
   await tile('shortage').getByText('2',{exact:true}).waitFor();await shot('overview');
+  await tap(tile('shared'));await page.locator('#orders').getByText(/合計缺 140/).first().waitFor();
+  await tap(tile('all'));
   await page.locator('#orders').getByText('批次 4 · 已暫停 · 紀錄 2 人').waitFor();
   await tap(page.locator('#tomorrow'));
   await page.locator('#orders').getByText(/明日預計開工/).waitFor();

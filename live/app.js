@@ -592,7 +592,7 @@
       const risk=list.filter(signal).length,active=list.filter(b=>b.state==='running').length;
       return risk?['risk',risk+' 批待處理']:active?['good',active+' 批作業中']:list.length?['warn',label(list[0])+' · '+list.length+' 批']:['','無進行批次'];
     });
-    status.push(['warn','待領料 '+pending.length+' 單'],['blue','待出貨 '+shipping.length+' 單'],[attention.length?'risk':'good','作業中 '+running.length+' 批']);
+    status.push(['warn','待領料 '+pending.length+' 筆'],['blue','待出貨 '+shipping.length+' 筆'],[attention.length?'risk':'good','作業中 '+running.length+' 批']);
     const pin=(name,i)=>`<button data-zone="${i}" class="zone z${i}" aria-pressed="${i===zone}"><span><i>${i+1}</i>${name}</span><strong class="${status[i][0]}">${esc(diagram===2?equipment[i]:status[i][1])}</strong></button>`;
     const card=b=>`<div class="zoneCard"><div class="edge"><b>${esc(b.number||'單號待核對')}</b><strong class="${signal(b)?'risk':'good'}">${esc(label(b))}</strong></div><p>${esc(b.sku)} · 第 ${fmt(b.batch)} 批</p>${meter(b.quantity,b.planned)}<div class="edge"><span>${fmt(b.quantity)} / ${fmt(b.planned)} 件</span><span>${b.crew?fmt(b.crew)+' 人':''} ${b.startedAt?duration(b.startedAt):''}</span></div></div>`;
     const orderCard=o=>`<div class="zoneCard"><div class="edge"><b>${esc(o.number)}</b><span>${esc(o.erpStatus)}</span></div><p>${esc(o.sku)} · ${fmt(o.planned)} 件</p><span class="${o.due&&o.due.slice(0,10)<day?'risk':''}">交期 ${esc(o.due||'未填')}</span></div>`;
@@ -804,7 +804,7 @@
       <span class="${overdue(o)?'red':b?.gapMs>0?'orange':''}">${esc(o.due?.slice(5,10)||'—')}<small>${b?.scheduledEnd?gapText(b):overdue(o)?'交期已過':'訂單交期'}</small></span></div>`;
     }).join('');
     const flagged=new Set(rows.filter(v=>v.rank<=4).map(v=>v.o)).size;
-    const html=`<div class="ov-top"><h2>生產總覽</h2><span>${esc(d.day)}　未結 ${fmt(orders.length)} 單 · 待核對 ${needsCheck} 單 · 未分線 ${unknown} 批</span>
+    const html=`<div class="ov-top"><h2>生產總覽</h2><span>${esc(d.day)}　未結 ${fmt(d.orders.length)} 筆明細 · 合併關聯後 ${fmt(orders.length)} 張工單 · 待核對 ${needsCheck} 筆 · 未分線 ${unknown} 批</span>
       <button data-act="layout">${showTrends?'三線總覽':'生產趨勢'}</button>
       <button data-act="refresh">↻ 更新</button></div>
       <div class="ov-kpis">${card(0,'今日計畫產量',fmt(plan),ready.length+' 張 · 件','plan','blue')}

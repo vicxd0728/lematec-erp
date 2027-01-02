@@ -587,6 +587,7 @@ function render(){
     ['attention','待確認工單',current.orders.filter(item=>item.safety).length],
     ...(isToday?[['cases','未結異常',openCases().length]]:[]),
   ];
+  if(hosted&&isToday&&(filter==='shared'||current.orders.some(o=>o.stockConflict?.length)))entries.push(['shared','共用不足',current.orders.filter(o=>o.stockConflict?.length).length]);
   if(formalReadinessAllowed)entries.splice(3,0,['shortage','目前缺料',shortageRows?.length??'待核']);
   get('metrics').replaceChildren(...entries.map(([value,label,count])=>{
     const tile=node('button',label,'metric'+(value==='attention'?' risk':''));
@@ -629,12 +630,12 @@ function renderOrders(){
   const status=get('order-status-filter').value;
   get('clear-filter').hidden=filter==='all'&&!status&&!term;
   const visible=current.orders.filter(order=>(filter==='all'||filter==='priority'&&order.assignment&&order.workId===order.id||filter==='running'&&order.erpStatus==='生產中'||
-    filter==='attention'&&order.safety||filter==='overdue'&&isOverdue(order))&&(!status||order.erpStatus===status)&&(!term||(accepts?accepts(order.number,order.sku):[order.number,order.sku].some(value=>value?.toLowerCase().includes(term)))));
+    filter==='shared'&&order.stockConflict?.length||filter==='attention'&&order.safety||filter==='overdue'&&isOverdue(order))&&(!status||order.erpStatus===status)&&(!term||(accepts?accepts(order.number,order.sku):[order.number,order.sku].some(value=>value?.toLowerCase().includes(term)))));
   visible.sort((a,b)=>(a.assignment?.rank??1000)-(b.assignment?.rank??1000)||(a.startAt||'9999').localeCompare(b.startAt||'9999')||
     (a.due||'9999').localeCompare(b.due||'9999')||(a.number||'').localeCompare(b.number||''));
   get('order-find').hidden=!hosted;
   get('order-search').dataset.findTotal=visible.length;
-  get('order-result-count').textContent=(filter==='overdue'?'逾期訂單':filter==='attention'?'待確認工單':filter==='running'?'生產中':'工單')+(status?' · '+status:'')+' · 符合 '+visible.length+' 筆';
+  get('order-result-count').textContent=(filter==='shared'?'共用不足（與單筆缺料可重疊）':filter==='overdue'?'逾期訂單':filter==='attention'?'待確認工單':filter==='running'?'生產中':'工單')+(status?' · '+status:'')+' · 符合 '+visible.length+' 筆／共 '+current.orders.length+' 筆明細 · '+new Set(current.orders.map(o=>o.number).filter(Boolean)).size+' 個已填單號';
   get('more-orders').hidden=!hosted||visible.length<=orderLimit;
   get('orders').replaceChildren(...(hosted?visible.slice(0,orderLimit):visible).map(orderRow));
   if(!visible.length)add(get('orders'),'p','目前沒有符合的工單。','empty');
@@ -737,6 +738,7 @@ function orderRow(order){
   add(identity,'p',order.label+' · '+order.owner,'detail');
   add(top,'span',order.erpStatus,'tag '+(order.safety?'attention':order.erpStatus==='生產中'?'running':''));
   const shortage=order.id&&shortageRows?.find(row=>orderKey(row.id)===orderKey(order.id));
+  for(const g of order.stockConflict||[])add(article,'p','共用不足 · '+g.code+' 本筆需 '+g.own+' · '+g.count+' 筆合需 '+g.total+'／可用 '+g.available+' · 合計缺 '+g.gap+'，請確認優先順序','case-overdue');
   if(shortage)add(article,'p','缺料 · '+shortage.lines.map(item=>item.code+' 缺 '+item.missing).join('、'),'case-overdue');
   const isToday=current.day===current.dates[0];
   if(order.workId&&order.workId!==order.id)add(article,'p','與組立單共用實績，產量只計一次','detail');
