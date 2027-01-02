@@ -53,7 +53,7 @@ async function readFeed(f){
      await shot('mes');
      assert.ok(await root.evaluate(h=>h.shadowRoot.querySelector('#detail').scrollWidth<=h.clientWidth+2));
      const crmPage=await ctx.newPage();await crmPage.setContent('<meta name="viewport" content="width=device-width, initial-scale=1"><main></main>');
-     await crmPage.addScriptTag({content:'function escapeHtml(t){const d=document.createElement("div");d.textContent=t;return d.innerHTML}'+snippet});
+     await crmPage.addScriptTag({content:'const runtime={erpOrderStatus:{state:"ready"}};function escapeHtml(t){const d=document.createElement("div");d.textContent=t;return d.innerHTML}'+snippet});
      const show=async row=>crmPage.evaluate(o=>{document.querySelector('main').innerHTML=mesOrder1084(o);return document.body.innerText},row);
      const row=await readFeed(f);assert.match(await show(row),/已報 20/);
      assert.equal(await crmPage.locator('a').getAttribute('href'),'https://lematec-erp.pages.dev/?mes='+f.customer);
