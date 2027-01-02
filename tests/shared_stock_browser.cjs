@@ -38,8 +38,13 @@ const fs=require('node:fs'),path=require('node:path'),assert=require('node:asser
  await p.evaluate(()=>{CURRENT_TAB='schedule';progressCenterView='orders';progressOrderType='all';renderTab('schedule')});
  await p.locator('#mainContent button').filter({hasText:'共用不足'}).first().click();
  assert.equal(await p.evaluate(()=>progressCenterFilter),'shared');
+ assert.equal(await main.locator('[aria-label="篩選訂單進度"]').inputValue(),'shared');
+ assert.equal(await p.evaluate(()=>progressCompareStatus()),'shared');
+ await main.locator('[aria-label="篩選訂單進度"]').selectOption('all');
+ assert.equal(await p.evaluate(()=>progressCenterFilter),'all');
+ await main.locator('[aria-label="篩選訂單進度"]').selectOption('shared');
  assert.equal(await main.getByText(/合計缺 500/).count(),2);
- if(process.env.QA_SHOTS){fs.mkdirSync(process.env.QA_SHOTS,{recursive:true});await p.screenshot({path:process.env.QA_SHOTS+'/'+width+'-shared-progress.png',fullPage:true});}
+ if(process.env.QA_SHOTS){fs.mkdirSync(process.env.QA_SHOTS,{recursive:true});await p.screenshot({path:process.env.QA_SHOTS+'/'+width+'-shared-progress.png',fullPage:true,animations:'disabled'});}
  await p.evaluate(()=>progressResetFilters());
  assert.equal(await p.evaluate(()=>progressCenterFilter),'all');
  assert.deepEqual(errors,[]);console.log(width,height,'PASS shared stock, clear, layout');
